@@ -39,17 +39,31 @@ function overlay(entry) {
 function bundle(vector) {
   const pool = vectors.attestations;
   const feed = structuredClone(fixture);
-  feed.generated_at = vector.now;
+  feed.generated_at = Object.hasOwn(vector, "generated_at") ? vector.generated_at : vector.now;
   feed.observer_attestations = vector.attestations.map(name => overlay(pool[name]));
   feed.validators = reconcile(vector.served_from.map(name => overlay(pool[name]))).rows;
   return feed;
+}
+
+/** The pinned keyset of a vector: the fixture keyset with the vector's changes. */
+function vectorKeyset(vector) {
+  const out = structuredClone(keyset);
+  if (Object.hasOwn(vector, "keyset_threshold")) out.threshold = vector.keyset_threshold;
+  for (const change of vector.keyset_changes ?? []) {
+    const parents = change.path.slice(0, -1), last = change.path.at(-1);
+    const target = parents.reduce((value, key) => value[key], out);
+    if (change.remove) delete target[last];
+    else if (change.uppercase) target[last] = target[last].toUpperCase();
+    else target[last] = change.set;
+  }
+  return out;
 }
 
 test("the vectors file is the one copied from postfiatl1v2", () => {
   assert.equal(vectors.schema, "postfiat-validator-uptime-v1.freshness-vectors");
   assert.equal(vectors.fixture, "postfiat-validator-uptime-v1.fixture.json");
   assert.equal(vectors.keyset, "postfiat-observer-keyset-v1.fixture.json");
-  assert.equal(vectors.vectors.length, 20);
+  assert.equal(vectors.vectors.length, 39);
 });
 
 for (const vector of vectors.vectors) {
@@ -58,7 +72,7 @@ for (const vector of vectors.vectors) {
     const feed = bundle(vector);
     // The served bytes are the ones the reference rebuilt.
     assert.equal(sha256(feed.validators), vector.served_sha256);
-    const pinned = Object.hasOwn(vector, "keyset_threshold") ? { ...keyset, threshold: vector.keyset_threshold } : keyset;
+    const pinned = vectorKeyset(vector);
     const run = () => verifyUptimeFeed(feed, { keyset: pinned, now: new Date(vector.now),
       lastAccepted: vector.last_accepted });
     if (expect.outcome === "refused") {

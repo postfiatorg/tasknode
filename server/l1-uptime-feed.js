@@ -72,16 +72,16 @@ function exactKeys(value, keys, what) {
   }
 }
 
-/** `YYYY-MM-DD` to a day number, or null. */
+/** `YYYY-MM-DD`, year 1970 to 9999, to a day number, or null. */
 function parseDate(text) {
   if (typeof text !== "string" || text.length !== 10 || text[4] !== "-" || text[7] !== "-") return null;
   const [year, month, day] = [text.slice(0, 4), text.slice(5, 7), text.slice(8, 10)];
-  if (!digits(year) || !digits(month) || !digits(day)) return null;
+  if (!digits(year) || !digits(month) || !digits(day) || Number(year) < 1970) return null;
   const ms = Date.UTC(Number(year), Number(month) - 1, Number(day));
   return new Date(ms).toISOString().slice(0, 10) === text ? ms / DAY_MS : null;
 }
 
-/** `YYYY-MM-DDTHH:MM:SSZ` to epoch milliseconds, or null. No fraction, no offset. */
+/** `YYYY-MM-DDTHH:MM:SSZ`, year 1970 to 9999, to epoch milliseconds, or null. No fraction, no offset. */
 function parseTimestamp(text) {
   if (typeof text !== "string" || text.length !== 20 || text[10] !== "T" || text[19] !== "Z") return null;
   const day = parseDate(text.slice(0, 10));
@@ -90,6 +90,10 @@ function parseTimestamp(text) {
       Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) return null;
   return day * DAY_MS + (Number(hour) * 3600 + Number(minute) * 60 + Number(second)) * 1000;
 }
+
+// The reasons the reference reader gives for a date or timestamp of another form.
+const notADate = text => `\`${text}\` is not a UTC date of the form YYYY-MM-DD from 1970 to 9999`;
+const notATimestamp = text => `\`${text}\` is not a UTC timestamp of the form YYYY-MM-DDTHH:MM:SSZ from 1970 to 9999`;
 
 const formatTimestamp = ms => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 
@@ -165,20 +169,22 @@ function checkRow(row, windowStartDay, windowEndDay) {
     fail("malformed claim");
   }
   const firstDay = row.first_active_date === null ? null : parseDate(row.first_active_date);
-  if (row.first_active_date !== null && firstDay === null) fail("first_active_date is not a date");
+  if (row.first_active_date !== null && firstDay === null) throw new Error(notADate(row.first_active_date));
   if ((state === "pending") !== (firstDay === null)) fail("first_active_date is null exactly while pending");
   if (state === "pending" && row.registry_active) fail("a pending validator is not in the registry");
   if (state === "active" && !row.registry_active) fail("an active validator is in the registry");
   if ((state === "lapsed") !== (row.grace_started_at !== null)) fail("grace_started_at is set exactly while lapsed");
   if (row.grace_started_at !== null) {
     const started = parseTimestamp(row.grace_started_at);
-    if (started === null || started % DAY_MS !== 0 || started / DAY_MS > windowEndDay) {
+    if (started === null) throw new Error(notATimestamp(row.grace_started_at));
+    if (started % DAY_MS !== 0 || started / DAY_MS > windowEndDay) {
       fail("grace starts at a UTC midnight, not after the evaluation day");
     }
   }
   if (row.recovery_floor_date !== null) {
     const floorDay = parseDate(row.recovery_floor_date);
-    if (floorDay === null || state !== "active" || !within30Days(floorDay, windowEndDay)) {
+    if (floorDay === null) throw new Error(notADate(row.recovery_floor_date));
+    if (state !== "active" || !within30Days(floorDay, windowEndDay)) {
       fail("recovery_floor_date outlived its 30 days or its active state");
     }
   }
@@ -186,6 +192,7 @@ function checkRow(row, windowStartDay, windowEndDay) {
   let lastTo = 0;
   for (const day of row.days) {
     exactKeys(day, DAY_KEYS, "a day");
+    if (parseDate(day.date) === null) throw new Error(notADate(day.date));
     if (parseDate(day.date) !== expectedDay || expectedDay >= windowEndDay) {
       fail("days must list every window day from first_active_date, once, in order");
     }
@@ -279,7 +286,9 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
  * A row is one observer's signed claim, copied whole: with three agreeing
  * observers the one with the middle score, with two the lower score; ties go
  * to the lower observer id; an unknown score counts as the lowest. A group
- * smaller than `threshold` (the pinned keyset's threshold) is no agreement.
+ * smaller than `threshold` (the pinned keyset's threshold) is no agreement,
+ * and a group of two is one only if both claims also share first_active_date
+ * and recovery_floor_date. The score is not part of agreement.
  */
 export function reconcile(attestations, threshold = QUORUM) {
   const byValidator = new Map();
@@ -301,6 +310,14 @@ export function reconcile(attestations, threshold = QUORUM) {
     }
     const group = [...groups.values()].sort((a, b) => b.length - a.length)[0];
     if (group.length < threshold) { noQuorum.push(validatorId); continue; }
+    // With fewer than three, one claim is copied whole, so the dates it
+    // carries must be agreed as well: otherwise one observer would set them.
+    const [first] = group;
+    if (group.length < 3 && group.some(([, claim]) => claim.first_active_date !== first[1].first_active_date ||
+        claim.recovery_floor_date !== first[1].recovery_floor_date)) {
+      noQuorum.push(validatorId);
+      continue;
+    }
     const score = claim => claim.mean_daily_participation_bps === null ? -1 : claim.mean_daily_participation_bps;
     group.sort((a, b) => score(a[1]) - score(b[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const [sourceId, source] = group.length === 3 ? group[1] : group[0];
@@ -316,23 +333,50 @@ function sameConstants(value, expected, what) {
   }
 }
 
+const KEYSET_KEYS = ["schema", "keyset_id", "chain", "threshold", "total_observers", "algorithm_id", "signing_context", "observers"];
+const KEYSET_CHAIN_KEYS = ["network", "chain_id", "genesis_hash"];
+const KEYSET_OBSERVER_KEYS = ["observer_id", "region", "operator_group", "public_key_hex"];
+const sameKeys = (value, keys) => isObject(value) && Object.keys(value).length === keys.length &&
+  keys.every(key => Object.hasOwn(value, key));
+
+/** Why the keyset is not a postfiat.observer_keyset.v1 file (exact fields and types), or null. */
+function keysetFileProblem(keyset) {
+  if (!sameKeys(keyset, KEYSET_KEYS)) return "the keyset has other fields than the declared ones";
+  if (!sameKeys(keyset.chain, KEYSET_CHAIN_KEYS)) return "chain has other fields than network, chain_id and genesis_hash";
+  const strings = [keyset.schema, keyset.keyset_id, keyset.algorithm_id, keyset.signing_context, ...Object.values(keyset.chain)];
+  if (!Array.isArray(keyset.observers)) return "observers is not a list";
+  for (const entry of keyset.observers) {
+    if (!sameKeys(entry, KEYSET_OBSERVER_KEYS)) return "an observer entry has other fields than the declared ones";
+    strings.push(...Object.values(entry));
+  }
+  if (!strings.every(value => typeof value === "string")) return "a text field is not a string";
+  for (const field of ["threshold", "total_observers"]) {
+    if (!Number.isSafeInteger(keyset[field]) || keyset[field] < 0) return `${field} is not a whole number`;
+  }
+  return null;
+}
+
+/**
+ * Refuse a pinned keyset that is not the fixed 2-of-3 shape, before any feed
+ * is read. The checks and their order, and the reasons word for word, are the
+ * reference reader's, so the shared vectors can pin them.
+ */
 export function validateKeyset(keyset) {
-  exactKeys(keyset, ["schema", "keyset_id", "chain", "threshold", "total_observers", "algorithm_id", "signing_context", "observers"], "the keyset");
-  exactKeys(keyset.chain, ["network", "chain_id", "genesis_hash"], "keyset.chain");
-  // The fixed 2-of-3 shape, checked before any feed is read. The reason is the
-  // reference reader's, word for word, so the shared vectors can pin it.
+  const problem = keysetFileProblem(keyset);
+  if (problem !== null) throw new FeedRejected(`observer keyset is not a postfiat.observer_keyset.v1 file: ${problem}`);
   if (keyset.schema !== KEYSET_SCHEMA || keyset.threshold !== QUORUM || keyset.total_observers !== 3 ||
-      keyset.algorithm_id !== "ML-DSA-65" || keyset.signing_context !== SIGNING_CONTEXT ||
-      !Array.isArray(keyset.observers) || keyset.observers.length !== 3 || !keyset.observers.every(isObject)) {
+      keyset.observers.length !== 3 || keyset.algorithm_id !== "ML-DSA-65" || keyset.signing_context !== SIGNING_CONTEXT) {
     throw new FeedRejected("observer keyset is not a 2-of-3 ML-DSA-65 postfiat.observer_keyset.v1");
   }
-  for (const field of ["observer_id", "region", "operator_group", "public_key_hex"]) {
-    if (new Set(keyset.observers.map(observer => observer[field])).size !== 3) {
-      throw new FeedRejected(`the pinned keyset repeats ${field}`);
+  const seen = Object.fromEntries(KEYSET_OBSERVER_KEYS.map(field => [field, new Set()]));
+  for (const entry of keyset.observers) {
+    for (const field of KEYSET_OBSERVER_KEYS) {
+      if (seen[field].has(entry[field])) {
+        throw new FeedRejected(`observer keyset: \`${entry.observer_id}\` repeats an id, a region, an operator group or a key`);
+      }
+      seen[field].add(entry[field]);
     }
-  }
-  if (keyset.observers.some(observer => !hex(observer.public_key_hex, 3904))) {
-    throw new FeedRejected("the pinned keyset holds a key that is not ML-DSA-65");
+    if (!hex(entry.public_key_hex, 3904)) throw new FeedRejected(`observer \`${entry.observer_id}\` invalid ML-DSA-65 public key`);
   }
   return keyset;
 }
@@ -351,9 +395,10 @@ export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted 
   validateKeyset(keyset);
   exactKeys(feed, ["schema", "schema_version", "generated_at", "chain", "quorum_policy", "window_spec", "validators",
     "observer_attestations"], "the feed");
-  if (feed.schema !== FEED_SCHEMA || feed.schema_version !== 1 || parseTimestamp(feed.generated_at) === null) {
+  if (feed.schema !== FEED_SCHEMA || feed.schema_version !== 1) {
     throw new FeedRejected("schema: not a postfiat-validator-uptime-v1 feed");
   }
+  if (parseTimestamp(feed.generated_at) === null) throw new FeedRejected(`schema: ${notATimestamp(feed.generated_at)}`);
   exactKeys(feed.chain, ["network", "chain_id", "genesis_hash"], "chain");
   exactKeys(feed.quorum_policy, ["observer_keyset_id", ...Object.keys(QUORUM_POLICY)], "quorum_policy");
   exactKeys(feed.window_spec, [...Object.keys(WINDOW_SPEC), "credit_sources", "window_start", "window_end"], "window_spec");

@@ -78,8 +78,13 @@ Only attestations at most an hour old count, and two fresh observers that
 agree are enough. A stale third does not stop the feed. The feed's own
 top-level `validators` array is checked and never stored, shown or acted on:
 it may still name a third observer that has since gone stale. Only the rows
-rebuilt from the counted attestations reach `l1_validator_access`. The pinned
-keyset must be 2 of 3 with distinct ids, regions, operator groups and keys.
+rebuilt from the counted attestations reach `l1_validator_access`. When a
+row rests on exactly two observers, they must also agree on
+`first_active_date` and `recovery_floor_date`; otherwise that validator has no
+row in this read. The pinned keyset file must have exactly the declared fields
+and types, be 2 of 3, and have distinct ids, regions, operator groups and
+lowercase-hex keys. Timestamps are `YYYY-MM-DDTHH:MM:SSZ` and dates
+`YYYY-MM-DD`, years 1970 to 9999.
 
 With enforcement on:
 
