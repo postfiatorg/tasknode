@@ -7,7 +7,8 @@
 // the pinned keyset, and every served row is rebuilt from the signed claims.
 //
 // scripts/l1-uptime-feed.test.mjs reads the fixture that the Python reference
-// signs, so the two accept and reject the same feeds.
+// signs, and scripts/l1-uptime-freshness-vectors.test.mjs its shared freshness
+// vectors, so the two accept and reject the same feeds.
 
 import { createHash } from "node:crypto";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
@@ -47,6 +48,13 @@ const ATTESTATION_KEYS = ["observer_id", "region", "operator_group", "observed_a
 
 /** The feed as a whole is malformed, or its rows are not what the signed claims give. */
 export class FeedRejected extends Error {}
+
+/**
+ * An attestation that is sound in itself but does not count at this reader's
+ * clock or against what this reader already accepted: in the future, stale, or
+ * older than the last one accepted from that observer.
+ */
+class TimingDrop extends Error {}
 
 // ---------------------------------------------------------------- shape
 
@@ -207,6 +215,13 @@ function checkRow(row, windowStartDay, windowEndDay) {
 
 // ---------------------------------------------------------------- the feed
 
+/**
+ * Throws with the reason when one observer's attestation must not count.
+ *
+ * Every check that does not depend on the reader's clock or memory runs first.
+ * The timing checks run last and throw TimingDrop, so a TimingDrop means the
+ * attestation is otherwise sound.
+ */
 function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDay, nowMs, lastAccepted) {
   const fail = message => { throw new Error(message); };
   if (!pinned) fail("observer is not in the pinned keyset");
@@ -226,12 +241,6 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
   if (!verified) fail("ML-DSA-65 signature does not verify");
   const observedAt = parseTimestamp(attestation.observed_at);
   if (observedAt === null) fail("observed_at is not a UTC timestamp");
-  if (observedAt - nowMs > FUTURE_SKEW_SECONDS * 1000) fail("observed_at is in the future");
-  if (nowMs - observedAt > STALE_SECONDS * 1000) fail("stale");
-  const previous = lastAccepted[attestation.observer_id];
-  if (previous !== undefined && observedAt < parseTimestamp(previous)) {
-    fail("older than the last attestation accepted from this observer");
-  }
   if (observedAt < windowEndDay * DAY_MS || observedAt >= (windowEndDay + 1) * DAY_MS) {
     fail("observed_at is outside the evaluation day of this window");
   }
@@ -249,15 +258,28 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
     keys.add(claim.ml_dsa_public_key);
     checkRow(claim, windowStartDay, windowEndDay);
   });
+
+  const late = message => { throw new TimingDrop(message); };
+  if (observedAt - nowMs > FUTURE_SKEW_SECONDS * 1000) late("observed_at is in the future");
+  if (nowMs - observedAt > STALE_SECONDS * 1000) late("stale");
+  const previous = lastAccepted[attestation.observer_id];
+  if (previous !== undefined) {
+    // An unreadable memory is no reason to let the attestation count, nor to
+    // let the served array name it: as in the reference, it is a plain drop.
+    const previousMs = parseTimestamp(previous);
+    if (previousMs === null) fail("the last time accepted from this observer is not a UTC timestamp");
+    if (observedAt < previousMs) late("older than the last attestation accepted from this observer");
+  }
 }
 
 /**
  * Rows from the verified attestations, and the validators without a quorum.
  * A row is one observer's signed claim, copied whole: with three agreeing
  * observers the one with the middle score, with two the lower score; ties go
- * to the lower observer id; an unknown score counts as the lowest.
+ * to the lower observer id; an unknown score counts as the lowest. A group
+ * smaller than `threshold` (the pinned keyset's threshold) is no agreement.
  */
-export function reconcile(attestations) {
+export function reconcile(attestations, threshold = QUORUM) {
   const byValidator = new Map();
   for (const attestation of attestations) {
     for (const claim of attestation.validator_claims) {
@@ -276,7 +298,7 @@ export function reconcile(attestations) {
       groups.get(key).push([observerId, claim]);
     }
     const group = [...groups.values()].sort((a, b) => b.length - a.length)[0];
-    if (group.length < QUORUM) { noQuorum.push(validatorId); continue; }
+    if (group.length < threshold) { noQuorum.push(validatorId); continue; }
     const score = claim => claim.mean_daily_participation_bps === null ? -1 : claim.mean_daily_participation_bps;
     group.sort((a, b) => score(a[1]) - score(b[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const [sourceId, source] = group.length === 3 ? group[1] : group[0];
@@ -318,6 +340,8 @@ export function validateKeyset(keyset) {
  * observer is not an error: its attestation is dropped and named in
  * `rejectedObservers`. With fewer than two attestations that count the result
  * is `indeterminate`: new bindings and new credit wait, and nobody is revoked.
+ * A stale attestation never counts. Two fresh observers that agree are enough,
+ * and the rows returned come from the counted attestations only.
  */
 export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted = {} }) {
   validateKeyset(keyset);
@@ -351,15 +375,22 @@ export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted 
   }
 
   const nowMs = new Date(now).getTime();
-  const verified = [], rejectedObservers = {};
+  const threshold = keyset.threshold;
+  // `verified` count. `timedOut` are sound but dropped for their time only
+  // (stale, in the future, or older than one already accepted): they never
+  // count, but the served array may still name them (see below).
+  const verified = [], timedOut = [], rejectedObservers = {};
   for (const attestation of attestations) {
     try {
       checkAttestation(feed, attestation, keyset.observers.find(observer => observer.observer_id === attestation.observer_id),
         windowStart / DAY_MS, windowEnd / DAY_MS, nowMs, lastAccepted);
       verified.push(attestation);
-    } catch (error) { rejectedObservers[String(attestation.observer_id)] = error.message; }
+    } catch (error) {
+      if (error instanceof TimingDrop) timedOut.push(attestation);
+      rejectedObservers[String(attestation.observer_id)] = error.message;
+    }
   }
-  const indeterminate = verified.length < QUORUM;
+  const indeterminate = verified.length < threshold;
   const result = {
     verifiedObservers: verified.map(attestation => attestation.observer_id).sort(),
     rejectedObservers, indeterminate,
@@ -369,8 +400,22 @@ export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted 
     windowEnd: feed.window_spec.window_end,
   };
   if (indeterminate) return result;
-  const { rows, noQuorum } = reconcile(verified);
-  if (canonicalJson(feed.validators) !== canonicalJson(rows)) {
+  // The rows the consumer acts on come from the counted attestations only, so
+  // an attestation dropped for its time never helps a quorum.
+  const { rows, noQuorum } = reconcile(verified, threshold);
+  // The served array is checked, never used. A bundle made while an observer
+  // was still fresh names that observer in its rows; once it goes stale, the
+  // served array is still accepted if it is what the counted attestations
+  // together with some of the timed-out ones give. Nothing else is accepted.
+  const served = canonicalJson(feed.validators);
+  let matches = false;
+  for (let subset = 0; subset < 1 << timedOut.length && !matches; subset += 1) {
+    const chosen = timedOut.filter((_, index) => subset & (1 << index));
+    const counted = new Set([...verified, ...chosen]);
+    const candidate = subset === 0 ? rows : reconcile(attestations.filter(a => counted.has(a)), threshold).rows;
+    matches = canonicalJson(candidate) === served;
+  }
+  if (!matches) {
     throw new FeedRejected("the validators array is not what the verified signed claims give");
   }
   result.validators = rows;
