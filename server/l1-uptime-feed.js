@@ -259,17 +259,19 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
     checkRow(claim, windowStartDay, windowEndDay);
   });
 
+  // An unreadable memory entry is no reason to let the attestation count, nor
+  // to let the served array name it: a plain drop, before any timing check, so
+  // it is never excused as merely stale. One form only, YYYY-MM-DDTHH:MM:SSZ.
+  const previous = Object.hasOwn(lastAccepted, attestation.observer_id) ? lastAccepted[attestation.observer_id] : undefined;
+  const previousMs = previous === undefined || previous === null ? null : parseTimestamp(previous);
+  if (previous !== undefined && previous !== null && previousMs === null) {
+    fail("the last time accepted from this observer is not a UTC timestamp");
+  }
+
   const late = message => { throw new TimingDrop(message); };
   if (observedAt - nowMs > FUTURE_SKEW_SECONDS * 1000) late("observed_at is in the future");
   if (nowMs - observedAt > STALE_SECONDS * 1000) late("stale");
-  const previous = lastAccepted[attestation.observer_id];
-  if (previous !== undefined) {
-    // An unreadable memory is no reason to let the attestation count, nor to
-    // let the served array name it: as in the reference, it is a plain drop.
-    const previousMs = parseTimestamp(previous);
-    if (previousMs === null) fail("the last time accepted from this observer is not a UTC timestamp");
-    if (observedAt < previousMs) late("older than the last attestation accepted from this observer");
-  }
+  if (previousMs !== null && observedAt < previousMs) late("older than the last attestation accepted from this observer");
 }
 
 /**
@@ -317,10 +319,12 @@ function sameConstants(value, expected, what) {
 export function validateKeyset(keyset) {
   exactKeys(keyset, ["schema", "keyset_id", "chain", "threshold", "total_observers", "algorithm_id", "signing_context", "observers"], "the keyset");
   exactKeys(keyset.chain, ["network", "chain_id", "genesis_hash"], "keyset.chain");
+  // The fixed 2-of-3 shape, checked before any feed is read. The reason is the
+  // reference reader's, word for word, so the shared vectors can pin it.
   if (keyset.schema !== KEYSET_SCHEMA || keyset.threshold !== QUORUM || keyset.total_observers !== 3 ||
       keyset.algorithm_id !== "ML-DSA-65" || keyset.signing_context !== SIGNING_CONTEXT ||
-      !Array.isArray(keyset.observers) || keyset.observers.length !== 3) {
-    throw new FeedRejected("the pinned keyset is not a 2-of-3 postfiat.observer_keyset.v1");
+      !Array.isArray(keyset.observers) || keyset.observers.length !== 3 || !keyset.observers.every(isObject)) {
+    throw new FeedRejected("observer keyset is not a 2-of-3 ML-DSA-65 postfiat.observer_keyset.v1");
   }
   for (const field of ["observer_id", "region", "operator_group", "public_key_hex"]) {
     if (new Set(keyset.observers.map(observer => observer[field])).size !== 3) {
@@ -375,6 +379,8 @@ export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted 
   }
 
   const nowMs = new Date(now).getTime();
+  // Without a clock every freshness check would pass: refuse instead.
+  if (!Number.isFinite(nowMs)) throw new FeedRejected("the reader's clock is not a time");
   const threshold = keyset.threshold;
   // `verified` count. `timedOut` are sound but dropped for their time only
   // (stale, in the future, or older than one already accepted): they never

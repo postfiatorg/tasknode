@@ -74,6 +74,13 @@ signed claims (`server/l1-uptime-feed.js`), and stores the rows in
 `l1_validator_access`. `GET /api/validators` shows the stored state, the reason
 and the end of grace for each L1 binding.
 
+Only attestations at most an hour old count, and two fresh observers that
+agree are enough. A stale third does not stop the feed. The feed's own
+top-level `validators` array is checked and never stored, shown or acted on:
+it may still name a third observer that has since gone stale. Only the rows
+rebuilt from the counted attestations reach `l1_validator_access`. The pinned
+keyset must be 2 of 3 with distinct ids, regions, operator groups and keys.
+
 With enforcement on:
 
 - a validator the feed calls `revoked` has its binding suspended
