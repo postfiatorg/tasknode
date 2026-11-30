@@ -4,7 +4,7 @@ import { rewardMonthWindow } from "./validator-identity.js";
 import { insertLedgerEntry } from "./repositories/chat-billing.js";
 import { creditFromFeedRow, feedLockKey, l1AccessRow, l1FeedState, l1UptimeFeedConfig } from "./l1-validator-access.js";
 
-export async function grantL1ValidatorReward(binding, month, { registryOptions, now = new Date() } = {}) {
+export async function grantL1ValidatorReward(binding, month, { registryOptions, now = new Date(), env = process.env } = {}) {
   const end = rewardMonthWindow(month, now);
   const current = (await query(`SELECT * FROM validator_bindings
     WHERE id=$1 AND account_id=$2 AND network='l1-devnet' AND revoked_at IS NULL`, [binding.id, binding.account_id])).rows[0];
@@ -17,7 +17,7 @@ export async function grantL1ValidatorReward(binding, month, { registryOptions, 
   // With the signed feed enforced, the credit follows the feed: the row two
   // observers agreed on, read within the last hour. Otherwise the rule of
   // before applies unchanged.
-  const feed = l1UptimeFeedConfig();
+  const feed = l1UptimeFeedConfig(env);
   if (feed.enforced) {
     const row = await l1AccessRow(current);
     const fromFeed = creditFromFeedRow(row, now, await l1FeedState(feed.keyset.keyset_id));

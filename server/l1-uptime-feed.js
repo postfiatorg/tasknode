@@ -41,10 +41,22 @@ const CLAIM_KEYS = ["validator_id", "ml_dsa_public_key", "registry_active", "acc
   "first_active_date", "ramp_in_active", "observed_days", "mean_daily_participation_bps", "consecutive_passing_days",
   "liveness_met", "grace_started_at", "grace_expires_at", "recovery_floor_date", "removal_proposal_eligible",
   "reward_eligible", "finance_hub_access", "research_api_keys_active", "days"];
+const ROW_KEYS = [...CLAIM_KEYS, "source_observer_id", "agreeing_observer_ids"];
 const DAY_KEYS = ["date", "complete", "from_height", "to_height", "committed_blocks", "signed_blocks", "participation_bps"];
 const ATTESTATION_KEYS = ["observer_id", "region", "operator_group", "observed_at", "committee_epoch", "finalized_height",
   "finalized_block_hash", "registry_root", "validator_claims", "claim_digest_sha256", "algorithm_id", "public_key_hex",
   "signature_hex"];
+const CHAIN_NETWORKS = new Set(["l1-devnet", "l1-testnet", "l1-mainnet"]);
+const ACCESS_STATES = new Set(["pending", "active", "lapsed", "revoked"]);
+const ACCESS_STATE_REASONS = new Set(["awaiting_ratification", "day0_ramp_in", "healthy_liveness", "recovered_3day_streak",
+  "insufficient_observed_days", "below_liveness_threshold", "removed_from_registry", "grace_expired"]);
+const UTC_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const UTC_MIDNIGHT_RE = /^\d{4}-\d{2}-\d{2}T00:00:00Z$/;
+const UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const VALIDATOR_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const OBSERVER_ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+const REGION_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
+const OPERATOR_GROUP_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
 /** The feed as a whole is malformed, or its rows are not what the signed claims give. */
 export class FeedRejected extends Error {}
@@ -333,6 +345,137 @@ function sameConstants(value, expected, what) {
   }
 }
 
+function schemaFail(what, reason) {
+  throw new FeedRejected(`schema: ${what} ${reason}`);
+}
+
+function checkRegex(value, pattern, what) {
+  if (typeof value !== "string" || !pattern.test(value)) schemaFail(what, "does not match the contract format");
+}
+
+function checkBool(value, what) {
+  if (typeof value !== "boolean") schemaFail(what, "is not a boolean");
+}
+
+function checkInt(value, min, max, what) {
+  if (!Number.isSafeInteger(value) || value < min || (max !== undefined && value > max)) {
+    schemaFail(what, "is not a whole number in the contract range");
+  }
+}
+
+function validateDaySchema(day, path) {
+  exactKeys(day, DAY_KEYS, path);
+  checkRegex(day.date, UTC_DATE_RE, `${path}.date`);
+  checkBool(day.complete, `${path}.complete`);
+  if (day.from_height !== null) checkInt(day.from_height, 1, undefined, `${path}.from_height`);
+  if (day.to_height !== null) checkInt(day.to_height, 1, undefined, `${path}.to_height`);
+  checkInt(day.committed_blocks, 0, undefined, `${path}.committed_blocks`);
+  checkInt(day.signed_blocks, 0, undefined, `${path}.signed_blocks`);
+  if (day.participation_bps !== null) checkInt(day.participation_bps, 0, 10000, `${path}.participation_bps`);
+}
+
+function validateClaimFields(row, path) {
+  checkRegex(row.validator_id, VALIDATOR_ID_RE, `${path}.validator_id`);
+  if (!hex(row.ml_dsa_public_key, 3904)) schemaFail(`${path}.ml_dsa_public_key`, "is not an ML-DSA-65 public key");
+  checkBool(row.registry_active, `${path}.registry_active`);
+  if (!ACCESS_STATES.has(row.access_state)) schemaFail(`${path}.access_state`, "is not a contract state");
+  if (!ACCESS_STATE_REASONS.has(row.access_state_reason)) schemaFail(`${path}.access_state_reason`, "is not a contract reason");
+  if (row.first_active_date !== null) checkRegex(row.first_active_date, UTC_DATE_RE, `${path}.first_active_date`);
+  checkBool(row.ramp_in_active, `${path}.ramp_in_active`);
+  checkInt(row.observed_days, 0, HORIZON_DAYS, `${path}.observed_days`);
+  if (row.mean_daily_participation_bps !== null) {
+    checkInt(row.mean_daily_participation_bps, 0, 10000, `${path}.mean_daily_participation_bps`);
+  }
+  checkInt(row.consecutive_passing_days, 0, HORIZON_DAYS, `${path}.consecutive_passing_days`);
+  checkBool(row.liveness_met, `${path}.liveness_met`);
+  if (row.grace_started_at !== null) checkRegex(row.grace_started_at, UTC_MIDNIGHT_RE, `${path}.grace_started_at`);
+  if (row.grace_expires_at !== null) checkRegex(row.grace_expires_at, UTC_MIDNIGHT_RE, `${path}.grace_expires_at`);
+  if (row.recovery_floor_date !== null) checkRegex(row.recovery_floor_date, UTC_DATE_RE, `${path}.recovery_floor_date`);
+  checkBool(row.removal_proposal_eligible, `${path}.removal_proposal_eligible`);
+  checkBool(row.reward_eligible, `${path}.reward_eligible`);
+  checkBool(row.finance_hub_access, `${path}.finance_hub_access`);
+  checkBool(row.research_api_keys_active, `${path}.research_api_keys_active`);
+  if (!Array.isArray(row.days) || row.days.length > HORIZON_DAYS) schemaFail(`${path}.days`, "is not a list of at most 30 days");
+  row.days.forEach((day, index) => validateDaySchema(day, `${path}.days[${index}]`));
+}
+
+function validateClaimSchema(claim, path) {
+  exactKeys(claim, CLAIM_KEYS, path);
+  validateClaimFields(claim, path);
+}
+
+function validateRowSchema(row, path) {
+  exactKeys(row, ROW_KEYS, path);
+  validateClaimFields(row, path);
+  checkRegex(row.source_observer_id, OBSERVER_ID_RE, `${path}.source_observer_id`);
+  const ids = row.agreeing_observer_ids;
+  if (!Array.isArray(ids) || ids.length < QUORUM || ids.length > 3) {
+    schemaFail(`${path}.agreeing_observer_ids`, "must list two or three observers");
+  }
+  ids.forEach((id, index) => checkRegex(id, OBSERVER_ID_RE, `${path}.agreeing_observer_ids[${index}]`));
+  if (new Set(ids).size !== ids.length) schemaFail(`${path}.agreeing_observer_ids`, "repeats an observer");
+}
+
+function validateAttestationSchema(attestation, path) {
+  exactKeys(attestation, ATTESTATION_KEYS, path);
+  checkRegex(attestation.observer_id, OBSERVER_ID_RE, `${path}.observer_id`);
+  checkRegex(attestation.region, REGION_RE, `${path}.region`);
+  checkRegex(attestation.operator_group, OPERATOR_GROUP_RE, `${path}.operator_group`);
+  checkRegex(attestation.observed_at, UTC_TIMESTAMP_RE, `${path}.observed_at`);
+  checkInt(attestation.committee_epoch, 0, undefined, `${path}.committee_epoch`);
+  checkInt(attestation.finalized_height, 1, undefined, `${path}.finalized_height`);
+  if (!hex(attestation.finalized_block_hash, 96)) schemaFail(`${path}.finalized_block_hash`, "is not a sha3-384 hex digest");
+  if (!hex(attestation.registry_root, 96)) schemaFail(`${path}.registry_root`, "is not a sha3-384 hex digest");
+  if (!Array.isArray(attestation.validator_claims) || !attestation.validator_claims.length) {
+    schemaFail(`${path}.validator_claims`, "must hold at least one claim");
+  }
+  attestation.validator_claims.forEach((claim, index) => validateClaimSchema(claim, `${path}.validator_claims[${index}]`));
+  if (!hex(attestation.claim_digest_sha256, 64)) schemaFail(`${path}.claim_digest_sha256`, "is not a sha256 hex digest");
+  if (attestation.algorithm_id !== "ML-DSA-65") schemaFail(`${path}.algorithm_id`, "differs from the contract");
+  if (!hex(attestation.public_key_hex, 3904)) schemaFail(`${path}.public_key_hex`, "is not an ML-DSA-65 public key");
+  if (!hex(attestation.signature_hex, 6618)) schemaFail(`${path}.signature_hex`, "is not an ML-DSA-65 signature");
+}
+
+/**
+ * Full structural check against postfiat-validator-uptime-v1.schema.json
+ * (spec section 4, step 1). Runs before any attestation is read, so a
+ * malformed feed is refused even when it would otherwise be indeterminate.
+ */
+export function validateFeedSchema(feed) {
+  exactKeys(feed, ["schema", "schema_version", "generated_at", "chain", "quorum_policy", "window_spec", "validators",
+    "observer_attestations"], "the feed");
+  if (feed.schema !== FEED_SCHEMA || feed.schema_version !== 1) {
+    throw new FeedRejected("schema: not a postfiat-validator-uptime-v1 feed");
+  }
+  if (typeof feed.generated_at !== "string" || !UTC_TIMESTAMP_RE.test(feed.generated_at)) {
+    throw new FeedRejected(`schema: ${notATimestamp(feed.generated_at)}`);
+  }
+  exactKeys(feed.chain, ["network", "chain_id", "genesis_hash"], "chain");
+  if (!CHAIN_NETWORKS.has(feed.chain.network)) schemaFail("chain.network", "is not a contract network");
+  checkRegex(feed.chain.chain_id, OBSERVER_ID_RE, "chain.chain_id");
+  if (!hex(feed.chain.genesis_hash, 96)) schemaFail("chain.genesis_hash", "is not a sha3-384 hex digest");
+  exactKeys(feed.quorum_policy, ["observer_keyset_id", ...Object.keys(QUORUM_POLICY)], "quorum_policy");
+  checkRegex(feed.quorum_policy.observer_keyset_id, OBSERVER_ID_RE, "quorum_policy.observer_keyset_id");
+  sameConstants(feed.quorum_policy, QUORUM_POLICY, "quorum_policy");
+  exactKeys(feed.window_spec, [...Object.keys(WINDOW_SPEC), "credit_sources", "window_start", "window_end"], "window_spec");
+  sameConstants(feed.window_spec, WINDOW_SPEC, "window_spec");
+  if (!Array.isArray(feed.window_spec.credit_sources) ||
+      feed.window_spec.credit_sources.length !== CREDIT_SOURCES.length ||
+      feed.window_spec.credit_sources.some((source, index) => source !== CREDIT_SOURCES[index])) {
+    throw new FeedRejected("schema: window_spec.credit_sources differs from the contract");
+  }
+  checkRegex(feed.window_spec.window_start, UTC_MIDNIGHT_RE, "window_spec.window_start");
+  checkRegex(feed.window_spec.window_end, UTC_MIDNIGHT_RE, "window_spec.window_end");
+  if (!Array.isArray(feed.validators)) schemaFail("validators", "is not a list");
+  feed.validators.forEach((row, index) => validateRowSchema(row, `validators[${index}]`));
+  if (!Array.isArray(feed.observer_attestations) || !feed.observer_attestations.length ||
+      feed.observer_attestations.length > 3) {
+    throw new FeedRejected("schema: a feed carries one to three attestations");
+  }
+  feed.observer_attestations.forEach((attestation, index) =>
+    validateAttestationSchema(attestation, `observer_attestations[${index}]`));
+}
+
 const KEYSET_KEYS = ["schema", "keyset_id", "chain", "threshold", "total_observers", "algorithm_id", "signing_context", "observers"];
 const KEYSET_CHAIN_KEYS = ["network", "chain_id", "genesis_hash"];
 const KEYSET_OBSERVER_KEYS = ["observer_id", "region", "operator_group", "public_key_hex"];
@@ -357,21 +500,31 @@ function keysetFileProblem(keyset) {
 }
 
 /**
- * Parse the text of a pinned keyset file. JavaScript reads `2.0` and `2` as the
- * same number; the reference reader (Python) does not, and refuses a threshold
- * written `2.0`. So every number must be written as a whole number, the way
- * JSON writes one: no fraction, no exponent. Any other number is replaced by a
- * value that is neither a string nor a whole number, so the file check below
- * refuses it with the reference reason, wherever it stands.
+ * Parse JSON text where every number in the contract is a canonical JSON
+ * integer (`0` or `-?[1-9][0-9]*` within safe integer range). JavaScript reads
+ * `5.0`, `5e0`, and `-0` as integers; the reference readers do not. Any number
+ * written in another form is replaced by a frozen marker that is neither a
+ * string nor a whole number, so the structural check refuses it wherever it
+ * stands.
  */
-export function parseKeysetJson(text) {
-  return JSON.parse(text, (key, value, context) => {
+function parseStrictWholeNumberJson(text, label) {
+  return JSON.parse(text, (_key, value, context) => {
     if (typeof value !== "number") return value;
-    if (typeof context?.source !== "string") throw new FeedRejected("observer keyset: this runtime cannot read number literals");
-    const unsigned = context.source.startsWith("-") ? context.source.slice(1) : context.source;
-    const whole = digits(unsigned) && (unsigned === "0" || unsigned[0] !== "0");
-    return whole ? value : Object.freeze({ notAWholeNumber: context.source });
+    if (typeof context?.source !== "string") throw new FeedRejected(`${label}: this runtime cannot read number literals`);
+    return Number.isSafeInteger(value) && context.source === String(value)
+      ? value
+      : Object.freeze({ notAWholeNumber: context.source });
   });
+}
+
+/** Parse the text of a pinned keyset file, refusing odd number forms (`2.0`, `2e0`, `-0`). */
+export function parseKeysetJson(text) {
+  return parseStrictWholeNumberJson(text, "observer keyset");
+}
+
+/** Parse the text of an uptime feed, refusing odd number forms (`5.0`, `5e0`, `-0`). */
+export function parseFeedJson(text) {
+  return parseStrictWholeNumberJson(text, "schema");
 }
 
 /**
@@ -411,32 +564,24 @@ export function validateKeyset(keyset) {
  */
 export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted = {} }) {
   validateKeyset(keyset);
-  exactKeys(feed, ["schema", "schema_version", "generated_at", "chain", "quorum_policy", "window_spec", "validators",
-    "observer_attestations"], "the feed");
-  if (feed.schema !== FEED_SCHEMA || feed.schema_version !== 1) {
-    throw new FeedRejected("schema: not a postfiat-validator-uptime-v1 feed");
+  if (typeof feed === "string") {
+    try {
+      feed = parseFeedJson(feed);
+    } catch (error) {
+      if (error instanceof FeedRejected) throw error;
+      throw new FeedRejected("schema: feed is not valid JSON");
+    }
   }
-  if (parseTimestamp(feed.generated_at) === null) throw new FeedRejected(`schema: ${notATimestamp(feed.generated_at)}`);
-  exactKeys(feed.chain, ["network", "chain_id", "genesis_hash"], "chain");
-  exactKeys(feed.quorum_policy, ["observer_keyset_id", ...Object.keys(QUORUM_POLICY)], "quorum_policy");
-  exactKeys(feed.window_spec, [...Object.keys(WINDOW_SPEC), "credit_sources", "window_start", "window_end"], "window_spec");
-  sameConstants(feed.quorum_policy, QUORUM_POLICY, "quorum_policy");
-  sameConstants(feed.window_spec, WINDOW_SPEC, "window_spec");
-  if (canonicalJson(feed.window_spec.credit_sources) !== canonicalJson(CREDIT_SOURCES)) {
-    throw new FeedRejected("schema: window_spec.credit_sources differs from the contract");
-  }
+  validateFeedSchema(feed);
   if (canonicalJson(feed.chain) !== canonicalJson(keyset.chain) || feed.quorum_policy.observer_keyset_id !== keyset.keyset_id) {
     throw new FeedRejected("feed is for another chain or keyset than the pinned keyset");
   }
+  if (parseTimestamp(feed.generated_at) === null) throw new FeedRejected(`schema: ${notATimestamp(feed.generated_at)}`);
   const windowStart = parseTimestamp(feed.window_spec.window_start), windowEnd = parseTimestamp(feed.window_spec.window_end);
   if (windowStart === null || windowEnd === null || windowEnd % DAY_MS !== 0 || windowEnd - windowStart !== HORIZON_DAYS * DAY_MS) {
     throw new FeedRejected("the window is 30 whole UTC days");
   }
   const attestations = feed.observer_attestations;
-  if (!Array.isArray(attestations) || !attestations.length || attestations.length > 3 || !Array.isArray(feed.validators)) {
-    throw new FeedRejected("schema: a feed carries one to three attestations");
-  }
-  attestations.forEach(attestation => exactKeys(attestation, ATTESTATION_KEYS, "an attestation"));
   if (new Set(attestations.map(attestation => attestation.observer_id)).size !== attestations.length) {
     throw new FeedRejected("one observer appears twice");
   }

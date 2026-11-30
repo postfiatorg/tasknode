@@ -75,7 +75,9 @@ signed claims (`server/l1-uptime-feed.js`), and stores the rows in
 and the end of grace for each L1 binding.
 
 Only attestations at most an hour old count, and two fresh observers that
-agree are enough. A stale third does not stop the feed. The feed's own
+agree are enough. A stale third does not stop the feed. Before reading any
+attestation, the reader runs the full structural schema check across the whole
+feed (`validators`, `observer_attestations`, claims, and days). The feed's own
 top-level `validators` array is checked and never stored, shown or acted on:
 it may still name a third observer that has since gone stale. Only the rows
 rebuilt from the counted attestations reach `l1_validator_access`. When a
@@ -84,8 +86,9 @@ row rests on exactly two observers, they must also agree on
 row in this read. The pinned keyset file must have exactly the declared fields
 and types, be 2 of 3, and have distinct ids, regions, operator groups and
 lowercase-hex keys. Timestamps are `YYYY-MM-DDTHH:MM:SSZ` and dates
-`YYYY-MM-DD`, years 1970 to 9999. Numbers in the keyset file are written as
-whole numbers: `"threshold": 2.0` is refused, as the reference reader refuses it.
+`YYYY-MM-DD`, years 1970 to 9999. Numbers in both the keyset file and the feed
+must be canonical whole numbers: odd JSON forms such as `2.0`, `5.0`, `5e0`, or
+`-0` are refused, matching the reference readers.
 
 With enforcement on:
 
@@ -102,7 +105,12 @@ With enforcement on:
   feed verified and gave that validator a row (see below), and the binding is
   not suspended. All of these are checked again
   inside the transaction that writes the ledger entry, under a lock shared
-  with the refresh.
+  with the refresh. If a monthly credit cannot be paid on the 1st (for example,
+  the feed is indeterminate after UTC midnight, observers disagree on that
+  validator, the row is not current, the feed is stale, or the validator is
+  waiting for observed days), the credit is delayed rather than lost: the
+  worker retries through the month until every binding is settled, and
+  Postgres grant idempotency guarantees no validator is paid twice.
 
 No existing access changes when the feed cannot be fetched, is refused, has
 fewer than two attestations that count, or has no agreed row for a validator.
@@ -115,10 +123,14 @@ binding. To restore one by hand:
 
 With enforcement on, a new L1 validator is bound only while the feed is
 determinate: the latest read verified within the last hour, and two pinned
-observers have an attestation accepted in the last hour. A validator the feed
-has revoked is bound suspended. Otherwise the bind answers 503 `l1_uptime_feed_indeterminate` and the
-operator tries again later. A validator the latest read gave no row is not
-bound at all (below).
+observers have an attestation accepted in the last hour. Access opens at bind
+time only when the latest applied read gave that validator and key a current
+row with `finance_hub_access`; a validator the feed has revoked — or a
+validator the feed has never named yet (no current row) — binds suspended and
+is restored automatically once a feed read gives it access. Otherwise the bind
+answers 503 `l1_uptime_feed_indeterminate` and the operator tries again later.
+A validator with a stored row that the latest read gave no row is not bound at
+all (below).
 
 ### A validator the observers do not currently agree on
 
@@ -143,14 +155,22 @@ is indeterminate, refused or unreachable changes no mark and no row. It stops
 new credit and new bindings for everyone, as before. When a later read gives
 the validator a row again, everything resumes on that read.
 
-Deploy order: migration 177 must run before the new code serves. On Fly the
-`release_command` (`node scripts/migrate-db.mjs`) does this before the new
-machines start. Code from before this change keeps working after the migration.
-A row it writes is not current for the new code until the new code's next read,
-at most five minutes later. In that window there is no new credit or binding
-for it, a refusal and never a wrong grant. New code without the migration fails
-the same safe way: the refresh errors and is rolled back, the credit is
-refused, and a new L1 binding fails.
+Deploy order:
+1. **Pre-deploy keyset check:** before deploying, validate the live
+   `TASKNODE_L1_UPTIME_FEED_KEYSET_JSON` value against the stricter
+   `postfiat.observer_keyset.v1` rules (`validateKeyset(parseKeysetJson(...))`):
+   exact top-level, `chain`, and observer fields (no extra keys), whole-number
+   literals for `threshold` (2) and `total_observers` (3), and 3,904 lowercase
+   hex digits for each key. A live setting with an extra field or non-integer
+   number literal will stop the `validator_research` worker on startup.
+2. **Migration first:** migration 177 must run before the new code serves. On Fly the
+   `release_command` (`node scripts/migrate-db.mjs`) does this before the new
+   machines start. Code from before this change keeps working after the migration.
+   A row it writes is not current for the new code until the new code's next read,
+   at most five minutes later. In that window there is no new credit or binding
+   for it, a refusal and never a wrong grant. New code without the migration fails
+   the same safe way: the refresh errors and is rolled back, the credit is
+   refused, and a new L1 binding fails.
 
 Not in this release: one credit per operator across both chains, and the
 directory of validators.

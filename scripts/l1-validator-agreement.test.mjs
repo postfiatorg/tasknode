@@ -5,10 +5,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { accessDecisions, creditFromFeedRow, l1UptimeFeedConfig, refreshL1ValidatorAccess, requireAgreementForNewBinding,
-  rowIsCurrent } from "../server/l1-validator-access.js";
+import { accessDecisions, creditFromFeedRow, creditReasonDeferred, l1UptimeFeedConfig, refreshL1ValidatorAccess,
+  requireAgreementForNewBinding, rowIsCurrent, shouldSuspendNewBinding } from "../server/l1-validator-access.js";
 import { FeedRejected, parseKeysetJson, reconcile, validateKeyset, verifyUptimeFeed } from "../server/l1-uptime-feed.js";
 import { validatorDashboard } from "../server/validator-dashboard.js";
+import { runValidatorRewards } from "../server/validator-rewards.js";
+import { createValidatorResearchTick } from "../server/validator-research-worker.js";
 
 const load = name => JSON.parse(readFileSync(new URL(`./fixtures/l1-uptime-feed/${name}`, import.meta.url), "utf8"));
 const fixture = load("postfiat-validator-uptime-v1.fixture.json");
@@ -219,4 +221,201 @@ test("a keyset written with threshold 2.0 is refused, as the reference reader re
   // The same refusal when the text is parsed and checked without the config.
   assert.throws(() => validateKeyset(parseKeysetJson(text.replace('"threshold":2,', '"threshold":2.0,'))),
     file("threshold is not a whole number"));
+});
+
+test("refresh refuses a feed whose JSON writes numbers as 5.0 or 5e0", async () => {
+  const raw = readFileSync(new URL("./fixtures/l1-uptime-feed/postfiat-validator-uptime-v1.fixture.json", import.meta.url), "utf8");
+  const at = new Date("2026-11-27T01:40:40Z");
+  for (const [from, to] of [
+    ['"committee_epoch":12,', '"committee_epoch":12.0,'],
+    ['"finalized_height":6600,', '"finalized_height":66e2,'],
+    ['"committed_blocks":200,', '"committed_blocks":200.0,'],
+    ['"signed_blocks":198,', '"signed_blocks":198e0,'],
+  ]) {
+    assert.ok(raw.includes(from), `expected literal ${from} in fixture`);
+    const db = fakeDb();
+    const res = await refreshL1ValidatorAccess({
+      env: enforced,
+      now: at,
+      db,
+      fetchImpl: async () => new Response(raw.replace(from, to)),
+    });
+    assert.equal(res.status, "feed_rejected", to);
+    assert.equal(db.log.some(([sql]) => /l1_validator_access|validator_bindings/.test(sql)), false, to);
+  }
+});
+
+test("unknown validator (no current row) binds suspended and is restored once the feed names it", () => {
+  const activeCurrent = { ...stored(true), finance_hub_access: true };
+  const revokedCurrent = { ...stored(true), finance_hub_access: false };
+  const activeDisagree = { ...stored(false), finance_hub_access: true };
+  const activeStaleRead = { ...stored(true, T - 60000), finance_hub_access: true };
+  const activeLegacy = { ...stored(true, null), finance_hub_access: true };
+
+  // Never named by the feed: no row -> bind suspended.
+  assert.equal(shouldSuspendNewBinding(null, state()), true);
+  // Current row with finance_hub_access -> bind unsuspended.
+  assert.equal(shouldSuspendNewBinding(activeCurrent, state()), false);
+  // Current row without finance_hub_access (revoked / pending) -> bind suspended.
+  assert.equal(shouldSuspendNewBinding(revokedCurrent, state()), true);
+  // Non-current rows or non-applied feed state -> bind suspended even if old row had access.
+  assert.equal(shouldSuspendNewBinding(activeDisagree, state()), true);
+  assert.equal(shouldSuspendNewBinding(activeStaleRead, state()), true);
+  assert.equal(shouldSuspendNewBinding(activeLegacy, state()), true);
+  assert.equal(shouldSuspendNewBinding(activeCurrent, state("indeterminate")), true);
+  assert.equal(shouldSuspendNewBinding(activeCurrent, null), true);
+
+  // Once a later read gives that newly bound validator a row with access, refresh restores it.
+  const newlyBound = { id: "vb_new", network: keyset.chain.network, chain_id: keyset.chain.chain_id,
+    validator_id: "validator-0", ml_dsa_public_key: fixture.validators[0].ml_dsa_public_key,
+    access_suspended_at: iso(T) };
+  assert.deepEqual(accessDecisions(fixture.validators, [newlyBound], keyset.chain).map(d => d.action), ["restore"]);
+});
+
+test("monthly credit blocked by indeterminate feed or disagreement is delayed and retried without double-paying", async () => {
+  for (const reason of ["feed_indeterminate", "observers_disagree", "feed_row_not_current", "feed_stale",
+    "no_feed_row", "insufficient_observed_days"]) {
+    assert.equal(creditReasonDeferred(reason), true, reason);
+  }
+  for (const reason of ["eligible", "grace_expired", "below_liveness_threshold", "removed_from_registry",
+    "awaiting_ratification", "binding_suspended"]) {
+    assert.equal(creditReasonDeferred(reason), false, reason);
+  }
+
+  const rewardsEnv = { ...enforced, TASKNODE_VALIDATOR_REWARDS_ENABLED: "true" };
+  const b0 = { id: "vb_0", account_id: "acct_0", network: "l1-devnet", chain_id: keyset.chain.chain_id,
+    validator_id: "validator-0", ml_dsa_public_key: "k0", access_suspended_at: null };
+  const b1 = { id: "vb_1", account_id: "acct_1", network: "l1-devnet", chain_id: keyset.chain.chain_id,
+    validator_id: "validator-1", ml_dsa_public_key: "k1", access_suspended_at: null };
+  const bRevoked = { id: "vb_4", account_id: "acct_4", network: "l1-devnet", chain_id: keyset.chain.chain_id,
+    validator_id: "validator-4", ml_dsa_public_key: "k4", access_suspended_at: "2026-11-20T00:00:00Z" };
+
+  const paid = new Map();
+  let feedDecision;
+  let rowsByValidator;
+  const queryImpl = async (sql, params) => {
+    if (sql.includes("FROM validator_bindings")) return { rows: [b0, b1, bRevoked], rowCount: 3 };
+    if (sql.includes("FROM l1_validator_reward_grants")) {
+      const k = `${params[1]}:${params[3]}`;
+      return { rows: paid.has(k) ? [{ ok: 1 }] : [], rowCount: paid.has(k) ? 1 : 0 };
+    }
+    return { rows: [], rowCount: 0 };
+  };
+  const grantCalls = [];
+  const grantL1 = async (binding, month) => {
+    grantCalls.push(`${month}:${binding.validator_id}`);
+    const k = `${month}:${binding.validator_id}`;
+    if (paid.has(k)) return false;
+    paid.set(k, true);
+    return true;
+  };
+  const deps = {
+    env: rewardsEnv,
+    query: queryImpl,
+    accessRow: async binding => rowsByValidator[binding.validator_id] || null,
+    feedState: async () => feedDecision,
+    grantL1,
+  };
+
+  // Dec 1 00:01Z: feed is indeterminate after UTC midnight -> b0 and b1 are deferred, nobody paid.
+  const dec1 = new Date("2026-12-01T00:01:00Z");
+  feedDecision = { status: "indeterminate", decided_at: dec1.toISOString() };
+  rowsByValidator = {
+    "validator-0": { reward_eligible: true, access_state_reason: "healthy_liveness", feed_observed_at: dec1.toISOString(), has_current_row: true, current_read_at: dec1.toISOString() },
+    "validator-1": { reward_eligible: true, access_state_reason: "day0_ramp_in", feed_observed_at: dec1.toISOString(), has_current_row: true, current_read_at: dec1.toISOString() },
+    "validator-4": { reward_eligible: false, access_state_reason: "grace_expired", feed_observed_at: dec1.toISOString(), has_current_row: true, current_read_at: dec1.toISOString() },
+  };
+  const r1 = await runValidatorRewards({ month: "2026-12", dryRun: false, now: dec1 }, deps);
+  assert.equal(r1.granted, 0);
+  assert.deepEqual(r1.report.map(r => [r.validatorId, r.eligible, r.deferred, r.eligibilityReason]), [
+    ["validator-0", false, true, "feed_indeterminate"],
+    ["validator-1", false, true, "feed_indeterminate"],
+    ["validator-4", false, true, "feed_indeterminate"],
+  ]);
+
+  // Dec 1 00:10Z: feed is applied; validator-0 agrees and gets paid; validator-1 has observers_disagree (deferred); validator-4 is revoked (settled, not deferred).
+  const dec1Later = new Date("2026-12-01T00:10:00Z");
+  feedDecision = { status: "applied", decided_at: dec1Later.toISOString() };
+  rowsByValidator = {
+    "validator-0": { reward_eligible: true, access_state_reason: "healthy_liveness", feed_observed_at: dec1Later.toISOString(), has_current_row: true, current_read_at: dec1Later.toISOString() },
+    "validator-1": { reward_eligible: true, access_state_reason: "day0_ramp_in", feed_observed_at: dec1.toISOString(), has_current_row: false, current_read_at: dec1Later.toISOString() },
+    "validator-4": { reward_eligible: false, access_state_reason: "grace_expired", feed_observed_at: dec1Later.toISOString(), has_current_row: true, current_read_at: dec1Later.toISOString() },
+  };
+  const r2 = await runValidatorRewards({ month: "2026-12", dryRun: false, now: dec1Later }, deps);
+  assert.equal(r2.granted, 1);
+  assert.deepEqual(r2.report.map(r => [r.validatorId, r.granted, r.deferred, r.eligibilityReason]), [
+    ["validator-0", true, false, "eligible"],
+    ["validator-1", false, true, "observers_disagree"],
+    ["validator-4", false, false, "grace_expired"],
+  ]);
+
+  // Dec 2 01:00Z (day 2!): observers agree on validator-1 -> validator-1 is paid, validator-0 is NOT double-paid.
+  const dec2 = new Date("2026-12-02T01:00:00Z");
+  feedDecision = { status: "applied", decided_at: dec2.toISOString() };
+  rowsByValidator["validator-0"].current_read_at = dec2.toISOString();
+  rowsByValidator["validator-0"].feed_observed_at = dec2.toISOString();
+  rowsByValidator["validator-1"] = { reward_eligible: true, access_state_reason: "day0_ramp_in", feed_observed_at: dec2.toISOString(), has_current_row: true, current_read_at: dec2.toISOString() };
+  rowsByValidator["validator-4"].current_read_at = dec2.toISOString();
+  rowsByValidator["validator-4"].feed_observed_at = dec2.toISOString();
+  const r3 = await runValidatorRewards({ month: "2026-12", dryRun: false, now: dec2 }, deps);
+  assert.equal(r3.granted, 1);
+  assert.deepEqual(r3.report.map(r => [r.validatorId, r.alreadyGranted, r.granted, r.deferred]), [
+    ["validator-0", true, false, false],
+    ["validator-1", false, true, false],
+    ["validator-4", false, false, false],
+  ]);
+  assert.deepEqual(grantCalls, ["2026-12:validator-0", "2026-12:validator-1"]);
+});
+
+test("worker retries delayed monthly credit across day 2 once the feed recovers, then stops until next month", async () => {
+  let clock = new Date("2026-12-01T00:01:00Z");
+  let feedStatus = "indeterminate";
+  let rewardDeferred = true;
+  const rewardCalls = [];
+  const tick = createValidatorResearchTick({
+    env: { TASKNODE_VALIDATOR_REWARDS_ENABLED: "true" },
+    now: () => clock,
+    refreshAccess: async () => ({ status: feedStatus }),
+    runRewards: async ({ month, now: at }) => {
+      rewardCalls.push(`${month}@${at.toISOString()}`);
+      return { month, dryRun: false, granted: rewardDeferred ? 0 : 1, report: [{ deferred: rewardDeferred }] };
+    },
+    log: () => {},
+    logError: () => {},
+  });
+
+  // Dec 1 00:01Z: feed indeterminate -> credit deferred, month not marked done.
+  await tick();
+  assert.equal(rewardCalls.length, 1);
+
+  // Dec 1 00:01:30Z: 30s later -> respects retry interval (no tight-loop spam).
+  clock = new Date("2026-12-01T00:01:30Z");
+  await tick();
+  assert.equal(rewardCalls.length, 1);
+
+  // Dec 1 00:06:00Z: 5 minutes later -> retries once, still deferred.
+  clock = new Date("2026-12-01T00:06:00Z");
+  await tick();
+  assert.equal(rewardCalls.length, 2);
+
+  // Dec 2 00:10:00Z (day 2!): feed recovers -> retries immediately and settles December.
+  clock = new Date("2026-12-02T00:10:00Z");
+  feedStatus = "applied";
+  rewardDeferred = false;
+  await tick();
+  assert.equal(rewardCalls.length, 3);
+  assert.equal(rewardCalls[2], "2026-12@2026-12-02T00:10:00.000Z");
+
+  // Later in December: already settled -> does not run again even when feed refreshes.
+  clock = new Date("2026-12-02T00:20:00Z");
+  await tick();
+  clock = new Date("2026-12-15T12:00:00Z");
+  await tick();
+  assert.equal(rewardCalls.length, 3);
+
+  // Jan 1 00:00:00Z: next month starts -> runs January rewards immediately.
+  clock = new Date("2027-01-01T00:00:00Z");
+  await tick();
+  assert.equal(rewardCalls.length, 4);
+  assert.equal(rewardCalls[3], "2027-01@2027-01-01T00:00:00.000Z");
 });

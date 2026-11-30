@@ -24,7 +24,7 @@
 
 import { databaseEnabled, query, transaction } from "./db/pool.js";
 import { L1_NETWORK } from "./l1-validator-identity.js";
-import { FeedRejected, parseKeysetJson, validateKeyset, verifyUptimeFeed } from "./l1-uptime-feed.js";
+import { FeedRejected, parseFeedJson, parseKeysetJson, validateKeyset, verifyUptimeFeed } from "./l1-uptime-feed.js";
 
 const MAX_FEED_BYTES = 16 * 1024 * 1024;
 
@@ -60,7 +60,8 @@ export async function fetchUptimeFeed(url, fetchImpl = fetch) {
       chunks.push(Buffer.from(value));
     }
   } finally { await reader.cancel(); reader.releaseLock(); }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  // Parsed from its text, so numbers written `5.0`, `5e0`, or `-0` are refused by the schema check.
+  return parseFeedJson(Buffer.concat(chunks).toString("utf8"));
 }
 
 /**
@@ -250,8 +251,8 @@ export function rowIsCurrent(row, state) {
 /**
  * Throws 503 when enforcement is on and the observers do not currently agree
  * on this validator: its stored row is not from the latest accepted read. A
- * validator the feed has never named has no row and is not refused here; one
- * the feed revoked keeps its row and is bound suspended, as before. Call it
+ * validator the feed has never named has no row and is not refused here; it is
+ * bound suspended until a read gives it a current row with access. Call it
  * inside the binding's transaction: it takes the lock a refresh takes.
  */
 export async function requireAgreementForNewBinding({ chainId, validatorId }, queryImpl, { env = process.env } = {}) {
@@ -265,11 +266,39 @@ export async function requireAgreementForNewBinding({ chainId, validatorId }, qu
   }
 }
 
+/**
+ * Whether a newly bound L1 validator must start suspended under enforcement.
+ * Access opens only when the latest applied read gave this validator and key a
+ * current row with `finance_hub_access`. A validator the feed has never named
+ * (or whose bound key has no current row yet) binds suspended until a read
+ * grants it access.
+ */
+export function shouldSuspendNewBinding(row, state) {
+  return !rowIsCurrent(row, state) || row.finance_hub_access !== true;
+}
+
 /** The stored row for a binding, for the dashboard and for the credit. */
 export async function l1AccessRow(binding, queryImpl = query) {
   const row = (await queryImpl(`SELECT * FROM l1_validator_access WHERE network=$1 AND chain_id=$2 AND validator_id=$3
     AND ml_dsa_public_key=$4`, [binding.network, binding.chain_id, binding.validator_id, binding.ml_dsa_public_key])).rows[0];
   return row || null;
+}
+
+const DEFERRED_CREDIT_REASONS = new Set([
+  "feed_indeterminate",
+  "observers_disagree",
+  "feed_row_not_current",
+  "feed_stale",
+  "no_feed_row",
+  "insufficient_observed_days",
+]);
+
+/**
+ * Whether a credit refusal reason means the monthly credit cannot be decided
+ * right now and should wait to be retried instead of being lost for the month.
+ */
+export function creditReasonDeferred(reason) {
+  return DEFERRED_CREDIT_REASONS.has(reason);
 }
 
 /**

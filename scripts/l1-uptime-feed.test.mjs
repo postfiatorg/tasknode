@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { FeedRejected, canonicalJson, deriveRow, reconcile, verifyUptimeFeed } from "../server/l1-uptime-feed.js";
+import { FeedRejected, canonicalJson, deriveRow, parseFeedJson, parseKeysetJson, reconcile, validateKeyset, verifyUptimeFeed } from "../server/l1-uptime-feed.js";
 
 const load = name => JSON.parse(readFileSync(new URL(`./fixtures/l1-uptime-feed/${name}`, import.meta.url), "utf8"));
 const feed = () => load("postfiat-validator-uptime-v1.fixture.json");
@@ -162,4 +162,98 @@ test("too few days are not judged outside the ramp-in", () => {
   const many = deriveRow({ ...claim, days: claim.days.map(day => day.complete && day.committed_blocks
     ? { ...day, signed_blocks: Math.floor(day.committed_blocks / 2), participation_bps: 5000 } : day) }, end);
   assert.deepEqual([many.observed_days >= 25, many.liveness_met], [true, false]);
+});
+
+test("full structure check runs on the whole feed before reading attestations", () => {
+  // Even an indeterminate feed (all attestations stale) is refused if the served
+  // validators array fails the schema.
+  const staleNow = new Date(now.getTime() + 2 * 3600000);
+  for (const [label, mutate] of [
+    ["validators item not an object", f => { f.validators = ["not-an-object"]; }],
+    ["validators item extra field", f => { f.validators[0].extra_field = 1; }],
+    ["validators item invalid access_state", f => { f.validators[0].access_state = "unknown"; }],
+    ["validators item one agreeing observer", f => { f.validators[0].agreeing_observer_ids = [FIRST]; }],
+    ["validators item duplicate agreeing observer", f => { f.validators[0].agreeing_observer_ids = [FIRST, FIRST]; }],
+    ["validators item invalid source_observer_id", f => { f.validators[0].source_observer_id = "BAD_ID"; }],
+    ["validators item observed_days over 30", f => { f.validators[0].observed_days = 31; }],
+    ["validators item day from_height 0", f => { f.validators[0].days[0].from_height = 0; }],
+  ]) {
+    const bad = feed();
+    mutate(bad);
+    assert.throws(() => read(bad, { now: staleNow }), FeedRejected, label);
+  }
+
+  // A malformed attestation fails the whole feed in step 1, even when the other
+  // two attestations are fresh and served rows omit the malformed one.
+  for (const [label, mutate] of [
+    ["attestation negative committee_epoch", a => { a.committee_epoch = -1; }],
+    ["attestation string committee_epoch", a => { a.committee_epoch = "12"; }],
+    ["attestation finalized_height 0", a => { a.finalized_height = 0; }],
+    ["attestation bad finalized_block_hash", a => { a.finalized_block_hash = "00".repeat(47); }],
+    ["attestation uppercase registry_root", a => { a.registry_root = a.registry_root.toUpperCase(); }],
+    ["attestation empty validator_claims", a => { a.validator_claims = []; }],
+    ["attestation wrong algorithm_id", a => { a.algorithm_id = "Ed25519"; }],
+    ["attestation short signature_hex", a => { a.signature_hex = "00".repeat(32); }],
+    ["attestation bad observer_id pattern", a => { a.observer_id = "BAD_OBSERVER"; }],
+    ["attestation claim extra field", a => { a.validator_claims[0].extra = true; }],
+    ["attestation claim bad reason enum", a => { a.validator_claims[0].access_state_reason = "not_a_reason"; }],
+    ["attestation claim participation_bps > 10000", a => { a.validator_claims[0].days[0].participation_bps = 10001; }],
+    ["attestation claim day extra field", a => { a.validator_claims[0].days[0].extra = 0; }],
+    ["attestation claim grace_started_at not midnight", a => { a.validator_claims[3].grace_started_at = "2026-11-24T01:00:00Z"; }],
+  ]) {
+    const bad = withoutFirst(feed());
+    mutate(bad.observer_attestations[0]);
+    assert.throws(() => read(bad), FeedRejected, label);
+  }
+
+  // Top-level chain, quorum_policy, and window_spec pattern checks.
+  for (const [label, mutate] of [
+    ["chain network not in enum", f => { f.chain.network = "l1-other"; }],
+    ["chain_id bad pattern", f => { f.chain.chain_id = "BAD"; }],
+    ["chain genesis_hash bad hex", f => { f.chain.genesis_hash = "zz".repeat(48); }],
+    ["window_start not UTC midnight", f => { f.window_spec.window_start = "2026-10-28T01:00:00Z"; }],
+    ["window_end not UTC midnight", f => { f.window_spec.window_end = "2026-11-27T01:00:00Z"; }],
+  ]) {
+    const bad = feed();
+    mutate(bad);
+    assert.throws(() => read(bad), FeedRejected, label);
+  }
+});
+
+test("odd JSON number forms (5.0, 5e0, -0, unsafe integers) are refused in feed and keyset text", () => {
+  const raw = readFileSync(new URL("./fixtures/l1-uptime-feed/postfiat-validator-uptime-v1.fixture.json", import.meta.url), "utf8");
+  // Valid canonical JSON text verifies directly and via parseFeedJson.
+  assert.equal(read(raw).indeterminate, false);
+  assert.equal(read(parseFeedJson(raw)).indeterminate, false);
+
+  const replaceFirst = (text, from, to) => {
+    assert.ok(text.includes(from), `expected literal ${from} in fixture`);
+    return text.replace(from, to);
+  };
+  for (const [label, from, to] of [
+    ["schema_version 1.0", '"schema_version":1,', '"schema_version":1.0,'],
+    ["schema_version 1e0", '"schema_version":1,', '"schema_version":1e0,'],
+    ["quorum_threshold 2.0", '"quorum_threshold":2,', '"quorum_threshold":2.0,'],
+    ["liveness_threshold_bps 95e2", '"liveness_threshold_bps":9500,', '"liveness_threshold_bps":95e2,'],
+    ["committee_epoch float", '"committee_epoch":12,', '"committee_epoch":12.0,'],
+    ["committee_epoch exponent", '"committee_epoch":12,', '"committee_epoch":12e0,'],
+    ["committee_epoch negative zero", '"committee_epoch":12,', '"committee_epoch":-0,'],
+    ["finalized_height float", '"finalized_height":6600,', '"finalized_height":6600.0,'],
+    ["observed_days float", '"observed_days":28,', '"observed_days":28.0,'],
+    ["observed_days exponent", '"observed_days":28,', '"observed_days":28e0,'],
+    ["committed_blocks float", '"committed_blocks":200,', '"committed_blocks":200.0,'],
+    ["signed_blocks exponent", '"signed_blocks":198,', '"signed_blocks":198e0,'],
+    ["participation_bps uppercase exponent", '"participation_bps":9900', '"participation_bps":99E2'],
+    ["unsafe integer in finalized_height", '"finalized_height":6600,', '"finalized_height":9007199254740992,'],
+  ]) {
+    const mutated = replaceFirst(raw, from, to);
+    assert.throws(() => read(mutated), FeedRejected, `direct: ${label}`);
+    assert.throws(() => read(parseFeedJson(mutated)), FeedRejected, `parsed: ${label}`);
+  }
+
+  // Keyset also refuses -0, uppercase exponent, and unsafe integers.
+  const keysetRaw = JSON.stringify(keyset);
+  for (const to of ['"threshold":-0,', '"threshold":2E0,', '"threshold":9007199254740992,']) {
+    assert.throws(() => validateKeyset(parseKeysetJson(keysetRaw.replace('"threshold":2,', to))), FeedRejected, to);
+  }
 });
