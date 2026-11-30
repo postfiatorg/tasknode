@@ -847,7 +847,9 @@ test("Relay finishes a migration only for a claim the owner signed and a burn th
       resolveImageDigest: async () => Buffer.alloc(48, 3),
       close: async () => {},
     });
-    const relay = createNftMigrationRelay(settings, { connect, issuer: migrationIssuer, ledgerStore: new FileMigrationLedgerStore(settings.ledgerFile) });
+    // The owner's new-chain account exists; account creation is tested in nft-migration-account.test.mjs.
+    const accounts = { funderAccount: migrationIssuer.account, query: async () => ({ ok: true, exists: true, balance: 10, account_reserve: 10 }) };
+    const relay = createNftMigrationRelay(settings, { connect, accounts, issuer: migrationIssuer, ledgerStore: new FileMigrationLedgerStore(settings.ledgerFile), log: () => {} });
     const unsigned = buildUnsignedMigrationClaim({
       targetChainId: settings.chainId, sourceChain: "postfiat-legacy-xrpl", nftokenId: TOKEN_1, oldOwner,
       newOwnerAccount: owner.account, targetCollectionId: settings.collectionId, migrationIssuerAccount: migrationIssuer.account,
@@ -896,7 +898,7 @@ test("Relay finishes a migration only for a claim the owner signed and a burn th
     tampered[40] ^= 1;
     assert.throws(() => relay.start({ ...job, entry: { ...job.entry, nftokenId: "ZZ" } }), /nft_token_id_invalid/);
     minted.clear(); // a fresh chain view, so the only thing that can stop the mint is the bad claim
-    const other = createNftMigrationRelay({ ...settings, ledgerFile: path.join(tmpDir, "l2.json") }, { connect, issuer: migrationIssuer });
+    const other = createNftMigrationRelay({ ...settings, ledgerFile: path.join(tmpDir, "l2.json") }, { connect, accounts, issuer: migrationIssuer, log: () => {} });
     other.start({ ...job, claimEnvelopeBase64: tampered.toString("base64") });
     await other.idle();
     assert.match(other.status({ nftokenId: TOKEN_1 }).error, /claim_envelope_invalid|claim_field_mismatch/);

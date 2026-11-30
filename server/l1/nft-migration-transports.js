@@ -53,19 +53,70 @@ export function burnProofFromTx(tx, meta, { validated, hash, ledgerIndex }) {
   };
 }
 
+// The line of a failed command's output that says what went wrong: an `error...` line if there is
+// one, else the last line (a Python traceback ends with the exception).
+export function toolErrorLine(text = "") {
+  const lines = String(text || "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (lines.find((line) => line.toLowerCase().startsWith("error")) || lines.at(-1) || "no output").slice(0, 400);
+}
+
+// Runs l1-nft-settle.py. The tool prints one JSON object, also when it fails
+// (`{ok: false, reason, error}`). A run that crashes or times out is reported the same way, so a
+// caller always gets a reason instead of an exception or a usage text.
+export function l1ToolRunner(l1Tool, { runImpl = run, log = console.error } = {}) {
+  return async (args) => {
+    const started = Date.now();
+    let stdout = "";
+    try {
+      ({ stdout } = await runImpl(l1Tool, args, { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 }));
+    } catch (error) {
+      const printed = String(error?.stdout || "").trim();
+      if (printed.startsWith("{")) {
+        try {
+          return JSON.parse(printed);
+        } catch {
+          // fall through to the crash report below
+        }
+      }
+      const reason = error?.killed || error?.signal ? "l1_tool_timeout" : "l1_tool_failed";
+      log(`nft-l1-tool ${args[0]} failed ${Date.now() - started}ms ${reason}`);
+      return { ok: false, reason, error: toolErrorLine(error?.stderr || error?.message) };
+    }
+    const out = JSON.parse(stdout);
+    // One line per call, so a slow move can be explained from the log. No secrets pass through here.
+    log(`nft-l1-tool ${args[0]} ${Date.now() - started}ms${out.reason ? ` reason=${out.reason}` : ""}${out.timings ? ` ${JSON.stringify(out.timings)}` : ""}`);
+    return out;
+  };
+}
+
+// The address of a wallet folder's transparent key. Only the public address is read from it.
+export function walletAddress(walletDir) {
+  return String(JSON.parse(readFileSync(`${walletDir}/transparent-0.key.json`, "utf8")).address || "");
+}
+
+// New-chain account reads and account creation, from the wallet in `fundingWalletDir`.
+//   query(address) -> { ok, exists, balance, account_reserve, funder: { balance }, issuer: { balance }, reason }
+//   fund(address, { amount, keepAtoms }) -> { ok, created | already_exists, reason, error }
+export function createL1AccountTool({ l1Tool, fundingWalletDir, issuerAccount = "", runTool = null }) {
+  const tool = runTool || l1ToolRunner(l1Tool);
+  const funderAccount = walletAddress(fundingWalletDir);
+  return {
+    funderAccount,
+    query: (address) => tool(["account", "--address", address, "--funder", funderAccount, ...(issuerAccount ? ["--issuer", issuerAccount] : [])]),
+    fund: (address, { amount = 0, keepAtoms = 0 } = {}) =>
+      tool(["fund", "--wallet-dir", fundingWalletDir, "--address", address, "--amount", String(amount), "--keep-atoms", String(keepAtoms)]),
+  };
+}
+
 // `l1Tool` is the path of l1-nft-settle.py; `issuerWalletDir` holds the migration issuer's wallet.
 export async function connectNftMigrationTransports({ oldChainWss, pinataKeysFile, l1Tool, issuerWalletDir, oldWallet = null }) {
   const [pinataKey, pinataSecret] = readFileSync(pinataKeysFile, "utf8").trim().split(":");
   const client = new Client(oldChainWss);
   await client.connect();
-  const tool = async (args) => {
-    const started = Date.now();
-    const { stdout } = await run(l1Tool, args, { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 });
-    const out = JSON.parse(stdout);
-    // One line per call, so a slow move can be explained from the log. No secrets pass through here.
-    console.error(`nft-l1-tool ${args[0]} ${Date.now() - started}ms${out.timings ? ` ${JSON.stringify(out.timings)}` : ""}`);
-    return out;
-  };
+  const tool = l1ToolRunner(l1Tool);
 
   const pinRawBlock = async ({ bytes, cid, kind }) => {
     const form = new FormData();
@@ -153,7 +204,12 @@ export async function connectNftMigrationTransports({ oldChainWss, pinataKeysFil
       flags: payload.flags,
     }).replace('"__SERIAL__"', String(BigInt(payload.serial)));
     const out = await tool(["submit", "--wallet-dir", issuerWalletDir, "--operation-json", operation]);
-    if (!out.ok) return { ok: false, error: `l1_round_not_settled:${out.round_error || "unknown"}` };
+    if (!out.ok) {
+      // The node's own reason (missing_owner, below_account_reserve, storage_writer_busy, ...) and its
+      // first error line, never the usage text that follows it.
+      const reason = String(out.reason || "l1_round_not_settled").slice(0, 64);
+      return { ok: false, reason, error: `${reason}:${String(out.error || out.round_error || "").slice(0, 240)}` };
+    }
     return { ok: true, txHash: out.tx_id, height: out.height };
   };
 

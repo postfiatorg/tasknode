@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Circle, ExternalLink, Loader2, TriangleAlert, X } from "lucide-react";
 import { requestJson } from "../../api";
 import { transactionExplorerHref } from "../../pftl-explorer.js";
-import { MIGRATION_STEPS, deriveNewChainAccount, signAndBurnNft, waitForNftMint } from "./nft-migration.js";
+import { MIGRATION_STEPS, deriveNewChainAccount, runNftMigrationBatch, signAndBurnNft, waitForNftMint } from "./nft-migration.js";
 import { profileNftImageCandidates } from "./profile-nft-images.js";
 import "./profile-nft-migration.css";
 
@@ -29,6 +29,7 @@ function StepIcon({ state }) {
 function stepState(row, index) {
   const at = MIGRATION_STEPS.findIndex((s) => s.key === row.step);
   if (row.state === "done") return "done";
+  if (row.state === "stopped") return "waiting";
   if (at === -1) return "waiting";
   if (index < at) return "done";
   if (index === at) return row.state === "failed" ? "failed" : row.state === "running" ? "active" : "waiting";
@@ -75,7 +76,8 @@ function MigrationRow({ row, pftlExplorerUrl }) {
             )}
           </p>
         )}
-        {row.error && <p className="pf-mig-error" role="alert">{row.error}</p>}
+        {row.note && !row.error && row.state === "running" && <p className="pf-mig-note">{row.note}</p>}
+        {row.error && <p className={row.state === "stopped" ? "pf-mig-note" : "pf-mig-error"} role={row.state === "stopped" ? undefined : "alert"}>{row.error}</p>}
       </div>
     </li>
   );
@@ -93,9 +95,10 @@ export function NftMigrationDialog({
   signAndBurn = signAndBurnNft,
   waitForMint = waitForNftMint,
 } = {}) {
-  const [rows, setRows] = useState(() => nfts.map((nft) => ({ nft, state: "waiting", step: "", migration: null, error: "" })));
-  // confirm -> signing (needs the user, seconds each) -> minting (finishes on its own) -> finished
+  const [rows, setRows] = useState(() => nfts.map((nft) => ({ nft, state: "waiting", step: "", migration: null, error: "", note: "" })));
+  // confirm -> moving (the first portrait all the way, then the rest; needs the user to stay) -> finished
   const [phase, setPhase] = useState("confirm");
+  const [halted, setHalted] = useState("");
   const [newAccount, setNewAccount] = useState("");
   const running = useRef(false);
   const closed = useRef(false);
@@ -128,57 +131,39 @@ export function NftMigrationDialog({
   const start = useCallback(async () => {
     if (running.current || !walletReady) return;
     running.current = true;
-    setPhase("signing");
-    // First everything that needs the user: sign and destroy, one portrait after another.
-    const pending = [];
-    for (let index = 0; index < rows.length; index += 1) {
-      if (rows[index].state === "done") continue;
-      patchRow(index, { state: "running", step: "claim", error: "" });
-      try {
-        const step = await signAndBurn({
-          nft: rows[index].nft,
-          mnemonic,
-          linkedWalletAddress,
-          request: postMigrate,
-          onProgress: (key, record) => patchRow(index, { step: key, ...(record ? { migration: record } : {}) }),
-        });
-        if (step.phase === "minted") patchRow(index, { state: "done", step: "done", migration: step.migration });
-        else pending.push(index);
-      } catch (error) {
-        patchRow(index, { state: "failed", error: error?.message || "This portrait could not be moved." });
-      }
-    }
-    // Then the part that needs nobody: the new copies are created one at a time.
-    setPhase("minting");
-    await Promise.all(
-      pending.map(async (index) => {
-        try {
-          const migration = await waitForMint({
-            nft: rows[index].nft,
-            request: postMigrate,
-            cancelled: () => closed.current,
-          });
-          if (migration) patchRow(index, { state: "done", step: "done", migration });
-        } catch (error) {
-          patchRow(index, { state: "failed", error: error?.message || "This portrait could not be confirmed yet." });
-        }
-      })
-    );
+    setPhase("moving");
+    setHalted("");
+    // The first portrait goes all the way before any other is destroyed; a problem that will not
+    // clear by itself stops further burns. See runNftMigrationBatch.
+    const order = rows.map((_, index) => index).filter((index) => rows[index].state !== "done");
+    const outcome = await runNftMigrationBatch({
+      nfts: order.map((index) => rows[index].nft),
+      signAndBurn,
+      waitForMint,
+      request: postMigrate,
+      mnemonic,
+      linkedWalletAddress,
+      cancelled: () => closed.current,
+      onRow: (k, patch) => patchRow(order[k], patch),
+    });
     running.current = false;
     if (closed.current) return;
+    setHalted(outcome.halted || "");
     setPhase("finished");
     if (typeof onFinished === "function") onFinished();
   }, [linkedWalletAddress, mnemonic, onFinished, patchRow, rows, signAndBurn, waitForMint, walletReady]);
 
-  // Closing while the new copies are still being created is fine: they finish on their own.
+  // Closing while new copies are still being created is fine: they finish on their own.
   const close = useCallback(() => {
     closed.current = true;
-    if (phase === "minting" && typeof onFinished === "function") onFinished();
+    if (phase === "moving" && typeof onFinished === "function") onFinished();
     onClose();
   }, [onClose, onFinished, phase]);
 
   const doneCount = useMemo(() => rows.filter((row) => row.state === "done").length, [rows]);
   const failedCount = useMemo(() => rows.filter((row) => row.state === "failed").length, [rows]);
+  const openCount = useMemo(() => rows.filter((row) => row.state !== "done").length, [rows]);
+  const burnedCount = useMemo(() => rows.filter((row) => row.state === "running" && row.migration?.burned).length, [rows]);
   const many = rows.length > 1;
 
   return (
@@ -186,7 +171,7 @@ export function NftMigrationDialog({
       <div className="pf-mig-dialog">
         <header>
           <h2 id="pf-mig-title">Move to the new chain</h2>
-          <button aria-label="Close" className="pf-mig-close" disabled={phase === "signing"} onClick={close} type="button">
+          <button aria-label="Close" className="pf-mig-close" onClick={close} type="button">
             <X size={16} />
           </button>
         </header>
@@ -195,7 +180,9 @@ export function NftMigrationDialog({
           <div className="pf-mig-intro">
             <p>
               This moves {many ? `${rows.length} portraits` : "this portrait"} from the old chain to postfiatl1v2.
-              The old copy is destroyed first. Then the new copy is created in your new-chain account, with the same image.
+              Your new-chain account is prepared first. Then the old copy is destroyed and the new copy is created in your
+              new-chain account, with the same image.
+              {many && " The first portrait is moved all the way before any other is touched."}
             </p>
             <p><strong>This cannot be undone.</strong></p>
             {newAccount && (
@@ -207,10 +194,16 @@ export function NftMigrationDialog({
         )}
 
         {phase === "finished" && (
-          <p className={`pf-mig-summary ${failedCount ? "has-failed" : "is-ok"}`} role="status">
-            {failedCount === 0
+          <p className={`pf-mig-summary ${openCount ? "has-failed" : "is-ok"}`} role="status">
+            {openCount === 0
               ? `Done. ${doneCount} ${doneCount === 1 ? "portrait is" : "portraits are"} now on the new chain.`
-              : `${doneCount} moved, ${failedCount} not finished. You can try the unfinished ones again; nothing is destroyed twice.`}
+              : `${doneCount} moved, ${openCount} not finished.${halted ? ` Stopped: ${halted}` : ""}${
+                  burnedCount
+                    ? ` ${burnedCount === 1 ? "One portrait is" : `${burnedCount} portraits are`} already destroyed on the old chain: ${
+                        burnedCount === 1 ? "it is" : "they are"
+                      } safe and will be created on the new chain without you doing anything again.`
+                    : ""
+                }${failedCount || halted ? " You can try the unfinished ones again; nothing is destroyed twice." : ""}`}
           </p>
         )}
 
@@ -234,19 +227,17 @@ export function NftMigrationDialog({
               {many ? `Move ${rows.length} portraits` : "Move this portrait"}
             </button>
           )}
-          {phase === "signing" && <span className="pf-mig-note">Signing. Keep this window open for a moment.</span>}
-          {phase === "minting" && (
+          {phase === "moving" && (
             <span className="pf-mig-note">
-              The old {many ? "copies are" : "copy is"} destroyed. The new {many ? "copies are being created, one at a time" : "copy is being created"}. This takes a few
-              minutes each. You can close this window: it finishes on its own.
+              {many
+                ? "Keep this window open while the portraits are signed. If you close it, portraits already destroyed are still created on the new chain on their own; the others are left untouched."
+                : "Keep this window open while the portrait is signed. Once the old copy is destroyed, the new copy is created on its own, even if you close this window."}
             </span>
           )}
-          {walletReady && phase === "finished" && failedCount > 0 && (
+          {walletReady && phase === "finished" && (failedCount > 0 || Boolean(halted)) && (
             <button className="pf-button is-primary" onClick={() => void start()} type="button">Try again</button>
           )}
-          {phase !== "signing" && (
-            <button className="pf-button" onClick={close} type="button">{phase === "confirm" ? "Cancel" : "Close"}</button>
-          )}
+          <button className="pf-button" onClick={close} type="button">{phase === "confirm" ? "Cancel" : "Close"}</button>
         </footer>
       </div>
     </div>

@@ -4,13 +4,15 @@ import { profileNftMigrate } from "./profile-nft-migrate.js";
 import { deriveL1AccountFromSeedPhrase, signL1Bytes } from "../shared/l1-unified-kdf.js";
 
 const TOKEN = "00090000FA2BB13BA1C9DA4F153670D4F67DD7871F2F5DD1258BA1B300000018";
+const TOKEN_2 = "00090000FA2BB13BA1C9DA4F153670D4F67DD7871F2F5DD1258BA1B300000019";
 const OLD_OWNER = "rPo8GkCA9YMKzuJGTHbj11kdVfPqSJHxNx";
 const ISSUER = "pfcb6a5522586563466c7cd23550c7c269b4314584";
 const openEnv = { NFT_MIGRATION_OPEN: "true", L1_RELAY_URL: "https://relay.example", L1_RELAY_TOKEN: "t".repeat(40), PINATA_API_KEY: "k", PINATA_API_SECRET: "s" };
 
 function harness(env = openEnv) {
   const rows = new Map();
-  const relay = { jobs: [], minted: false, pins: [] };
+  // `account` is what the relay answers about the new owner's new-chain account.
+  const relay = { jobs: [], minted: false, pins: [], account: { ready: true, state: "ready" }, accountAsks: [], error: "" };
   const store = {
     get: async (id) => rows.get(id) || null,
     save: async (id, patch) => {
@@ -32,11 +34,16 @@ function harness(env = openEnv) {
       relay.jobs.push(body);
       return reply(202, { ok: true, accepted: true, running: true });
     }
+    if (String(url).endsWith("/nft/account")) {
+      relay.accountAsks.push(body.account);
+      if (relay.account === null) return reply(404, { error: "relay_route_not_found" }); // a relay without the check
+      return reply(200, { ok: true, account: body.account, ...relay.account });
+    }
     return reply(200, {
       ok: true,
       nftokenId: body.nftokenId,
       running: false,
-      error: "",
+      error: relay.error,
       issuer: ISSUER,
       chainId: "postfiat-wan-devnet-2",
       collectionId: "TASKNODE-PROFILE-V1",
@@ -46,7 +53,7 @@ function harness(env = openEnv) {
     });
   };
   const burns = [];
-  const call = (payload, session = { accountId: "acct_1" }) =>
+  const call = (payload, session = { accountId: "acct_1" }, nftId = "nft_1") =>
     profileNftMigrate({
       method: "POST",
       payload,
@@ -55,9 +62,10 @@ function harness(env = openEnv) {
       env,
       fetchImpl,
       store,
+      listForAccount: async (accountId) => [...rows.values()].filter((row) => row.account_id === accountId),
       loadNft: async ({ accountId }) =>
         accountId === "acct_1" || accountId === "acct_2"
-          ? { id: "nft_1", nftTokenId: TOKEN, walletAddress: OLD_OWNER, title: "Logit Stream Purifier", imageCid: "bafyimg" }
+          ? { id: nftId, nftTokenId: nftId === "nft_1" ? TOKEN : TOKEN_2, walletAddress: OLD_OWNER, title: "Logit Stream Purifier", imageCid: "bafyimg" }
           : null,
       prepareBurn: async (fields) => ({ txJson: { TransactionType: "NFTokenBurn", Account: fields.account, NFTokenID: fields.nftokenId, Memos: [{ Memo: { MemoType: fields.memoTypeHex, MemoData: fields.memoDataHex } }] } }),
       submitBurn: async (fields) => {
@@ -133,10 +141,19 @@ test("Migration needs a session, a linked wallet and an old-chain NFT", async ()
   assert.equal((await call({ phase: "status", nftId: "nft_1" }, { accountId: "acct_x" })).status, 404);
 });
 
+const owner = deriveL1AccountFromSeedPhrase("abandon ".repeat(11) + "about");
+const publicKeyHex = Buffer.from(owner.publicKey).toString("hex");
+
 test("While moves are closed nothing new is claimed or burned, and a burned NFT still finishes", async () => {
   const closedEnv = { ...openEnv, NFT_MIGRATION_OPEN: "" };
-  const owner = deriveL1AccountFromSeedPhrase("abandon ".repeat(11) + "about");
-  const publicKeyHex = Buffer.from(owner.publicKey).toString("hex");
+  const defaultEnv = { L1_RELAY_URL: openEnv.L1_RELAY_URL, L1_RELAY_TOKEN: openEnv.L1_RELAY_TOKEN, PINATA_API_KEY: "k", PINATA_API_SECRET: "s" };
+
+  // Default (NFT_MIGRATION_OPEN unset) is also closed: nothing is checked on the relay or recorded.
+  const unset = harness(defaultEnv);
+  const unsetRefused = await unset.call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex });
+  assert.equal(unsetRefused.status, 403);
+  assert.equal(unsetRefused.body.error, "nft_migration_closed");
+  assert.deepEqual(unset.relay.accountAsks, [], "no new-chain account is checked or created while closed");
 
   // A move that was never started: refused, with words a user can read. Checking progress still works.
   const fresh = harness(closedEnv);
@@ -145,6 +162,7 @@ test("While moves are closed nothing new is claimed or burned, and a burned NFT 
   assert.equal(refused.body.error, "nft_migration_closed");
   assert.match(refused.body.message, /paused until the new chain is live/);
   assert.equal(fresh.rows.size, 0, "no claim is recorded");
+  assert.deepEqual(fresh.relay.accountAsks, [], "no new-chain account is checked or created while closed");
   assert.equal((await fresh.call({ phase: "status", nftId: "nft_1" })).body.phase, "not_started");
 
   // A claim that was signed before the close, with nothing burned yet: no burn is accepted.
@@ -185,4 +203,125 @@ test("While moves are closed nothing new is claimed or burned, and a burned NFT 
   assert.equal(afterClose.relay.jobs.length, 1, "the owed mint is sent to the relay again");
   afterClose.relay.minted = true;
   assert.equal((await afterClose.call({ phase: "status", nftId: "nft_1" })).body.phase, "minted");
+});
+
+async function claimed(call, nftId = "nft_1") {
+  const started = await call({ phase: "start", nftId, newOwnerPublicKeyHex: publicKeyHex }, undefined, nftId);
+  assert.equal(started.body.phase, "claim_pending");
+  const preimage = new Uint8Array(Buffer.from(started.body.claimPreimageHex, "hex"));
+  return call({ phase: "claim", nftId, signatureHex: Buffer.from(signL1Bytes(owner.secretKey, preimage)).toString("hex") }, undefined, nftId);
+}
+
+test("Nothing is signed or burned until the new-chain account exists; the relay creating it is waited for", async () => {
+  const { rows, relay, burns, call } = harness();
+
+  // The relay is creating the account: the user is asked to wait, no claim is offered.
+  relay.account = { ready: false, state: "funding" };
+  const waiting = await call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex });
+  assert.equal(waiting.status, 200);
+  assert.equal(waiting.body.phase, "account_pending");
+  assert.equal(waiting.body.claimPreimageHex, undefined);
+  assert.match(waiting.body.message, /Nothing has been destroyed/);
+  assert.deepEqual(relay.accountAsks, [owner.account], "the check names the account the claim would mint to");
+  assert.equal(rows.size, 0);
+
+  // Created: the move goes on.
+  relay.account = { ready: true, state: "ready" };
+  const done = await claimed(call);
+  assert.equal(done.body.phase, "burn_ready");
+  assert.equal(burns.length, 0);
+});
+
+test("A refused account creation refuses the move plainly, and nothing is burned", async () => {
+  const { relay, burns, call } = harness();
+  for (const reason of ["account_funding_daily_cap", "funding_wallet_low", "issuer_balance_low"]) {
+    relay.account = { ready: false, state: "refused", reason };
+    const refused = await call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.error, reason);
+    assert.match(refused.body.message, /Nothing was destroyed/);
+  }
+  assert.match((await call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex })).body.message, /tomorrow|later/);
+
+  // A relay that cannot answer the question (older, or down) refuses too.
+  relay.account = null;
+  const unavailable = await call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex });
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.body.error, "nft_migration_unavailable");
+  assert.equal(burns.length, 0);
+});
+
+test("The account is checked again right before the burn: if it is gone, the burn is refused", async () => {
+  const { rows, relay, burns, call } = harness();
+  assert.equal((await claimed(call)).body.phase, "burn_ready");
+
+  relay.account = { ready: false, state: "refused", reason: "funding_wallet_low" };
+  const refused = await call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" });
+  assert.equal(refused.status, 409);
+  assert.equal(burns.length, 0, "the signed burn is never submitted");
+  assert.equal(rows.get(TOKEN).status, "claim_signed", "the claim waits; the old NFT is untouched");
+
+  relay.account = { ready: false, state: "checking" };
+  assert.equal((await call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" })).body.error, "profile_nft_account_not_ready");
+  assert.equal(burns.length, 0);
+
+  // Also after the claim: a claim signed while the account went missing gets no burn transaction.
+  const second = harness();
+  second.relay.account = { ready: true, state: "ready" };
+  const started = await second.call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex });
+  second.relay.account = { ready: false, state: "funding" };
+  const preimage = new Uint8Array(Buffer.from(started.body.claimPreimageHex, "hex"));
+  const afterClaim = await second.call({ phase: "claim", nftId: "nft_1", signatureHex: Buffer.from(signL1Bytes(owner.secretKey, preimage)).toString("hex") });
+  assert.equal(afterClaim.body.phase, "account_pending");
+  assert.equal(afterClaim.body.txJson, undefined);
+  second.relay.account = { ready: true, state: "ready" };
+  assert.equal((await second.call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex })).body.phase, "burn_ready");
+});
+
+test("A relay error reaches the user in plain English, with the note that a burned NFT is safe", async () => {
+  const { relay, call } = harness();
+  await claimed(call);
+  relay.error = "l1_nft_mint_refused:missing_owner:error: mempool admission rejected `missing_owner`: nft owner `pf00` does not exist";
+  const burned = await call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" });
+  assert.equal(burned.body.phase, "minting");
+  const status = await call({ phase: "status", nftId: "nft_1" });
+  const migration = status.body.migration;
+  assert.equal(migration.errorReason, "missing_owner");
+  assert.equal(migration.errorTransient, false);
+  assert.equal(migration.burned, true);
+  assert.match(migration.errorMessage, /account does not exist yet/);
+  assert.match(migration.errorMessage, /safe: the new copy will be created without you doing anything again/);
+  assert.doesNotMatch(migration.errorMessage, /usage/);
+
+  relay.error = "l1_nft_mint_refused:storage_writer_busy:error: storage_writer_busy";
+  const busy = (await call({ phase: "status", nftId: "nft_1" })).body.migration;
+  assert.equal(busy.errorReason, "storage_writer_busy");
+  assert.equal(busy.errorTransient, true);
+});
+
+test("A batch burns a second NFT only after the first is minted, and not while one is stuck", async () => {
+  const { rows, relay, burns, call } = harness();
+  await claimed(call, "nft_1");
+  assert.equal((await call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" })).body.phase, "minting");
+
+  // The first one is not minted yet: the second is refused before its burn is submitted.
+  await claimed(call, "nft_2");
+  const early = await call({ phase: "burn", nftId: "nft_2", signedTxBlob: "AB" }, undefined, "nft_2");
+  assert.equal(early.status, 409);
+  assert.equal(early.body.error, "profile_nft_migration_wait_for_first");
+  assert.equal(burns.length, 1);
+
+  // Minted: the second may go.
+  relay.minted = true;
+  assert.equal((await call({ phase: "status", nftId: "nft_1" })).body.phase, "minted");
+  relay.minted = false;
+  // A third NFT is burned and its mint is stuck for a reason that will not clear by itself.
+  rows.set("C".repeat(64), { ...rows.get(TOKEN), nftoken_id: "C".repeat(64), status: "minting", last_error: "l1_nft_mint_refused:bad_nft_definition:x" });
+  const paused = await call({ phase: "burn", nftId: "nft_2", signedTxBlob: "AB" }, undefined, "nft_2");
+  assert.equal(paused.body.error, "profile_nft_migration_paused");
+  assert.equal(burns.length, 1);
+  // A busy chain is not a reason to stop.
+  rows.set("C".repeat(64), { ...rows.get("C".repeat(64)), last_error: "l1_nft_mint_refused:storage_writer_busy:x" });
+  assert.equal((await call({ phase: "burn", nftId: "nft_2", signedTxBlob: "AB" }, undefined, "nft_2")).body.phase, "minting");
+  assert.equal(burns.length, 2);
 });
