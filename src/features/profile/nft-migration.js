@@ -53,7 +53,10 @@ async function call(request, nft, payload, fallback) {
     const error = new Error(reason(res?.body, fallback));
     error.code = res?.body?.error || "";
     // 409 is a refusal, except "the account is not ready yet": that one is waited out.
-    error.refused = Number(res?.status) === 409 && error.code !== "profile_nft_account_not_ready";
+    // 403 nft_migration_closed also stops a batch so closed moves are not retried for every portrait.
+    error.refused =
+      (Number(res?.status) === 409 && error.code !== "profile_nft_account_not_ready")
+      || error.code === "nft_migration_closed";
     throw error;
   }
   return res.body;
@@ -82,14 +85,18 @@ export async function signAndBurnNft({
   pollMs = 5000,
   accountTimeoutMs = 15 * 60 * 1000,
   sleep = wait,
+  cancelled = () => false,
 } = {}) {
   if (!nft?.id) throw new Error("This portrait cannot be moved.");
   if (!mnemonic) throw new Error("Unlock your wallet first.");
+  if (cancelled()) return null;
   const { kdf, account } = await deriveNewChainAccount(mnemonic);
+  if (cancelled()) return null;
   const begin = { phase: "start", newOwnerPublicKeyHex: toHex(account.publicKey) };
   const deadline = Date.now() + accountTimeoutMs;
   const untilAccountReady = async (step) => {
     while (step.phase === "account_pending") {
+      if (cancelled()) return null;
       onProgress("account", step.migration || null, step.message || "");
       if (Date.now() > deadline) {
         const error = new Error("Your new-chain account is not ready yet. Nothing was destroyed. Try again later.");
@@ -97,32 +104,43 @@ export async function signAndBurnNft({
         throw error;
       }
       await sleep(pollMs);
+      if (cancelled()) return null;
       step = await call(request, nft, begin, "The migration could not be started. Nothing was destroyed.");
     }
-    return step;
+    return cancelled() ? null : step;
   };
 
   onProgress("account", null);
   let step = await untilAccountReady(await call(request, nft, begin, "The migration could not be started. Nothing was destroyed."));
+  if (!step || cancelled()) return null;
   onProgress("claim", step.migration || null);
 
   if (step.phase === "claim_pending") {
+    if (cancelled()) return null;
     const signature = kdf.signL1Bytes(account.secretKey, fromHex(step.claimPreimageHex));
+    if (cancelled()) return null;
     step = await untilAccountReady(await call(request, nft, { phase: "claim", signatureHex: toHex(signature) }, "Your claim could not be recorded."));
+    if (!step || cancelled()) return null;
   }
 
   while (step.phase === "burn_ready") {
+    if (cancelled()) return null;
     onProgress("burn", step.migration);
     const walletCore = await import("../../wallet-core");
+    if (cancelled()) return null;
     const signed = walletCore.signPreparedPftlTransaction({ mnemonic, txJson: step.txJson, expectedAddress: linkedWalletAddress });
+    if (cancelled()) return null;
     try {
       step = await call(request, nft, { phase: "burn", signedTxBlob: signed.txBlob }, "The old copy could not be destroyed. Nothing was moved.");
     } catch (error) {
       // The server checks the account once more right before the burn. If it is not ready, nothing
       // was submitted: wait for it, then sign a fresh burn.
       if (error.code !== "profile_nft_account_not_ready" || Date.now() > deadline) throw error;
+      if (cancelled()) return null;
       await sleep(pollMs);
+      if (cancelled()) return null;
       step = await untilAccountReady(await call(request, nft, begin, "The migration could not be started. Nothing was destroyed."));
+      if (!step || cancelled()) return null;
     }
   }
 
@@ -206,11 +224,16 @@ export async function runNftMigrationBatch({
     onRow(k, { state: "running", step: "account", error: "" });
     let step;
     try {
-      step = await signAndBurn({ nft, mnemonic, linkedWalletAddress, request, onProgress: rowProgress(k) });
+      step = await signAndBurn({ nft, mnemonic, linkedWalletAddress, request, cancelled, onProgress: rowProgress(k) });
     } catch (error) {
       onRow(k, { state: "failed", error: error?.message || "This portrait could not be moved." });
       // A refusal (account cannot be created, moving paused) would meet every other portrait too.
       if (error?.refused || k === 0) stop(error?.message || "the first portrait could not be moved.");
+      continue;
+    }
+    if (!step) {
+      onRow(k, { state: "stopped", error: "Not started." });
+      if (!cancelled()) stop("cancelled.");
       continue;
     }
     if (step.phase === "minted") {
@@ -271,6 +294,7 @@ export async function runNftMigrationBatch({
 // One portrait, start to finish.
 export async function runNftMigration(options = {}) {
   const step = await signAndBurnNft(options);
+  if (!step) return null;
   if (step.phase === "minted") return step.migration;
   return waitForNftMint(options);
 }

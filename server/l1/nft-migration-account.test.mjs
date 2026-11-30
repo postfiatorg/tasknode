@@ -152,6 +152,35 @@ test("Account creation is refused plainly when the cap is hit or a wallet is low
   assert.equal(third.relay.health().issuerLow, true);
 });
 
+test("A low issuer balance is never bypassed by cached ready state or an owed mint's account check", async (t) => {
+  const chain = fakeChain({ accountExists: true, issuerBalance: 9000 });
+  const { relay, clock } = setup(t, chain, { issuerMinAtoms: 300 });
+  const other = "pf" + "2".repeat(40);
+  chain.accounts.set(other, 10);
+
+  // Both accounts are warm in the ready cache while the issuer is healthy.
+  assert.equal((await relay.account({ account: owner.account })).ready, true);
+  assert.equal((await relay.account({ account: other })).ready, true);
+
+  // The issuer balance drops below the floor, and an already-burned NFT runs its mint-time account check.
+  chain.issuerBalance = 100;
+  relay.start(signedJob(chain));
+  await relay.idle();
+  assert.equal(relay.status({ nftokenId: TOKEN }).item.status, "minted", "an already-burned NFT still attempts to mint");
+
+  // Neither the minted owner nor another cached-ready owner may start a new burn while issuer is low.
+  const sameOwner = await relay.account({ account: owner.account });
+  assert.deepEqual([sameOwner.ready, sameOwner.state, sameOwner.reason], [false, "refused", "issuer_balance_low"]);
+  const otherOwner = await relay.account({ account: other });
+  assert.deepEqual([otherOwner.ready, otherOwner.state, otherOwner.reason], [false, "refused", "issuer_balance_low"]);
+
+  // Once the issuer is topped up and the short refusal cache expires, new moves are allowed again.
+  chain.issuerBalance = 5000;
+  clock.now += 61_000;
+  assert.equal((await relay.account({ account: owner.account })).ready, true);
+  assert.equal((await relay.account({ account: other })).ready, true);
+});
+
 test("While the relay is busy minting, the account answer is 'checking' instead of a long wait", async (t) => {
   const chain = fakeChain({ accountExists: true });
   let release;

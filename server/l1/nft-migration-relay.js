@@ -149,6 +149,16 @@ export function createNftMigrationRelay(rawSettings, {
       }
     }
   }
+  const issuerBelowMin = () => Number.isFinite(issuerSeen.balance) && issuerSeen.balance < settings.issuerMinAtoms;
+  // Record an existing account as ready for new moves, unless the issuer wallet is below its floor:
+  // an owed mint still proceeds, while `/nft/account` must never cache or answer ready for a new burn.
+  function rememberReady(address, facts) {
+    if (issuerBelowMin()) {
+      remember(address, { state: 'refused', reason: 'issuer_balance_low', ...facts });
+      return { state: 'ready', ready: true, at: now(), ...facts };
+    }
+    return remember(address, { state: 'ready', ...facts });
+  }
   // Must run inside the queue. `beforeBurn` adds the issuer check: no new burn while the issuer
   // cannot pay for mints. A mint for an NFT that is already burned is still attempted.
   async function ensureAccountNow(address, { beforeBurn = false } = {}) {
@@ -157,12 +167,12 @@ export function createNftMigrationRelay(rawSettings, {
     if (!view?.ok) return remember(address, { state: 'unknown', reason: text(view?.reason || 'account_read_failed', 64), error: text(view?.error, 300) });
     noteIssuer(Number(view.issuer?.balance));
     const facts = { balance: Number(view.balance) || 0, accountReserve: Number(view.account_reserve) || 0 };
-    if (beforeBurn && Number.isFinite(issuerSeen.balance) && issuerSeen.balance < settings.issuerMinAtoms) {
+    if (beforeBurn && issuerBelowMin()) {
       return remember(address, { state: 'refused', reason: 'issuer_balance_low', ...facts });
     }
     if (view.exists === true) {
       releaseWaitingItems(address);
-      return remember(address, { state: 'ready', ...facts });
+      return rememberReady(address, facts);
     }
     const refusal = fundingRefusal(address, view);
     if (refusal) {
@@ -180,7 +190,7 @@ export function createNftMigrationRelay(rawSettings, {
     if (funded?.ok === true && (funded.created || funded.already_exists)) {
       log(`nft-migration-relay account ${address} created with ${funded.amount ?? 'the reserve'} atoms at height ${funded.height ?? '?'}`);
       releaseWaitingItems(address);
-      return remember(address, { state: 'ready', balance: Number(funded.account?.balance) || facts.accountReserve, accountReserve: facts.accountReserve });
+      return rememberReady(address, { balance: Number(funded.account?.balance) || facts.accountReserve, accountReserve: facts.accountReserve });
     }
     const reason = text(funded?.reason || 'account_funding_failed', 64);
     log(`nft-migration-relay account ${address} funding failed: ${reason} ${text(funded?.error, 200)}`);
@@ -196,7 +206,7 @@ export function createNftMigrationRelay(rawSettings, {
     const address = text(body?.account, 64);
     if (!isL1Account(address)) throw Error('new_owner_account_invalid');
     const known = accountState.get(address);
-    if (known?.state === 'ready' && now() - known.at < READY_TTL_MS) return publicAccount(address, known);
+    if (known?.state === 'ready' && !issuerBelowMin() && now() - known.at < READY_TTL_MS) return publicAccount(address, known);
     if (known?.state === 'refused' && now() - known.at < REFUSED_TTL_MS) return publicAccount(address, known);
     const task = enqueue(`account:${address}`, () => ensureAccountNow(address, { beforeBurn: true }), 0);
     let timer;

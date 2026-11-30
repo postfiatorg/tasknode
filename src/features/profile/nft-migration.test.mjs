@@ -136,3 +136,95 @@ test("Signing waits while the new-chain account is being created, and gives up w
     (error) => error.refused === true && /Nothing was destroyed/.test(error.message)
   );
 });
+
+test("Closing while waiting on account_pending cancels cleanly before any claim or burn", async () => {
+  const mnemonic = "abandon ".repeat(11) + "about";
+  const calls = [];
+  let isCancelled = false;
+  let starts = 0;
+  const request = async (payload) => {
+    calls.push(payload.phase);
+    if (payload.phase === "start") {
+      starts += 1;
+      if (starts === 1) return { ok: true, body: { ok: true, phase: "account_pending", message: "Creating account." } };
+      return { ok: true, body: { ok: true, phase: "claim_pending", claimPreimageHex: "00".repeat(32) } };
+    }
+    assert.fail(`unexpected phase after cancel: ${payload.phase}`);
+  };
+  const sleep = async () => {
+    isCancelled = true;
+  };
+  const step = await signAndBurnNft({
+    nft: { id: "a" }, mnemonic, linkedWalletAddress: "r1", request, sleep,
+    cancelled: () => isCancelled,
+  });
+  assert.equal(step, null);
+  assert.deepEqual(calls, ["start"], "neither claim nor burn is called once cancelled");
+
+  // Even if the dialog closes while the start request is in flight and the server returns burn_ready, no burn is submitted.
+  let closedInFlight = false;
+  const inFlightCalls = [];
+  const aborted = await signAndBurnNft({
+    nft: { id: "a" },
+    mnemonic,
+    linkedWalletAddress: "r1",
+    sleep: noSleep,
+    cancelled: () => closedInFlight,
+    request: async (payload) => {
+      inFlightCalls.push(payload.phase);
+      closedInFlight = true;
+      return { ok: true, body: { ok: true, phase: "burn_ready", txJson: { TransactionType: "NFTokenBurn" } } };
+    },
+  });
+  assert.equal(aborted, null);
+  assert.deepEqual(inFlightCalls, ["start"], "burn is never signed or submitted after cancellation");
+
+  // Also when cancelled inside a batch: the cancelled row and all remaining rows stop cleanly.
+  const { rows, onRow } = recorder();
+  let batchCancelled = false;
+  const batchCalls = [];
+  await runNftMigrationBatch({
+    nfts: nfts.slice(0, 3),
+    mnemonic,
+    linkedWalletAddress: "r1",
+    onRow,
+    cancelled: () => batchCancelled,
+    signAndBurn: (opts) => signAndBurnNft({
+      ...opts,
+      sleep: async () => { batchCancelled = true; },
+    }),
+    waitForMint: async () => assert.fail("cancelled batch must not wait for mint"),
+    request: async (payload) => {
+      batchCalls.push(`${payload.nftId}:${payload.phase}`);
+      return { ok: true, body: { ok: true, phase: "account_pending" } };
+    },
+  });
+  assert.deepEqual(batchCalls, ["a:start"]);
+  assert.deepEqual([0, 1, 2].map((i) => rows.get(i).state), ["stopped", "stopped", "stopped"]);
+});
+
+test("A 403 nft_migration_closed refusal stops a mixed batch without spamming remaining portraits", async () => {
+  const mnemonic = "abandon ".repeat(11) + "about";
+  const { rows, onRow } = recorder();
+  const calls = [];
+  const result = await runNftMigrationBatch({
+    nfts,
+    mnemonic,
+    linkedWalletAddress: "r1",
+    onRow,
+    sleep: noSleep,
+    waitForMint: async () => assert.fail("already-minted portrait needs no wait"),
+    request: async (payload) => {
+      calls.push(`${payload.nftId}:${payload.phase}`);
+      if (payload.nftId === "a") return { ok: true, body: { ok: true, phase: "minted", migration: { targetNftId: "a" } } };
+      return {
+        ok: false,
+        status: 403,
+        body: { ok: false, error: "nft_migration_closed", message: "Moving NFTs to the new chain is paused until the new chain is live." },
+      };
+    },
+  });
+  assert.deepEqual(calls, ["a:start", "b:start"], "c and d are never requested after nft_migration_closed");
+  assert.match(result.halted, /paused until the new chain is live/);
+  assert.deepEqual([0, 1, 2, 3].map((i) => rows.get(i).state), ["done", "failed", "stopped", "stopped"]);
+});
