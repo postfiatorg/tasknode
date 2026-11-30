@@ -357,6 +357,24 @@ function keysetFileProblem(keyset) {
 }
 
 /**
+ * Parse the text of a pinned keyset file. JavaScript reads `2.0` and `2` as the
+ * same number; the reference reader (Python) does not, and refuses a threshold
+ * written `2.0`. So every number must be written as a whole number, the way
+ * JSON writes one: no fraction, no exponent. Any other number is replaced by a
+ * value that is neither a string nor a whole number, so the file check below
+ * refuses it with the reference reason, wherever it stands.
+ */
+export function parseKeysetJson(text) {
+  return JSON.parse(text, (key, value, context) => {
+    if (typeof value !== "number") return value;
+    if (typeof context?.source !== "string") throw new FeedRejected("observer keyset: this runtime cannot read number literals");
+    const unsigned = context.source.startsWith("-") ? context.source.slice(1) : context.source;
+    const whole = digits(unsigned) && (unsigned === "0" || unsigned[0] !== "0");
+    return whole ? value : Object.freeze({ notAWholeNumber: context.source });
+  });
+}
+
+/**
  * Refuse a pinned keyset that is not the fixed 2-of-3 shape, before any feed
  * is read. The checks and their order, and the reasons word for word, are the
  * reference reader's, so the shared vectors can pin them.

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { databaseEnabled, query, transaction } from "../db/pool.js";
 import { createValidatorChallenge, findRegisteredValidator, validatorError, verifyRegisteredValidatorProof } from "../validator-identity.js";
 import { L1_NETWORK, verifyRegisteredL1Proof } from "../l1-validator-identity.js";
-import { l1UptimeFeedConfig, requireFeedForNewBinding } from "../l1-validator-access.js";
+import { l1UptimeFeedConfig, requireAgreementForNewBinding, requireFeedForNewBinding } from "../l1-validator-access.js";
 
 const bindingFields = "id, account_id, master_public_key, network, bound_at, chain_id, validator_id, ml_dsa_public_key, access_suspended_at";
 
@@ -71,6 +71,11 @@ export async function bindValidator({ accountId, masterPublicKey, signingPublicK
           return existing;
         }
       }
+      // With the uptime feed enforced, no new binding for a validator the
+      // observers do not currently agree on. Its old row stays as it was and
+      // still decides nothing new; a validator the feed revoked is never bound
+      // with access by this path.
+      if (l1) await requireAgreementForNewBinding({ chainId: registered.chainId, validatorId }, client.query.bind(client));
       const result = await client.query(`INSERT INTO validator_bindings(id,account_id,master_public_key,network,signature,challenge,signing_public_key,manifest,chain_id,validator_id,ml_dsa_public_key,registry_evidence)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING ${bindingFields}`,
       [`vb_${randomUUID()}`, accountId, masterPublicKey || null, registered.network, signature, challenge, signingPublicKey || null, manifest || null,

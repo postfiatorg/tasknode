@@ -1,0 +1,21 @@
+-- Whether the latest accepted read of the uptime feed gave a validator a row
+-- (postfiatl1v2 docs/specs/validator-uptime-feed-v1.md, section 4).
+--
+-- A validator without agreement in a read keeps the row of the last read that
+-- had one: nobody is revoked, and existing access stays as it was. That old
+-- row must not open anything new. Until a later read gives the validator a row
+-- again there is no new credit and no new binding for it.
+--
+-- Every accepted read sets both columns on every row of its chain:
+-- has_current_row is true for the validators it gave a row, false for the
+-- others, and current_read_at is that read's decided_at. A row is current only
+-- when has_current_row is true and current_read_at equals the latest applied
+-- decision in l1_uptime_feed_state.
+--
+-- Backward compatible. Code from before this migration writes rows without
+-- these columns: an insert gets the defaults, an update leaves them as they
+-- were. Either way current_read_at does not match that code's read, so newer
+-- code treats the row as not current: no new credit or binding from it until
+-- the next read by newer code. That is a refusal, never a wrong grant.
+ALTER TABLE l1_validator_access ADD COLUMN has_current_row boolean NOT NULL DEFAULT true;
+ALTER TABLE l1_validator_access ADD COLUMN current_read_at timestamptz;

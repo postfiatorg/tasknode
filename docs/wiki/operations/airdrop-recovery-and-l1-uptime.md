@@ -84,7 +84,8 @@ row rests on exactly two observers, they must also agree on
 row in this read. The pinned keyset file must have exactly the declared fields
 and types, be 2 of 3, and have distinct ids, regions, operator groups and
 lowercase-hex keys. Timestamps are `YYYY-MM-DDTHH:MM:SSZ` and dates
-`YYYY-MM-DD`, years 1970 to 9999.
+`YYYY-MM-DD`, years 1970 to 9999. Numbers in the keyset file are written as
+whole numbers: `"threshold": 2.0` is refused, as the reference reader refuses it.
 
 With enforcement on:
 
@@ -98,7 +99,8 @@ With enforcement on:
 - `lapsed` (the 14 days of grace) keeps access and pauses the credit;
 - the monthly credit is granted only when the stored row is from a feed read
   within the last hour and says `reward_eligible`, the latest read of the
-  feed verified, and the binding is not suspended. All three are checked again
+  feed verified and gave that validator a row (see below), and the binding is
+  not suspended. All of these are checked again
   inside the transaction that writes the ledger entry, under a lock shared
   with the refresh.
 
@@ -115,7 +117,40 @@ With enforcement on, a new L1 validator is bound only while the feed is
 determinate: the latest read verified within the last hour, and two pinned
 observers have an attestation accepted in the last hour. A validator the feed
 has revoked is bound suspended. Otherwise the bind answers 503 `l1_uptime_feed_indeterminate` and the
-operator tries again later.
+operator tries again later. A validator the latest read gave no row is not
+bound at all (below).
+
+### A validator the observers do not currently agree on
+
+A read that is accepted but gives a validator no row (no agreement, or no
+longer in the feed) keeps that validator's stored row and its bindings exactly
+as they are. Nobody is revoked, suspended or restored by it. The row is marked
+instead (`l1_validator_access.has_current_row = false`, with the read's time in
+`current_read_at`; migration 177). Until a later read gives the validator a row
+again:
+
+- there is no monthly credit for it (`observers_disagree`);
+- a new binding for it answers 503 `l1_validator_observers_disagree`. This also
+  holds for a validator the feed had revoked whose binding was removed, so it
+  is never bound again with access this way;
+- `GET /api/validators` shows `access.agreement: false`, `current: false` and
+  says in plain words that the observers do not currently agree. It does not
+  show the old row as current.
+
+A row counts as current only when it was marked by the latest applied read
+(`current_read_at` equals `decided_at` in `l1_uptime_feed_state`). A read that
+is indeterminate, refused or unreachable changes no mark and no row. It stops
+new credit and new bindings for everyone, as before. When a later read gives
+the validator a row again, everything resumes on that read.
+
+Deploy order: migration 177 must run before the new code serves. On Fly the
+`release_command` (`node scripts/migrate-db.mjs`) does this before the new
+machines start. Code from before this change keeps working after the migration.
+A row it writes is not current for the new code until the new code's next read,
+at most five minutes later. In that window there is no new credit or binding
+for it, a refusal and never a wrong grant. New code without the migration fails
+the same safe way: the refresh errors and is rolled back, the credit is
+refused, and a new L1 binding fails.
 
 Not in this release: one credit per operator across both chains, and the
 directory of validators.
