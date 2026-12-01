@@ -293,16 +293,26 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
   if (previousMs !== null && observedAt < previousMs) late("older than the last attestation accepted from this observer");
 }
 
+/** Two first_active_date values count as equal when identical or both on or before windowStartDay. */
+function sameFirstActiveDate(left, right, windowStartDay) {
+  if (left === right) return true;
+  if (left === null || right === null || typeof windowStartDay !== "number") return false;
+  const leftDay = parseDate(left);
+  const rightDay = parseDate(right);
+  return leftDay !== null && rightDay !== null && leftDay <= windowStartDay && rightDay <= windowStartDay;
+}
+
 /**
  * Rows from the verified attestations, and the validators without a quorum.
  * A row is one observer's signed claim, copied whole: with three agreeing
  * observers the one with the middle score, with two the lower score; ties go
  * to the lower observer id; an unknown score counts as the lowest. A group
  * smaller than `threshold` (the pinned keyset's threshold) is no agreement,
- * and a group of two is one only if both claims also share first_active_date
- * and recovery_floor_date. The score is not part of agreement.
+ * and a group of two is one only if both claims also agree on
+ * first_active_date (any two dates on or before `windowStartDay` count as
+ * equal) and share recovery_floor_date. The score is not part of agreement.
  */
-export function reconcile(attestations, threshold = QUORUM) {
+export function reconcile(attestations, threshold = QUORUM, windowStartDay = null) {
   const byValidator = new Map();
   for (const attestation of attestations) {
     for (const claim of attestation.validator_claims) {
@@ -324,8 +334,11 @@ export function reconcile(attestations, threshold = QUORUM) {
     if (group.length < threshold) { noQuorum.push(validatorId); continue; }
     // With fewer than three, one claim is copied whole, so the dates it
     // carries must be agreed as well: otherwise one observer would set them.
+    // Two first_active_date values on or before windowStartDay count as equal:
+    // both are past the ramp-in and cover the same window days.
     const [first] = group;
-    if (group.length < 3 && group.some(([, claim]) => claim.first_active_date !== first[1].first_active_date ||
+    if (group.length < 3 && group.some(([, claim]) =>
+        !sameFirstActiveDate(claim.first_active_date, first[1].first_active_date, windowStartDay) ||
         claim.recovery_floor_date !== first[1].recovery_floor_date)) {
       noQuorum.push(validatorId);
       continue;
@@ -614,9 +627,10 @@ export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted 
     windowEnd: feed.window_spec.window_end,
   };
   if (indeterminate) return result;
+  const windowStartDay = windowStart / DAY_MS;
   // The rows the consumer acts on come from the counted attestations only, so
   // an attestation dropped for its time never helps a quorum.
-  const { rows, noQuorum } = reconcile(verified, threshold);
+  const { rows, noQuorum } = reconcile(verified, threshold, windowStartDay);
   // The served array is checked, never used. A bundle made while an observer
   // was still fresh names that observer in its rows; once it goes stale, the
   // served array is still accepted if it is what the counted attestations
@@ -626,7 +640,7 @@ export function verifyUptimeFeed(feed, { keyset, now = new Date(), lastAccepted 
   for (let subset = 0; subset < 1 << timedOut.length && !matches; subset += 1) {
     const chosen = timedOut.filter((_, index) => subset & (1 << index));
     const counted = new Set([...verified, ...chosen]);
-    const candidate = subset === 0 ? rows : reconcile(attestations.filter(a => counted.has(a)), threshold).rows;
+    const candidate = subset === 0 ? rows : reconcile(attestations.filter(a => counted.has(a)), threshold, windowStartDay).rows;
     matches = canonicalJson(candidate) === served;
   }
   if (!matches) {

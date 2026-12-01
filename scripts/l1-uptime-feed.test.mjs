@@ -16,7 +16,12 @@ const read = (value, options = {}) => verifyUptimeFeed(value, { keyset, now, ...
 const FIRST = "observer-us-east-1";
 /** The rows two good observers give, when the first is wrong. */
 const withoutFirst = value => {
-  value.validators = reconcile(value.observer_attestations.filter(a => a.observer_id !== FIRST)).rows;
+  const windowStartDay = Date.parse(value.window_spec.window_start) / 86400000;
+  value.validators = reconcile(
+    value.observer_attestations.filter(a => a.observer_id !== FIRST),
+    undefined,
+    windowStartDay,
+  ).rows;
   return value;
 };
 
@@ -128,24 +133,62 @@ test("canonical JSON is the bytes the other implementations sign", () => {
 });
 
 test("observers that share a state and differ on the credit or the grace date do not agree", () => {
-  const attestations = feed().observer_attestations;
+  const baseFeed = feed();
+  const windowStartDay = Date.parse(baseFeed.window_spec.window_start) / 86400000;
+  const attestations = baseFeed.observer_attestations;
   const id = attestations[0].validator_claims[0].validator_id;
   assert.equal(attestations[0].validator_claims[0].reward_eligible, true);
   // One observer saw too few days for the credit. The other two carry the row.
   attestations[0].validator_claims[0] = { ...attestations[0].validator_claims[0], reward_eligible: false };
-  let { rows, noQuorum } = reconcile(attestations);
+  let { rows, noQuorum } = reconcile(attestations, undefined, windowStartDay);
   assert.deepEqual(noQuorum, []);
   assert.equal(rows[0].reward_eligible, true);
   assert.equal(rows[0].agreeing_observer_ids.includes(attestations[0].observer_id), false);
   // With that observer and one other alone, nobody acts on either claim.
-  ({ noQuorum } = reconcile(attestations.slice(0, 2)));
+  ({ noQuorum } = reconcile(attestations.slice(0, 2), undefined, windowStartDay));
   assert.deepEqual(noQuorum, [id]);
   // The same for the date grace runs from.
   const lapsed = feed().observer_attestations;
   const index = lapsed[0].validator_claims.findIndex(claim => claim.access_state === "lapsed");
   lapsed[0].validator_claims[index] = { ...lapsed[0].validator_claims[index], grace_started_at: "2026-11-23T00:00:00Z" };
-  ({ noQuorum } = reconcile(lapsed.slice(0, 2)));
+  ({ noQuorum } = reconcile(lapsed.slice(0, 2), undefined, windowStartDay));
   assert.deepEqual(noQuorum, [lapsed[0].validator_claims[index].validator_id]);
+});
+
+test("two-observer first_active_date agreement treats pre-window dates as equal and keeps recovery_floor_date exact", () => {
+  const baseFeed = feed();
+  const windowStartDay = Date.parse(baseFeed.window_spec.window_start) / 86400000; // 2026-10-28
+
+  // Both first_active_date values <= windowStartDay (2026-09-01 vs 2026-10-28): agree.
+  const bothPreWindow = feed().observer_attestations.slice(0, 2);
+  bothPreWindow[0].validator_claims[0] = { ...bothPreWindow[0].validator_claims[0], first_active_date: "2026-09-01" };
+  bothPreWindow[1].validator_claims[0] = { ...bothPreWindow[1].validator_claims[0], first_active_date: "2026-10-28" };
+  let result = reconcile(bothPreWindow, undefined, windowStartDay);
+  assert.deepEqual(result.noQuorum, []);
+  assert.equal(result.rows.some(row => row.validator_id === "validator-0"), true);
+  // Without windowStartDay (null), different dates still require exact equality.
+  assert.deepEqual(reconcile(bothPreWindow).noQuorum, ["validator-0"]);
+
+  // Boundary: == windowStartDay (2026-10-28) vs windowStartDay + 1 (2026-10-29): disagree.
+  const boundary = feed().observer_attestations.slice(0, 2);
+  boundary[0].validator_claims[4] = { ...boundary[0].validator_claims[4], first_active_date: "2026-10-28" };
+  boundary[1].validator_claims[4] = { ...boundary[1].validator_claims[4], first_active_date: "2026-10-29" };
+  result = reconcile(boundary, undefined, windowStartDay);
+  assert.deepEqual(result.noQuorum, ["validator-4"]);
+
+  // Both > windowStartDay (2026-11-23 vs 2026-11-24): disagree.
+  const bothInWindow = feed().observer_attestations.slice(0, 2);
+  bothInWindow[0].validator_claims[1] = { ...bothInWindow[0].validator_claims[1], first_active_date: "2026-11-23" };
+  bothInWindow[1].validator_claims[1] = { ...bothInWindow[1].validator_claims[1], first_active_date: "2026-11-24" };
+  result = reconcile(bothInWindow, undefined, windowStartDay);
+  assert.deepEqual(result.noQuorum, ["validator-1"]);
+
+  // recovery_floor_date remains exact equality even if both dates are <= windowStartDay.
+  const floorDiff = feed().observer_attestations.slice(0, 2);
+  floorDiff[0].validator_claims[2] = { ...floorDiff[0].validator_claims[2], recovery_floor_date: "2026-10-27" };
+  floorDiff[1].validator_claims[2] = { ...floorDiff[1].validator_claims[2], recovery_floor_date: "2026-10-28" };
+  result = reconcile(floorDiff, undefined, windowStartDay);
+  assert.deepEqual(result.noQuorum, ["validator-2"]);
 });
 
 test("too few days are not judged outside the ramp-in", () => {

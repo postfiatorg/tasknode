@@ -31,20 +31,21 @@ function bundle(name) {
     return attestation;
   };
   const feed = structuredClone(fixture);
+  const windowStartDay = Date.parse(feed.window_spec.window_start) / 86400000;
   feed.generated_at = vector.now;
   feed.observer_attestations = vector.attestations.map(n => overlay(vectors.attestations[n]));
-  feed.validators = reconcile(vector.served_from.map(n => overlay(vectors.attestations[n]))).rows;
+  feed.validators = reconcile(vector.served_from.map(n => overlay(vectors.attestations[n])), undefined, windowStartDay).rows;
   return { feed, now: new Date(vector.now) };
 }
-// Two counted observers that differ on validator-0's first_active_date: no row for validator-0.
-const NO_ROW_FOR_0 = "two counted observers that differ on first_active_date form no row for that validator";
+// Two counted observers that differ on validator-1's first_active_date after window_start: no row for validator-1.
+const NO_ROW_FOR_1 = "two counted observers that differ on first_active_date after window_start form no row for that validator";
 
 function fakeDb() {
   const log = [];
   const client = { query: async (sql, params) => {
     log.push([sql.replace(/\s+/g, " ").trim(), params]);
     if (sql.includes("INSERT INTO l1_uptime_feed_state")) return { rows: [], rowCount: 1 };
-    if (sql.includes("UPDATE l1_validator_access")) return { rows: [{ validator_id: "validator-0" }], rowCount: 1 };
+    if (sql.includes("UPDATE l1_validator_access")) return { rows: [{ validator_id: "validator-1" }], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   } };
   return { log, enabled: () => true, query: client.query, transaction: async work => work(client) };
@@ -52,16 +53,16 @@ function fakeDb() {
 const statements = (db, prefix) => db.log.filter(([sql]) => sql.startsWith(prefix));
 
 test("an accepted read marks every row: current for the validators it gave a row, not current for the rest", async () => {
-  const { feed, now } = bundle(NO_ROW_FOR_0);
+  const { feed, now } = bundle(NO_ROW_FOR_1);
   const db = fakeDb();
   const result = await refreshL1ValidatorAccess({ env: env(), now, db, fetchImpl: async () => new Response(JSON.stringify(feed)) });
   assert.equal(result.status, "applied");
-  assert.deepEqual(result.withoutQuorum, ["validator-0"]);
+  assert.deepEqual(result.withoutQuorum, ["validator-1"]);
   const readAt = now.toISOString();
   // The decision and the rows carry the same instant.
   assert.equal(statements(db, "INSERT INTO l1_uptime_feed_state")[0][1][3], readAt);
   const upserts = statements(db, "INSERT INTO l1_validator_access");
-  assert.deepEqual(upserts.map(([, params]) => params[2]), ["validator-1", "validator-2", "validator-3", "validator-4", "validator-5"]);
+  assert.deepEqual(upserts.map(([, params]) => params[2]), ["validator-0", "validator-2", "validator-3", "validator-4", "validator-5"]);
   for (const [sql, params] of upserts) {
     assert.match(sql, /has_current_row=true, current_read_at=EXCLUDED.current_read_at/);
     assert.equal(params[19], readAt);
@@ -71,13 +72,13 @@ test("an accepted read marks every row: current for the validators it gave a row
   assert.match(update, /SET has_current_row=false, current_read_at=\$3/);
   assert.match(update, /NOT \(validator_id = ANY\(\$4::text\[\]\)\)/);
   assert.deepEqual(params, [keyset.chain.network, keyset.chain.chain_id, readAt,
-    ["validator-1", "validator-2", "validator-3", "validator-4", "validator-5"]]);
+    ["validator-0", "validator-2", "validator-3", "validator-4", "validator-5"]]);
   assert.equal(statements(db, "DELETE").length, 0, "nothing is deleted");
-  assert.deepEqual(result.withoutCurrentRow, ["validator-0"]);
+  assert.deepEqual(result.withoutCurrentRow, ["validator-1"]);
 });
 
 test("a read that is indeterminate, refused, unreachable or overtaken clears no flag and no row", async () => {
-  const { feed, now } = bundle(NO_ROW_FOR_0);
+  const { feed, now } = bundle(NO_ROW_FOR_1);
   const later = new Date(now.getTime() + 2 * 3600000);
   for (const [status, at, fetchImpl] of [
     ["indeterminate", later, async () => new Response(JSON.stringify(feed))],
@@ -98,11 +99,11 @@ test("a read that is indeterminate, refused, unreachable or overtaken clears no 
 });
 
 test("a validator without a row keeps its bindings exactly as they are", () => {
-  const { feed, now } = bundle(NO_ROW_FOR_0);
+  const { feed, now } = bundle(NO_ROW_FOR_1);
   const result = verifyUptimeFeed(feed, { keyset, now });
-  const key = fixture.observer_attestations[0].validator_claims[0].ml_dsa_public_key;
+  const key = fixture.observer_attestations[0].validator_claims[1].ml_dsa_public_key;
   const binding = suspended => ({ id: `vb_${suspended}`, network: keyset.chain.network, chain_id: keyset.chain.chain_id,
-    validator_id: "validator-0", ml_dsa_public_key: key, access_suspended_at: suspended ? "2026-11-01T00:00:00Z" : null });
+    validator_id: "validator-1", ml_dsa_public_key: key, access_suspended_at: suspended ? "2026-11-01T00:00:00Z" : null });
   // Not suspended and not restored: a suspended (revoked) binding stays suspended.
   assert.deepEqual(accessDecisions(result.validators, [binding(false), binding(true)], keyset.chain).map(d => d.action), ["keep", "keep"]);
 });
