@@ -166,8 +166,10 @@ test("two-observer first_active_date agreement treats pre-window dates as equal 
   let result = reconcile(bothPreWindow, undefined, windowStartDay);
   assert.deepEqual(result.noQuorum, []);
   assert.equal(result.rows.some(row => row.validator_id === "validator-0"), true);
-  // Without windowStartDay (null), different dates still require exact equality.
+  // Without a finite windowStartDay (null, Infinity, NaN), different dates require exact equality.
   assert.deepEqual(reconcile(bothPreWindow).noQuorum, ["validator-0"]);
+  assert.deepEqual(reconcile(bothPreWindow, undefined, Infinity).noQuorum, ["validator-0"]);
+  assert.deepEqual(reconcile(bothPreWindow, undefined, Number.NaN).noQuorum, ["validator-0"]);
 
   // Boundary: == windowStartDay (2026-10-28) vs windowStartDay + 1 (2026-10-29): disagree.
   const boundary = feed().observer_attestations.slice(0, 2);

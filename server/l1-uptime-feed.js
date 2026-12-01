@@ -296,7 +296,7 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
 /** Two first_active_date values count as equal when identical or both on or before windowStartDay. */
 function sameFirstActiveDate(left, right, windowStartDay) {
   if (left === right) return true;
-  if (left === null || right === null || typeof windowStartDay !== "number") return false;
+  if (left === null || right === null || !Number.isFinite(windowStartDay)) return false;
   const leftDay = parseDate(left);
   const rightDay = parseDate(right);
   return leftDay !== null && rightDay !== null && leftDay <= windowStartDay && rightDay <= windowStartDay;
