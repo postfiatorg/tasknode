@@ -874,19 +874,36 @@ export async function submitSignedPftNftBurnTransaction({
 // Recover a broadcast whose response was lost. A missing transaction is conclusive only
 // when the server searched the entire recorded submission window after it closed.
 export async function readNftBurnOutcome(row, env = process.env, connect = connectPftlClient) {
+  const from = Number(row?.burn_from_ledger);
+  const through = Number(row?.burn_through_ledger);
+  if (!row?.burn_tx_hash || !Number.isSafeInteger(from) || !Number.isSafeInteger(through) || from <= 0 || through < from) {
+    return null;
+  }
   const { client } = await connect({ env, timeoutMs: DEFAULT_TIMEOUT_MS });
-  const through = Number(row.burn_through_ledger);
   let expired = false;
   try {
     expired = await client.getLedgerIndex() >= through;
     const { result } = await client.request({ command: "tx", transaction: row.burn_tx_hash, binary: false,
-      ...(expired ? { min_ledger: Number(row.burn_from_ledger), max_ledger: through } : {}) });
+      ...(expired ? { min_ledger: from, max_ledger: through } : {}) });
     if (!result.validated || typeof result.meta?.TransactionResult !== "string") return null;
-    return result.meta.TransactionResult === "tesSUCCESS" ? { status: "burn_submitted", burn_ledger_index: result.ledger_index }
-      : { status: "claim_signed", burn_tx_hash: "", last_error: result.meta.TransactionResult };
+    return result.meta.TransactionResult === "tesSUCCESS"
+      ? { status: "burn_submitted", burn_ledger_index: Number(result.ledger_index || result.ledgerIndex || 0) }
+      : {
+        status: "claim_signed",
+        burn_tx_hash: "",
+        burn_from_ledger: null,
+        burn_through_ledger: null,
+        last_error: `nft_burn_failed:${result.meta.TransactionResult}`,
+      };
   } catch (error) {
     if (expired && error.data?.error === "txnNotFound" && error.data?.searched_all === true) {
-      return { status: "claim_signed", burn_tx_hash: "", last_error: "nft_burn_expired" };
+      return {
+        status: "claim_signed",
+        burn_tx_hash: "",
+        burn_from_ledger: null,
+        burn_through_ledger: null,
+        last_error: "nft_burn_expired",
+      };
     }
     return null;
   } finally {

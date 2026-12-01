@@ -174,7 +174,11 @@ export async function waitForNftMint({
   const deadline = Date.now() + timeoutMs;
   let step = await call(request, nft, { phase: "status" }, "Could not check progress. The move continues on its own.");
   while (step.phase !== "minted") {
-    if (step.phase === "claim_signed") throw new Error("The old chain did not complete the burn. Start the move again.");
+    if (step.phase === "claim_signed") {
+      const error = new Error("The old chain did not complete the burn. Start the move again.");
+      error.burnFailed = true;
+      throw error;
+    }
     onProgress("mint", step.migration || null);
     if (stopOnStuck && step.migration?.errorReason && step.migration.errorTransient === false) throw new NftMintStuckError(step.migration);
     if (cancelled()) return null;
@@ -252,9 +256,14 @@ export async function runNftMigrationBatch({
         }
         onRow(k, { state: "done", step: "done", migration, error: "" });
       } catch (error) {
-        onRow(k, { state: "running", step: "mint", error: error?.message || "" });
-        stop(error?.stuck ? error.message : "the first portrait is not confirmed yet.");
-        if (!error?.stuck) minting.set(k, step.migration);
+        if (error?.burnFailed) {
+          onRow(k, { state: "failed", error: error.message });
+          stop(error.message);
+        } else {
+          onRow(k, { state: "running", step: "mint", error: error?.message || "" });
+          stop(error?.stuck ? error.message : "the first portrait is not confirmed yet.");
+          if (!error?.stuck) minting.set(k, step.migration);
+        }
       }
       continue;
     }

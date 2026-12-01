@@ -358,3 +358,19 @@ test("a final preflight that takes longer than the HTTP wait delivers its result
   chain.accountsTool.query = async () => ({ ok: false, reason: "account_read_failed" });
   assert.equal((await relay.account(burn)).ready, false);
 });
+
+test("Funding that drops the issuer balance below its floor refuses new burns on re-check", async (t) => {
+  const chain = fakeChain({ accountExists: false, funderBalance: 5000, issuerBalance: 500 });
+  const origFund = chain.accountsTool.fund;
+  chain.accountsTool.fund = async (...args) => {
+    const res = await origFund(...args);
+    chain.issuerBalance = 100;
+    return res;
+  };
+  const { relay } = setup(t, chain, { issuerMinAtoms: 300 });
+  const first = await relay.account({ account: owner.account });
+  assert.equal(first.ready, false);
+  await relay.idle();
+  const after = await relay.account({ account: owner.account, beforeSubmit: true });
+  assert.deepEqual([after.ready, after.state, after.reason], [false, "refused", "issuer_balance_low"]);
+});

@@ -80,5 +80,5 @@ export async function withNftMigrationLock(accountId, work) {
 export async function nftBatchOutcomes(accountId, newOwnerAccount, nftokenId) {
   return (await query(`SELECT DISTINCT status, last_error FROM profile_nft_migrations
     WHERE account_id=$1 AND new_owner_account=$2 AND nftoken_id<>$3
-      AND status IN ('burn_pending','burn_submitted','minting','minted')`, [accountId, newOwnerAccount, nftokenId])).rows;
+      AND status IN ('burn_pending','burn_submitted','minting','minted')`, [accountId, newOwnerAccount, String(nftokenId || "").toUpperCase()])).rows;
 }

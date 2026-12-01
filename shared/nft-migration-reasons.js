@@ -56,6 +56,8 @@ export const NFT_MIGRATION_REASONS = {
   l1_nft_info_mismatch: { transient: false, message: "The new chain shows a different record for this portrait. Support has the details." },
   bad_nft_definition: { transient: false, message: "The new copy was refused by the new chain. Support has the details." },
   nft_serial_already_used: { transient: false, message: "This portrait was already moved once. Support has the details." },
+  nft_burn_expired: { transient: false, message: "The old chain did not complete the burn before it expired. Nothing was destroyed. Start the move again." },
+  nft_burn_failed: { transient: false, message: "The old chain rejected the burn. Nothing was destroyed. Start the move again." },
 };
 
 export const NFT_BURNED_SAFE_NOTE =

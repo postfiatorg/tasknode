@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readNftBurnOutcome } from "./pftl-submit.js";
-import { profileNftMigrate } from "./profile-nft-migrate.js";
+import { profileNftMigrate, publicNftMigration } from "./profile-nft-migrate.js";
 import { deriveL1AccountFromSeedPhrase, signL1Bytes } from "../shared/l1-unified-kdf.js";
 
 const TOKEN = "00090000FA2BB13BA1C9DA4F153670D4F67DD7871F2F5DD1258BA1B300000018";
@@ -360,13 +360,24 @@ test("overlapping first burns reserve one canary, and a lost response reconciles
 
 test("a burn reservation clears only on validated failure or a complete expired-window lookup", async () => {
   const row = { burn_tx_hash: "CD".repeat(32), burn_from_ledger: 70, burn_through_ledger: 100 };
-  for (const [height, reply, expected] of [
-    [90, { missing: true, searched_all: true }, null],
-    [100, { missing: true, searched_all: false }, null],
-    [100, { missing: true, searched_all: true }, "claim_signed"],
-    [90, { validated: false }, null],
-    [90, { validated: true, meta: { TransactionResult: "tecNO_ENTRY" } }, "claim_signed"],
-    [90, { validated: true, ledger_index: 80, meta: { TransactionResult: "tesSUCCESS" } }, "burn_submitted"],
+  // Missing or inverted burn window bounds return null without connecting.
+  let connected = false;
+  for (const bad of [
+    { burn_tx_hash: "", burn_from_ledger: 70, burn_through_ledger: 100 },
+    { burn_tx_hash: "CD".repeat(32), burn_from_ledger: null, burn_through_ledger: null },
+    { burn_tx_hash: "CD".repeat(32), burn_from_ledger: 101, burn_through_ledger: 100 },
+  ]) {
+    assert.equal(await readNftBurnOutcome(bad, {}, async () => { connected = true; throw new Error("must not connect"); }), null);
+  }
+  assert.equal(connected, false);
+
+  for (const [height, reply, expected, expectedReason] of [
+    [90, { missing: true, searched_all: true }, null, null],
+    [100, { missing: true, searched_all: false }, null, null],
+    [100, { missing: true, searched_all: true }, "claim_signed", "nft_burn_expired"],
+    [90, { validated: false }, null, null],
+    [90, { validated: true, meta: { TransactionResult: "tecNO_ENTRY" } }, "claim_signed", "nft_burn_failed:tecNO_ENTRY"],
+    [90, { validated: true, ledger_index: 80, meta: { TransactionResult: "tesSUCCESS" } }, "burn_submitted", null],
   ]) {
     const answer = await readNftBurnOutcome(row, {}, async () => ({ client: {
       isConnected: () => false, getLedgerIndex: async () => height,
@@ -379,5 +390,13 @@ test("a burn reservation clears only on validated failure or a complete expired-
       },
     } }));
     assert.equal(answer?.status ?? null, expected);
+    if (expectedReason) {
+      assert.equal(answer.last_error, expectedReason);
+      assert.equal(answer.burn_from_ledger, null);
+      assert.equal(answer.burn_through_ledger, null);
+      const pub = publicNftMigration({ ...row, ...answer, nftoken_id: TOKEN, profile_nft_id: "nft_1" });
+      assert.equal(pub.errorTransient, false);
+      assert.match(pub.errorMessage, /Nothing was destroyed/);
+    }
   }
 });

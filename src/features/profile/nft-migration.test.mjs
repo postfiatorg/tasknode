@@ -2,7 +2,7 @@
 // soon as a burned portrait cannot be created for a reason that will not clear by itself.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NftMintStuckError, runNftMigrationBatch, signAndBurnNft } from "./nft-migration.js";
+import { NftMintStuckError, runNftMigrationBatch, signAndBurnNft, waitForNftMint } from "./nft-migration.js";
 
 const nfts = ["a", "b", "c", "d"].map((id) => ({ id, title: id }));
 const noSleep = async () => {};
@@ -227,4 +227,29 @@ test("A 403 nft_migration_closed refusal stops a mixed batch without spamming re
   assert.deepEqual(calls, ["a:start", "b:start"], "c and d are never requested after nft_migration_closed");
   assert.match(result.halted, /paused until the new chain is live/);
   assert.deepEqual([0, 1, 2, 3].map((i) => rows.get(i).state), ["done", "failed", "stopped", "stopped"]);
+});
+
+test("A rolled-back canary burn (claim_signed) marks row 0 failed and stops the batch; burn_pending timeout explains status", async () => {
+  const { rows, onRow } = recorder();
+  const result = await runNftMigrationBatch({
+    nfts: nfts.slice(0, 2),
+    onRow,
+    sleep: noSleep,
+    signAndBurn: async () => ({ phase: "burn_pending", migration: { status: "burn_pending" } }),
+    request: async () => ({ ok: true, body: { ok: true, phase: "claim_signed", migration: { status: "claim_signed" } } }),
+  });
+  assert.match(result.halted, /did not complete the burn/);
+  assert.deepEqual(result.pending, []);
+  assert.equal(rows.get(0).state, "failed");
+  assert.equal(rows.get(1).state, "stopped");
+
+  await assert.rejects(
+    () => waitForNftMint({
+      nft: nfts[0],
+      timeoutMs: -1,
+      sleep: noSleep,
+      request: async () => ({ ok: true, body: { ok: true, phase: "burn_pending", migration: { status: "burn_pending" } } }),
+    }),
+    /has not confirmed the burn/,
+  );
 });

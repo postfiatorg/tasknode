@@ -221,7 +221,7 @@ def account_view(config, address, funder="", issuer=""):
                 "--from", funder, "--to", address, "--amount", "1"], allow_error=True)
             account = row["account"].get("result") or {}
             quote = row["quote"].get("result") or {}
-            if quote.get("recipient_exists") is True and account.get("balance") == 0 and account.get("sequence") == 0:
+            if quote.get("recipient_exists") is True and int(account.get("balance") or 0) == 0 and int(account.get("sequence") or 0) == 0:
                 row["owner_quote"] = rpc(config, validator, "transfer_fee_quote", [
                     "--from", address, "--to", funder, "--amount", "1"], allow_error=True)
         else:
@@ -263,7 +263,13 @@ def account_view(config, address, funder="", issuer=""):
                 return failure("account", "validators_disagree", "account and quote disagree about the recipient")
             view["exists"] = result["recipient_exists"]
             view["exists_rule"] = "confirmed_account_and_transfer_quote"
-            view["funder"] = {"address": funder, "balance": int(result["sender_balance"]),
+            if result.get("sender_balance") is None:
+                return failure("account", "account_read_failed", "transfer quote omitted funder balance")
+            try:
+                sender_balance = int(result["sender_balance"])
+            except (TypeError, ValueError):
+                return failure("account", "account_read_failed", "transfer quote returned non-integer funder balance")
+            view["funder"] = {"address": funder, "balance": sender_balance,
                               "sequence": int(result.get("sender_sequence") or 0)}
         if issuer:
             if issuer == funder and "balance" in view.get("funder", {}):
