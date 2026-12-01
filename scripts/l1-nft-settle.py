@@ -209,11 +209,9 @@ def nft_info_six(config, nft_id):
 def account_view(config, address, funder="", issuer=""):
     """Whether `address` exists on the new chain, read from all six validators.
 
-    The node keeps an account record only once it was created by a transfer that left it at least
-    the account reserve. The `account` read cannot tell a missing account from an empty one (both
-    read balance 0, sequence 0), so existence is taken from the transfer quote, which reports
-    `recipient_exists` from the same ledger look-up the NFT mint admission uses. Without a funder
-    the rule is balance >= reserve, with the reserve read from the node's `server_info`.
+    Missing accounts read as zero balance and sequence. Transfer quotes include pending
+    transfers, but their sender must already exist before pending transfers are applied.
+    Use that sender lookup to disambiguate an existing empty account from pending funding.
     """
     def read(validator):
         # One after another on each validator: two reads at once fight over the storage lock.
@@ -221,15 +219,25 @@ def account_view(config, address, funder="", issuer=""):
         if funder:
             row["quote"] = rpc(config, validator, "transfer_fee_quote", [
                 "--from", funder, "--to", address, "--amount", "1"], allow_error=True)
-        if row.get("quote", {}).get("ok") is not True:
+            account = row["account"].get("result") or {}
+            quote = row["quote"].get("result") or {}
+            if quote.get("recipient_exists") is True and account.get("balance") == 0 and account.get("sequence") == 0:
+                row["owner_quote"] = rpc(config, validator, "transfer_fee_quote", [
+                    "--from", address, "--to", funder, "--amount", "1"], allow_error=True)
+        else:
             row["server"] = rpc(config, validator, "server_info", [], allow_error=True)
         if issuer and issuer != funder:
             row["issuer"] = rpc(config, validator, "account", ["--address", issuer], allow_error=True)
         return row
 
     rows = on_all(config, read)
+    if len(rows) != 6:
+        return failure("account", "account_not_on_six", "expected six validator account reads", present=len(rows))
     views = []
     for row in rows:
+        if funder and row["quote"].get("ok") is not True:
+            reason, line = rpc_error(row["quote"])
+            return failure("account", reason, line)
         # The reserve as the node reports it: in the transfer quote, else in server_info's fees.
         reserve_source = (row["quote"]["result"] if row.get("quote", {}).get("ok") is True
                           else ((row.get("server") or {}).get("result") or {}).get("fees") if (row.get("server") or {}).get("ok") is True
@@ -244,16 +252,19 @@ def account_view(config, address, funder="", issuer=""):
                 "account_reserve": reserve, "exists_rule": "balance_at_least_reserve"}
         view["exists"] = reserve > 0 and view["balance"] >= reserve
         if funder:
-            quote = row["quote"]
-            if quote.get("ok") is True:
-                result = quote["result"]
-                view["exists"] = bool(result.get("recipient_exists"))
-                view["exists_rule"] = "transfer_quote_recipient_exists"
-                view["funder"] = {"address": funder, "balance": int(result.get("sender_balance") or 0),
-                                  "sequence": int(result.get("sender_sequence") or 0)}
-            else:
-                reason, line = rpc_error(quote)
-                view["funder"] = {"address": funder, "error": line, "reason": reason}
+            result = row["quote"]["result"]
+            if not isinstance(result.get("recipient_exists"), bool):
+                return failure("account", "account_read_failed", "transfer quote omitted recipient existence")
+            # A quote includes pending transfers. A missing account reads as zero balance and
+            # zero sequence, so require positive evidence from the account read before any burn.
+            if result["recipient_exists"] and view["balance"] == 0 and view["sequence"] == 0 and (row.get("owner_quote") or {}).get("ok") is not True:
+                return failure("account", "account_not_on_six", "waiting for the funded account to appear in the ledger")
+            if not result["recipient_exists"] and (view["balance"] > 0 or view["sequence"] > 0):
+                return failure("account", "validators_disagree", "account and quote disagree about the recipient")
+            view["exists"] = result["recipient_exists"]
+            view["exists_rule"] = "confirmed_account_and_transfer_quote"
+            view["funder"] = {"address": funder, "balance": int(result["sender_balance"]),
+                              "sequence": int(result.get("sender_sequence") or 0)}
         if issuer:
             if issuer == funder and "balance" in view.get("funder", {}):
                 view["issuer"] = {"address": issuer, "balance": view["funder"]["balance"]}
@@ -419,7 +430,10 @@ def fund(config, wallet_dir: Path, address: str, amount: int, keep_atoms: int) -
         return failure("quote", reason, line, source=source)
     result = quote["result"]
     if result.get("recipient_exists"):
-        return {"ok": True, "already_exists": True, "address": address}
+        confirmed = account_view(config, address, funder=source)
+        if confirmed.get("ok") and confirmed["exists"]:
+            return {"ok": True, "already_exists": True, "address": address, "account": confirmed}
+        return failure("confirm", "account_not_on_six", "waiting for the funded account on all six validators")
     after = result.get("sender_balance_after_amount_and_fee")
     if after is None or not result.get("sender_meets_reserve_after_transfer") or int(after) < keep_atoms:
         return failure("quote", "funding_wallet_low",

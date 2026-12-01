@@ -174,10 +174,12 @@ export async function waitForNftMint({
   const deadline = Date.now() + timeoutMs;
   let step = await call(request, nft, { phase: "status" }, "Could not check progress. The move continues on its own.");
   while (step.phase !== "minted") {
+    if (step.phase === "claim_signed") throw new Error("The old chain did not complete the burn. Start the move again.");
     onProgress("mint", step.migration || null);
     if (stopOnStuck && step.migration?.errorReason && step.migration.errorTransient === false) throw new NftMintStuckError(step.migration);
     if (cancelled()) return null;
     if (Date.now() > deadline) {
+      if (step.phase === "burn_pending") throw new Error("The old chain has not confirmed the burn. Check the migration status before trying again.");
       throw new Error("The new copy is taking longer than expected. Your old copy is already destroyed and the move will finish on its own. Check back here.");
     }
     await sleep(pollMs);
@@ -272,6 +274,12 @@ export async function runNftMigrationBatch({
       if (body.phase === "minted") {
         minting.delete(index);
         onRow(index, { state: "done", step: "done", migration: body.migration, error: "" });
+        continue;
+      }
+      if (body.phase === "claim_signed") {
+        minting.delete(index);
+        stop("The old chain did not complete the burn. Start the move again.");
+        onRow(index, { state: "failed", error: halted });
         continue;
       }
       const migration = body.migration || previous;

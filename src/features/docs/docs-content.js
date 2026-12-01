@@ -142,7 +142,7 @@ export const DOC_GROUPS = [
       { slug: "wallet", title: "Wallet", summary: "Identity, balances, activity, custody, and signing.", loadMarkdown: HELP_MARKDOWN_LOADERS.wallet },
       { slug: "context", title: "Context", summary: "Durable account working context.", loadMarkdown: HELP_MARKDOWN_LOADERS.context },
       { slug: "memory", title: "Memory", summary: "Inspectable chat and work compression.", loadMarkdown: HELP_MARKDOWN_LOADERS.memory },
-      { slug: "profile", title: "Profile", summary: "Named Profile Pic NFTs, full-size artwork viewing, three-task eligibility, and private Kimi ZDR generation.", loadMarkdown: HELP_MARKDOWN_LOADERS.profile },
+      { slug: "profile", title: "Profile", summary: "Profile Pic NFT eligibility, private generation, artwork, and migration status.", loadMarkdown: HELP_MARKDOWN_LOADERS.profile },
       { slug: "directory", title: "Directory", summary: "Discoverable public member profiles.", loadMarkdown: HELP_MARKDOWN_LOADERS.directory },
       { slug: "search", title: "Search", summary: "Account-scoped chat retrieval.", loadMarkdown: HELP_MARKDOWN_LOADERS.search },
       { slug: "daily-airdrop", title: "Daily Airdrop", summary: "Alignment score, rewarded contributions, and payout status.", loadMarkdown: HELP_MARKDOWN_LOADERS.dailyAirdrop },

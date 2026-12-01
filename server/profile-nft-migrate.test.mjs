@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readNftBurnOutcome } from "./pftl-submit.js";
 import { profileNftMigrate } from "./profile-nft-migrate.js";
 import { deriveL1AccountFromSeedPhrase, signL1Bytes } from "../shared/l1-unified-kdf.js";
 
@@ -9,7 +10,8 @@ const OLD_OWNER = "rPo8GkCA9YMKzuJGTHbj11kdVfPqSJHxNx";
 const ISSUER = "pfcb6a5522586563466c7cd23550c7c269b4314584";
 const openEnv = { NFT_MIGRATION_OPEN: "true", L1_RELAY_URL: "https://relay.example", L1_RELAY_TOKEN: "t".repeat(40), PINATA_API_KEY: "k", PINATA_API_SECRET: "s" };
 
-function harness(env = openEnv) {
+function harness(env = openEnv, options = {}) {
+  let tail = Promise.resolve();
   const rows = new Map();
   // `account` is what the relay answers about the new owner's new-chain account.
   const relay = { jobs: [], minted: false, pins: [], account: { ready: true, state: "ready" }, accountAsks: [], error: "" };
@@ -62,14 +64,23 @@ function harness(env = openEnv) {
       env,
       fetchImpl,
       store,
-      listForAccount: async (accountId) => [...rows.values()].filter((row) => row.account_id === accountId),
+      lock: (_accountId, work) => {
+        const result = tail.then(work);
+        tail = result.catch(() => {});
+        return result;
+      },
+      readBurn: options.readBurn || (async () => null),
+      listForAccount: async (accountId, owner, tokenId) => [...rows.values()].filter(row =>
+        row.account_id === accountId && row.new_owner_account === owner && row.nftoken_id !== tokenId),
       loadNft: async ({ accountId }) =>
         accountId === "acct_1" || accountId === "acct_2"
           ? { id: nftId, nftTokenId: nftId === "nft_1" ? TOKEN : TOKEN_2, walletAddress: OLD_OWNER, title: "Logit Stream Purifier", imageCid: "bafyimg" }
           : null,
       prepareBurn: async (fields) => ({ txJson: { TransactionType: "NFTokenBurn", Account: fields.account, NFTokenID: fields.nftokenId, Memos: [{ Memo: { MemoType: fields.memoTypeHex, MemoData: fields.memoDataHex } }] } }),
       submitBurn: async (fields) => {
+        await fields.beforeSubmit({ txHash: "CD".repeat(32), fromLedger: 70, throughLedger: 100 });
         burns.push(fields);
+        if (options.afterBroadcast) await options.afterBroadcast();
         return { txHash: "cd".repeat(32), ledgerIndex: 77 };
       },
     });
@@ -324,4 +335,49 @@ test("A batch burns a second NFT only after the first is minted, and not while o
   rows.set("C".repeat(64), { ...rows.get("C".repeat(64)), last_error: "l1_nft_mint_refused:storage_writer_busy:x" });
   assert.equal((await call({ phase: "burn", nftId: "nft_2", signedTxBlob: "AB" }, undefined, "nft_2")).body.phase, "minting");
   assert.equal(burns.length, 2);
+});
+
+test("overlapping first burns reserve one canary, and a lost response reconciles by the saved hash", async () => {
+  let outcome = null;
+  const { call, burns, rows } = harness(openEnv, {
+    afterBroadcast: async () => { throw new Error("connection closed"); },
+    readBurn: async row => {
+      assert.equal(row.burn_tx_hash, "CD".repeat(32));
+      return outcome;
+    },
+  });
+  await claimed(call, "nft_1");
+  await claimed(call, "nft_2");
+  const both = await Promise.all(["nft_1", "nft_2"].map(nftId => call({ phase: "burn", nftId, signedTxBlob: "AB" }, undefined, nftId)));
+  assert.equal(burns.length, 1);
+  assert.ok(both.some(result => result.body.error === "profile_nft_migration_wait_for_first"));
+  const winner = rows.get(TOKEN).status === "burn_pending" ? "nft_1" : "nft_2";
+  assert.equal((await call({ phase: "status", nftId: winner }, undefined, winner)).body.phase, "burn_pending");
+  outcome = { status: "burn_submitted", burn_ledger_index: 77 };
+  assert.equal((await call({ phase: "status", nftId: winner }, undefined, winner)).body.phase, "minting");
+  assert.equal(burns.length, 1);
+});
+
+test("a burn reservation clears only on validated failure or a complete expired-window lookup", async () => {
+  const row = { burn_tx_hash: "CD".repeat(32), burn_from_ledger: 70, burn_through_ledger: 100 };
+  for (const [height, reply, expected] of [
+    [90, { missing: true, searched_all: true }, null],
+    [100, { missing: true, searched_all: false }, null],
+    [100, { missing: true, searched_all: true }, "claim_signed"],
+    [90, { validated: false }, null],
+    [90, { validated: true, meta: { TransactionResult: "tecNO_ENTRY" } }, "claim_signed"],
+    [90, { validated: true, ledger_index: 80, meta: { TransactionResult: "tesSUCCESS" } }, "burn_submitted"],
+  ]) {
+    const answer = await readNftBurnOutcome(row, {}, async () => ({ client: {
+      isConnected: () => false, getLedgerIndex: async () => height,
+      request: async req => {
+        assert.equal(req.transaction, row.burn_tx_hash);
+        assert.equal(req.min_ledger, height >= 100 ? 70 : undefined);
+        assert.equal(req.max_ledger, height >= 100 ? 100 : undefined);
+        if (reply.missing) throw Object.assign(new Error("txnNotFound"), { data: { error: "txnNotFound", searched_all: reply.searched_all } });
+        return { result: reply };
+      },
+    } }));
+    assert.equal(answer?.status ?? null, expected);
+  }
 });

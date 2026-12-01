@@ -161,11 +161,17 @@ export function createNftMigrationRelay(rawSettings, {
   }
   // Must run inside the queue. `beforeBurn` adds the issuer check: no new burn while the issuer
   // cannot pay for mints. A mint for an NFT that is already burned is still attempted.
-  async function ensureAccountNow(address, { beforeBurn = false } = {}) {
+  async function ensureAccountNow(address, { beforeBurn = false, allowFunding = true } = {}) {
     remember(address, { state: 'checking' });
     const view = await l1.query(address).catch(error => ({ ok: false, reason: 'account_read_failed', error: text(error?.message, 200) }));
     if (!view?.ok) return remember(address, { state: 'unknown', reason: text(view?.reason || 'account_read_failed', 64), error: text(view?.error, 300) });
-    noteIssuer(Number(view.issuer?.balance));
+    const balance = view.issuer?.balance;
+    if (!Number.isFinite(balance) || balance < 0) {
+      issuerSeen.balance = null;
+      if (beforeBurn) return remember(address, { state: 'unknown', reason: 'account_read_failed' });
+    } else {
+      noteIssuer(balance);
+    }
     const facts = { balance: Number(view.balance) || 0, accountReserve: Number(view.account_reserve) || 0 };
     if (beforeBurn && issuerBelowMin()) {
       return remember(address, { state: 'refused', reason: 'issuer_balance_low', ...facts });
@@ -174,6 +180,7 @@ export function createNftMigrationRelay(rawSettings, {
       releaseWaitingItems(address);
       return rememberReady(address, facts);
     }
+    if (!allowFunding) return remember(address, { state: 'unknown', reason: 'account_not_on_six', ...facts });
     const refusal = fundingRefusal(address, view);
     if (refusal) {
       log(`nft-migration-relay account ${address} not created: ${refusal}`);
@@ -189,8 +196,7 @@ export function createNftMigrationRelay(rawSettings, {
     });
     if (funded?.ok === true && (funded.created || funded.already_exists)) {
       log(`nft-migration-relay account ${address} created with ${funded.amount ?? 'the reserve'} atoms at height ${funded.height ?? '?'}`);
-      releaseWaitingItems(address);
-      return rememberReady(address, { balance: Number(funded.account?.balance) || facts.accountReserve, accountReserve: facts.accountReserve });
+      return ensureAccountNow(address, { beforeBurn, allowFunding: false });
     }
     const reason = text(funded?.reason || 'account_funding_failed', 64);
     log(`nft-migration-relay account ${address} funding failed: ${reason} ${text(funded?.error, 200)}`);
@@ -206,7 +212,12 @@ export function createNftMigrationRelay(rawSettings, {
     const address = text(body?.account, 64);
     if (!isL1Account(address)) throw Error('new_owner_account_invalid');
     const known = accountState.get(address);
-    if (known?.state === 'ready' && !issuerBelowMin() && now() - known.at < READY_TTL_MS) return publicAccount(address, known);
+    const pendingResult = known?.awaitingSubmit && now() - known.at < 30_000;
+    if (known?.state === 'ready' && Number.isFinite(issuerSeen.balance) && !issuerBelowMin()
+        && (body?.beforeSubmit ? pendingResult : now() - known.at < READY_TTL_MS)) {
+      if (body?.beforeSubmit) known.awaitingSubmit = false;
+      return publicAccount(address, known);
+    }
     if (known?.state === 'refused' && now() - known.at < REFUSED_TTL_MS) return publicAccount(address, known);
     const task = enqueue(`account:${address}`, () => ensureAccountNow(address, { beforeBurn: true }), 0);
     let timer;
@@ -214,6 +225,10 @@ export function createNftMigrationRelay(rawSettings, {
     const answer = await Promise.race([task, waited]);
     clearTimeout(timer);
     if (answer) return publicAccount(address, answer);
+    // A final check that outlasts the HTTP wait can deliver its result once on the next poll.
+    if (body?.beforeSubmit) void task.then(result => {
+      if (result?.ready && accountState.get(address) === result) result.awaitingSubmit = true;
+    });
     const latest = accountState.get(address);
     return publicAccount(address, { ...latest, state: latest?.state === 'funding' ? 'funding' : 'checking', reason: '' });
   }

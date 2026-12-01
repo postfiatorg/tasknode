@@ -328,3 +328,33 @@ test("Error reasons are short codes taken from the node's first error line", asy
   const runRefusal = l1ToolRunner("tool", { runImpl: async () => ({ stdout: JSON.stringify(refusal) }), log: () => {} });
   assert.deepEqual(await runRefusal(["submit"]), refusal);
 });
+
+test("Final burn preflight reads the current issuer even after a ready answer", async (t) => {
+  const chain = fakeChain({ accountExists: true });
+  const { relay } = setup(t, chain);
+  assert.equal((await relay.account({ account: owner.account })).ready, true);
+  chain.issuerBalance = undefined;
+  const unknown = await relay.account({ account: owner.account, beforeSubmit: true });
+  assert.equal(unknown.ready, false);
+  assert.equal(unknown.reason, "account_read_failed");
+  chain.issuerBalance = 10;
+  assert.equal((await relay.account({ account: owner.account, beforeSubmit: true })).reason, "issuer_balance_low");
+});
+
+test("a final preflight that takes longer than the HTTP wait delivers its result on the next poll", async (t) => {
+  const chain = fakeChain({ accountExists: true });
+  const query = chain.accountsTool.query;
+  let complete;
+  chain.accountsTool.query = async address => {
+    await new Promise(resolve => { complete = resolve; });
+    return query(address);
+  };
+  const { relay } = setup(t, chain, { accountWaitMs: 10 });
+  const burn = { account: owner.account, beforeSubmit: true };
+  assert.equal((await relay.account(burn)).ready, false);
+  complete();
+  await relay.idle();
+  assert.equal((await relay.account(burn)).ready, true);
+  chain.accountsTool.query = async () => ({ ok: false, reason: "account_read_failed" });
+  assert.equal((await relay.account(burn)).ready, false);
+});

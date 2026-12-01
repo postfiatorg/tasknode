@@ -43,12 +43,14 @@ def node_answer(args):
             address = rest[rest.index("--address") + 1]
             return Done(0, json.dumps({"ok": True, "result": {"address": address, "balance": state["accounts"].get(address, 0), "sequence": 0}}))
         if method == "transfer_fee_quote":
+            if scenario == "pending_transfer" and rest[rest.index("--from") + 1] == "pfowner":
+                return Done(0, json.dumps({"ok": False, "error": "sender not found"}))
             to = rest[rest.index("--to") + 1]
             amount = int(rest[rest.index("--amount") + 1])
             balance = 300 if scenario == "fund_low" else 9352
             after = balance - amount - 33
             return Done(0, json.dumps({"ok": True, "id": "x", "result": {
-                "recipient_exists": to in state["accounts"], "sender_balance": balance, "sender_sequence": 4, "account_reserve": 10,
+                "recipient_exists": (scenario in ("pending_transfer", "existing_empty_account") or to in state["accounts"]), "sender_balance": balance, "sender_sequence": 4, "account_reserve": 10,
                 "minimum_fee": 33, "sender_balance_after_amount_and_fee": after, "sender_meets_reserve_after_transfer": after >= 10,
                 "recipient_meets_reserve_after_transfer": amount >= 10, "will_create_recipient_account": to not in state["accounts"]}}))
         if method == "mempool_submit_signed_transfer":
@@ -81,7 +83,7 @@ def fake_run(argv, **kw):
 
 settle.subprocess = types.SimpleNamespace(run=fake_run, TimeoutExpired=TimeoutError)
 settle.time = types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None)
-settle.ce22 = types.SimpleNamespace(validators=lambda config: [types.SimpleNamespace(index=i, user_host=f"root@v{i}", data_dir=f"/d{i}") for i in range(6)])
+settle.ce22 = types.SimpleNamespace(validators=lambda config: [types.SimpleNamespace(index=i, user_host=f"root@v{i}", data_dir=f"/d{i}") for i in range(5 if scenario == "short_fleet" else 6)])
 config = types.SimpleNamespace(require=lambda key: "g")
 
 started = time.monotonic()
@@ -94,7 +96,7 @@ elif scenario in ("fund", "fund_low"):
         Path(tmp, "transparent-0.key.json").write_text(json.dumps({"address": "pfissuer"}))
         out = settle.fund(config, Path(tmp), "pfowner", 0, 1000)
         out["_signing"] = [c for c in state["commands"] if c in ("mempool_submit_signed_transfer",)]
-elif scenario == "account_missing":
+elif scenario in ("account_missing", "pending_transfer", "short_fleet", "existing_empty_account"):
     out = settle.account_view(config, "pfowner", funder="pfissuer", issuer="pfissuer")
 elif scenario == "account_existing":
     out = settle.account_view(config, "pfexisting", funder="pfissuer")
@@ -141,7 +143,7 @@ test("The account read says whether the new-chain account exists, with the reser
   const missing = run("account_missing");
   assert.equal(missing.ok, true);
   assert.equal(missing.exists, false);
-  assert.equal(missing.exists_rule, "transfer_quote_recipient_exists");
+  assert.equal(missing.exists_rule, "confirmed_account_and_transfer_quote");
   assert.equal(missing.balance, 0);
   assert.equal(missing.account_reserve, 10);
   assert.equal(missing.funder.balance, 9352);
@@ -168,4 +170,15 @@ test("fund creates a missing account with the reserve, then confirms it on all s
   assert.equal(low.ok, false);
   assert.equal(low.reason, "funding_wallet_low");
   assert.equal(low._round_calls, 0);
+});
+
+
+test("A pending transfer or an incomplete fleet cannot confirm the recipient", () => {
+  assert.equal(run("existing_empty_account").exists, true);
+  for (const scenario of ["pending_transfer", "short_fleet"]) {
+    const answer = run(scenario);
+    assert.equal(answer.ok, false);
+    assert.equal(answer.reason, "account_not_on_six");
+    assert.equal(answer._round_calls, 0);
+  }
 });
