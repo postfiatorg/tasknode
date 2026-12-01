@@ -209,8 +209,8 @@ export function feedAllowsNewBindings(observerRows, keyset, now = new Date()) {
 export function feedLockKey(keysetId) { return `l1_uptime_feed:${keysetId}`; }
 
 /** The latest decision of the feed for a keyset, or null when it was never read. */
-export async function l1FeedState(keysetId, queryImpl = query) {
-  return (await queryImpl(`SELECT status,reason,decided_at FROM l1_uptime_feed_state WHERE keyset_id=$1`, [keysetId])).rows[0] || null;
+export async function l1FeedState(keysetId, queryImpl = query, lock = false) {
+  return (await queryImpl(`SELECT status,reason,decided_at FROM l1_uptime_feed_state WHERE keyset_id=$1${lock ? " FOR SHARE" : ""}`, [keysetId])).rows[0] || null;
 }
 
 /**
@@ -225,15 +225,16 @@ export function feedDecisionCurrent(state, now = new Date()) {
 }
 
 /** Throws 503 when enforcement is on and the feed is indeterminate. Does nothing otherwise. */
-export async function requireFeedForNewBinding({ env = process.env, now = new Date(), queryImpl = query } = {}) {
+export async function requireFeedForNewBinding({ env = process.env, now = new Date(), queryImpl = query, lock = false } = {}) {
   const config = l1UptimeFeedConfig(env);
   if (!config.enforced) return;
   const rows = (await queryImpl(`SELECT observer_id,last_observed_at FROM l1_uptime_feed_observers WHERE keyset_id=$1`,
     [config.keyset.keyset_id])).rows;
-  const state = await l1FeedState(config.keyset.keyset_id, queryImpl);
+  const state = await l1FeedState(config.keyset.keyset_id, queryImpl, lock);
   if (!feedDecisionCurrent(state, now) || !feedAllowsNewBindings(rows, config.keyset, now)) {
     throw Object.assign(new Error("l1_uptime_feed_indeterminate"), { status: 503 });
   }
+  return state;
 }
 
 /**
@@ -255,13 +256,15 @@ export function rowIsCurrent(row, state) {
  * bound suspended until a read gives it a current row with access. Call it
  * inside the binding's transaction: it takes the lock a refresh takes.
  */
-export async function requireAgreementForNewBinding({ chainId, validatorId }, queryImpl, { env = process.env } = {}) {
+export async function requireAgreementForNewBinding({ chainId, validatorId }, queryImpl, { env = process.env, now } = {}) {
   const config = l1UptimeFeedConfig(env);
   if (!config.enforced) return;
   await queryImpl(`SELECT pg_advisory_xact_lock(hashtext($1))`, [feedLockKey(config.keyset.keyset_id)]);
+  // Failed refreshes update the decision without the advisory lock. Hold its row through the insert.
+  const state = await requireFeedForNewBinding({ env, now, queryImpl, lock: true });
   const row = (await queryImpl(`SELECT has_current_row,current_read_at FROM l1_validator_access
     WHERE network=$1 AND chain_id=$2 AND validator_id=$3`, [L1_NETWORK, chainId, validatorId])).rows[0];
-  if (row && !rowIsCurrent(row, await l1FeedState(config.keyset.keyset_id, queryImpl))) {
+  if (row && !rowIsCurrent(row, state)) {
     throw Object.assign(new Error("l1_validator_observers_disagree"), { status: 503 });
   }
 }

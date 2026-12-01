@@ -149,6 +149,7 @@ function bindDb(row, decision = state()) {
   const log = [];
   const run = async sql => {
     log.push(sql.replace(/\s+/g, " ").trim().slice(0, 40));
+    if (sql.includes("FROM l1_uptime_feed_observers")) return { rows: keyset.observers.map(o => ({ observer_id: o.observer_id, last_observed_at: iso(T) })) };
     if (sql.includes("FROM l1_uptime_feed_state")) return { rows: decision ? [decision] : [] };
     if (sql.includes("FROM l1_validator_access")) return { rows: row ? [row] : [] };
     return { rows: [] };
@@ -160,18 +161,25 @@ const who = { chainId: keyset.chain.chain_id, validatorId: "validator-0" };
 
 test("no new binding for a validator the observers do not currently agree on", async () => {
   const flagged = bindDb(stored(false));
-  await assert.rejects(requireAgreementForNewBinding(who, flagged.run, { env: enforced }), disagree);
+  await assert.rejects(requireAgreementForNewBinding(who, flagged.run, { env: enforced, now: new Date(T) }), disagree);
   // It waits for the lock a refresh takes, before it reads anything.
   assert.match(flagged.log[0], /pg_advisory_xact_lock/);
   // A row from an older read, or from before migration 177, is not current either.
-  await assert.rejects(requireAgreementForNewBinding(who, bindDb(stored(true, T - 1000)).run, { env: enforced }), disagree);
-  await assert.rejects(requireAgreementForNewBinding(who, bindDb(stored(true, null)).run, { env: enforced }), disagree);
+  await assert.rejects(requireAgreementForNewBinding(who, bindDb(stored(true, T - 1000)).run, { env: enforced, now: new Date(T) }), disagree);
+  await assert.rejects(requireAgreementForNewBinding(who, bindDb(stored(true, null)).run, { env: enforced, now: new Date(T) }), disagree);
   // A current row binds, as before (a revoked one is then bound suspended by the existing rule).
-  await requireAgreementForNewBinding(who, bindDb(stored(true)).run, { env: enforced });
+  await requireAgreementForNewBinding(who, bindDb(stored(true)).run, { env: enforced, now: new Date(T) });
   // A validator the feed has never named has no row: unchanged, not refused here.
-  await requireAgreementForNewBinding(who, bindDb(null).run, { env: enforced });
+  await requireAgreementForNewBinding(who, bindDb(null).run, { env: enforced, now: new Date(T) });
   // Without enforcement nothing is asked.
   await requireAgreementForNewBinding(who, async () => { throw new Error("must not be asked"); }, { env: env() });
+});
+
+test("binding rechecks feed freshness after registry verification, even for a first binding", async () => {
+  for (const [decision, now] of [[state("indeterminate"), T], [state(), T + 3600001]]) {
+    await assert.rejects(requireAgreementForNewBinding(who, bindDb(null, decision).run, { env: enforced, now: new Date(now) }),
+      error => error.status === 503 && error.message === "l1_uptime_feed_indeterminate");
+  }
 });
 
 test("a previously revoked validator is never re-bound by this path while the observers disagree", async () => {
@@ -179,7 +187,7 @@ test("a previously revoked validator is never re-bound by this path while the ob
   // row would have let a new binding through with access; the flag refuses it.
   const revoked = { ...stored(false), access_state: "revoked", finance_hub_access: false, reward_eligible: false,
     access_state_reason: "grace_expired" };
-  await assert.rejects(requireAgreementForNewBinding(who, bindDb(revoked).run, { env: enforced }), disagree);
+  await assert.rejects(requireAgreementForNewBinding(who, bindDb(revoked).run, { env: enforced, now: new Date(T) }), disagree);
   assert.deepEqual(creditFromFeedRow(revoked, new Date(T + 1000), state()), { eligible: false, reason: "observers_disagree" });
   // Its existing suspended binding is neither restored nor touched.
   const binding = { id: "vb_r", network: keyset.chain.network, chain_id: keyset.chain.chain_id, validator_id: "validator-0",
