@@ -52,6 +52,12 @@
       "owner": "goodalexander",
       "removeBy": "2027-11-30",
       "reason": "Byte-for-byte copy of the shared freshness vectors of postfiatl1v2 (docs/specs/schemas). Its sha256 must match the source, so it cannot be reflowed. Data, not source."
+    },
+    "scripts/fixtures/l1-uptime-feed/postfiat-validator-uptime-v1.metric-v2.fixture.json": {
+      "maxLines": 1300,
+      "owner": "goodalexander",
+      "removeBy": "2027-11-30",
+      "reason": "Byte-for-byte copy of the metric v2 uptime feed fixture of postfiatl1v2 (docs/specs/schemas). Its sha256 must match the source, so it cannot be reflowed. Data, not source."
     }
   }
 }

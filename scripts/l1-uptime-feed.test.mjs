@@ -4,16 +4,61 @@
 // on postfiat-wan-devnet-2 on 27 November 2026. Three implementations of one
 // contract have to accept and reject the same feeds.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { FeedRejected, canonicalJson, deriveRow, parseFeedJson, parseKeysetJson, reconcile, validateKeyset, verifyUptimeFeed } from "../server/l1-uptime-feed.js";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import {
+  FeedRejected,
+  METRIC_VERSION_V1,
+  METRIC_VERSION_V2,
+  SIGNING_CONTEXT,
+  canonicalJson,
+  deriveRow,
+  parseFeedJson,
+  parseKeysetJson,
+  reconcile,
+  validateFeedSchema,
+  validateKeyset,
+  verifyUptimeFeed,
+} from "../server/l1-uptime-feed.js";
 
-const load = name => JSON.parse(readFileSync(new URL(`./fixtures/l1-uptime-feed/${name}`, import.meta.url), "utf8"));
+const loadRaw = name => readFileSync(new URL(`./fixtures/l1-uptime-feed/${name}`, import.meta.url), "utf8");
+const load = name => JSON.parse(loadRaw(name));
 const feed = () => load("postfiat-validator-uptime-v1.fixture.json");
+const feedV2 = () => load("postfiat-validator-uptime-v1.metric-v2.fixture.json");
 const keyset = load("postfiat-observer-keyset-v1.fixture.json");
 const now = new Date("2026-11-27T01:40:40Z");
 const read = (value, options = {}) => verifyUptimeFeed(value, { keyset, now, ...options });
 const FIRST = "observer-us-east-1";
+const signingContext = new TextEncoder().encode(SIGNING_CONTEXT);
+const fixtureSecretKey = observerId => {
+  const seed = createHash("sha256").update(`postfiat-validator-uptime-v1 fixture key ${observerId}`).digest();
+  return ml_dsa65.keygen(seed).secretKey;
+};
+const signAttestation = (targetFeed, attestation) => {
+  const bodyText = canonicalJson({
+    chain: targetFeed.chain,
+    committee_epoch: attestation.committee_epoch,
+    finalized_block_hash: attestation.finalized_block_hash,
+    finalized_height: attestation.finalized_height,
+    observed_at: attestation.observed_at,
+    observer_id: attestation.observer_id,
+    operator_group: attestation.operator_group,
+    quorum_policy: targetFeed.quorum_policy,
+    region: attestation.region,
+    registry_root: attestation.registry_root,
+    schema: targetFeed.schema,
+    schema_version: targetFeed.schema_version,
+    validator_claims: attestation.validator_claims,
+    window_spec: targetFeed.window_spec,
+  });
+  const body = new TextEncoder().encode(bodyText);
+  attestation.claim_digest_sha256 = createHash("sha256").update(body).digest("hex");
+  attestation.signature_hex = Buffer.from(
+    ml_dsa65.sign(body, fixtureSecretKey(attestation.observer_id), { context: signingContext }),
+  ).toString("hex");
+};
 /** The rows two good observers give, when the first is wrong. */
 const withoutFirst = value => {
   const windowStartDay = Date.parse(value.window_spec.window_start) / 86400000;
@@ -301,4 +346,271 @@ test("odd JSON number forms (5.0, 5e0, -0, unsafe integers) are refused in feed 
   for (const to of ['"threshold":-0,', '"threshold":2E0,', '"threshold":9007199254740992,']) {
     assert.throws(() => validateKeyset(parseKeysetJson(keysetRaw.replace('"threshold":2,', to))), FeedRejected, to);
   }
+});
+
+test("the Python-signed metric v2 fixture verifies byte-for-byte with on_time_blocks", () => {
+  const raw = loadRaw("postfiat-validator-uptime-v1.metric-v2.fixture.json");
+  assert.equal(
+    createHash("sha256").update(Buffer.from(raw, "utf8")).digest("hex"),
+    "09abb678cb3c19871b4834d5126ad732b879cf4781652b583e3609bc89ad0906",
+  );
+  const v2 = feedV2();
+  assert.equal(v2.window_spec.metric_version, METRIC_VERSION_V2);
+  assert.deepEqual(v2.window_spec.credit_sources, [
+    "precommit_certificate",
+    "prepare_certificate",
+    "block_certificate",
+    "late_vote_on_chain",
+  ]);
+  validateFeedSchema(feed());
+  validateFeedSchema(v2);
+
+  for (const input of [v2, raw, parseFeedJson(raw)]) {
+    const result = read(input);
+    assert.deepEqual(result.verifiedObservers, ["observer-ap-northeast-3", "observer-eu-central-2", FIRST]);
+    assert.deepEqual(result.rejectedObservers, {});
+    assert.equal(result.indeterminate, false);
+    assert.equal(result.allowNewBindings && result.allowCreditGrants, true);
+    assert.deepEqual(result.validatorsWithoutQuorum, []);
+    assert.deepEqual(result.validators.map(row => [row.validator_id, row.access_state, row.access_state_reason]), [
+      ["validator-0", "active", "healthy_liveness"],
+      ["validator-1", "active", "day0_ramp_in"],
+      ["validator-2", "active", "recovered_3day_streak"],
+      ["validator-3", "lapsed", "below_liveness_threshold"],
+      ["validator-4", "revoked", "grace_expired"],
+      ["validator-5", "pending", "awaiting_ratification"],
+    ]);
+    for (const row of result.validators) {
+      for (const day of row.days) {
+        assert.equal(Object.hasOwn(day, "on_time_blocks"), true, `${row.validator_id} ${day.date}`);
+        assert.equal(Number.isSafeInteger(day.on_time_blocks), true);
+        assert.equal(day.on_time_blocks >= 0 && day.on_time_blocks <= day.signed_blocks, true);
+      }
+    }
+    assert.equal(result.validators[0].days[0].signed_blocks, 198);
+    assert.equal(result.validators[0].days[0].on_time_blocks, 179);
+    assert.equal(result.validators[0].days[4].committed_blocks, 0);
+    assert.equal(result.validators[0].days[4].on_time_blocks, 0);
+    assert.deepEqual(result.validators[5].days, []);
+  }
+});
+
+test("metric v1 and v2 reject mixed, reordered, missing, extra credit_sources and unknown metric_version", () => {
+  const v1Sources = ["precommit_certificate", "prepare_certificate", "proposer_vote_record"];
+  const v2Sources = ["precommit_certificate", "prepare_certificate", "block_certificate", "late_vote_on_chain"];
+  const staleNow = new Date(now.getTime() + 2 * 3600000);
+
+  const cases = [
+    ["v1 metric with v2 credit_sources", () => {
+      const f = feed();
+      f.window_spec.credit_sources = [...v2Sources];
+      return f;
+    }],
+    ["v2 metric with v1 credit_sources", () => {
+      const f = feedV2();
+      f.window_spec.credit_sources = [...v1Sources];
+      return f;
+    }],
+    ["v1 metric with reordered credit_sources", () => {
+      const f = feed();
+      f.window_spec.credit_sources = [v1Sources[1], v1Sources[0], v1Sources[2]];
+      return f;
+    }],
+    ["v2 metric with reordered credit_sources", () => {
+      const f = feedV2();
+      f.window_spec.credit_sources = [v2Sources[0], v2Sources[1], v2Sources[3], v2Sources[2]];
+      return f;
+    }],
+    ["v2 metric with extra credit_source", () => {
+      const f = feedV2();
+      f.window_spec.credit_sources = [...v2Sources, "proposer_vote_record"];
+      return f;
+    }],
+    ["v2 metric with missing credit_source", () => {
+      const f = feedV2();
+      f.window_spec.credit_sources = v2Sources.slice(0, 3);
+      return f;
+    }],
+    ["unknown metric_version v3", () => {
+      const f = feedV2();
+      f.window_spec.metric_version = "accepted-votes-observer-brackets-v3";
+      return f;
+    }],
+    ["prototype property metric_version toString", () => {
+      const f = feedV2();
+      f.window_spec.metric_version = "toString";
+      return f;
+    }],
+    ["non-string metric_version", () => {
+      const f = feedV2();
+      f.window_spec.metric_version = 2;
+      return f;
+    }],
+  ];
+
+  for (const [label, make] of cases) {
+    assert.throws(() => read(make()), FeedRejected, `fresh: ${label}`);
+    assert.throws(() => read(make(), { now: staleNow }), FeedRejected, `stale: ${label}`);
+  }
+});
+
+test("v1 rejects on_time_blocks and v2 requires on_time_blocks on every day", () => {
+  const staleNow = new Date(now.getTime() + 2 * 3600000);
+
+  // Served rows fail schema check even on an indeterminate (stale) feed.
+  const v1ServedWithOnTime = feed();
+  v1ServedWithOnTime.validators[0].days[0].on_time_blocks = 0;
+  assert.throws(() => read(v1ServedWithOnTime), FeedRejected, "v1 served day with on_time_blocks");
+  assert.throws(() => read(v1ServedWithOnTime, { now: staleNow }), FeedRejected, "stale v1 served day with on_time_blocks");
+
+  const v2ServedMissingOnTime = feedV2();
+  delete v2ServedMissingOnTime.validators[0].days[0].on_time_blocks;
+  assert.throws(() => read(v2ServedMissingOnTime), FeedRejected, "v2 served day missing on_time_blocks");
+  assert.throws(() => read(v2ServedMissingOnTime, { now: staleNow }), FeedRejected, "stale v2 served day missing on_time_blocks");
+
+  // One observer adding on_time_blocks on a v1 feed is dropped; two make it indeterminate.
+  const v1BadObs = feed();
+  v1BadObs.observer_attestations[0].validator_claims[0].days[0].on_time_blocks = 0;
+  signAttestation(v1BadObs, v1BadObs.observer_attestations[0]);
+  assert.throws(() => read(v1BadObs), FeedRejected, "v1 served rows still include bad observer");
+  const v1Result = read(withoutFirst(v1BadObs));
+  assert.equal(v1Result.indeterminate, false);
+  assert.equal(v1Result.verifiedObservers.length, 2);
+  assert.match(v1Result.rejectedObservers[FIRST], /on_time_blocks is on every day under metric v2 and on none under v1/);
+
+  const v1TwoBad = feed();
+  for (const index of [0, 1]) {
+    v1TwoBad.observer_attestations[index].validator_claims[0].days[0].on_time_blocks = 0;
+    signAttestation(v1TwoBad, v1TwoBad.observer_attestations[index]);
+  }
+  const v1Indeterminate = read(v1TwoBad);
+  assert.equal(v1Indeterminate.indeterminate, true);
+  assert.deepEqual(v1Indeterminate.validators, []);
+  assert.match(v1Indeterminate.rejectedObservers[FIRST], /on none under v1/);
+
+  // One observer omitting on_time_blocks on a v2 feed is dropped; two make it indeterminate.
+  const v2BadObs = feedV2();
+  delete v2BadObs.observer_attestations[0].validator_claims[0].days[0].on_time_blocks;
+  signAttestation(v2BadObs, v2BadObs.observer_attestations[0]);
+  assert.throws(() => read(v2BadObs), FeedRejected, "v2 served rows still include bad observer");
+  const v2Result = read(withoutFirst(v2BadObs));
+  assert.equal(v2Result.indeterminate, false);
+  assert.equal(v2Result.verifiedObservers.length, 2);
+  assert.match(v2Result.rejectedObservers[FIRST], /on_time_blocks is on every day under metric v2 and on none under v1/);
+
+  const v2TwoBad = feedV2();
+  for (const index of [0, 1]) {
+    delete v2TwoBad.observer_attestations[index].validator_claims[0].days[0].on_time_blocks;
+    signAttestation(v2TwoBad, v2TwoBad.observer_attestations[index]);
+  }
+  const v2Indeterminate = read(v2TwoBad);
+  assert.equal(v2Indeterminate.indeterminate, true);
+  assert.deepEqual(v2Indeterminate.validators, []);
+  assert.match(v2Indeterminate.rejectedObservers[FIRST], /on every day under metric v2/);
+});
+
+test("on_time_blocks must be a strict non-negative integer and at most signed_blocks", () => {
+  // on_time_blocks > signed_blocks drops the offending observer (and fails if still in served rows).
+  const exceeds = feedV2();
+  const day0 = exceeds.observer_attestations[0].validator_claims[0].days[0];
+  day0.on_time_blocks = day0.signed_blocks + 1;
+  signAttestation(exceeds, exceeds.observer_attestations[0]);
+  assert.throws(() => read(exceeds), FeedRejected, "served rows still include observer with on_time_blocks > signed_blocks");
+  const result = read(withoutFirst(exceeds));
+  assert.equal(result.indeterminate, false);
+  assert.equal(result.verifiedObservers.length, 2);
+  assert.match(result.rejectedObservers[FIRST], /on_time_blocks exceeds signed_blocks/);
+
+  // Two observers exceeding signed_blocks make the feed indeterminate.
+  const twoExceed = feedV2();
+  for (const index of [0, 1]) {
+    const day = twoExceed.observer_attestations[index].validator_claims[0].days[0];
+    day.on_time_blocks = day.signed_blocks + 1;
+    signAttestation(twoExceed, twoExceed.observer_attestations[index]);
+  }
+  const indeterminate = read(twoExceed);
+  assert.equal(indeterminate.indeterminate, true);
+  assert.deepEqual(indeterminate.validators, []);
+
+  // Negative, non-integer, string, null, NaN, and unsafe integer values are rejected by schema check.
+  for (const [label, value] of [
+    ["negative", -1],
+    ["float", 5.5],
+    ["string", "5"],
+    ["null", null],
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["unsafe integer", 9007199254740992],
+  ]) {
+    const badServed = feedV2();
+    badServed.validators[0].days[0].on_time_blocks = value;
+    assert.throws(() => read(badServed), FeedRejected, `served ${label}`);
+
+    const badAttestation = withoutFirst(feedV2());
+    badAttestation.observer_attestations[0].validator_claims[0].days[0].on_time_blocks = value;
+    assert.throws(() => read(badAttestation), FeedRejected, `attestation ${label}`);
+  }
+
+  // Odd JSON number forms in raw v2 feed text (5.0, 5e0, -0, string, unsafe integer) are refused.
+  const raw = loadRaw("postfiat-validator-uptime-v1.metric-v2.fixture.json");
+  for (const [label, from, to] of [
+    ["on_time_blocks float 179.0", '"on_time_blocks": 179', '"on_time_blocks": 179.0'],
+    ["on_time_blocks exponent 179e0", '"on_time_blocks": 179', '"on_time_blocks": 179e0'],
+    ["on_time_blocks uppercase exponent 179E0", '"on_time_blocks": 179', '"on_time_blocks": 179E0'],
+    ["on_time_blocks negative zero", '"on_time_blocks": 0', '"on_time_blocks": -0'],
+    ["on_time_blocks string", '"on_time_blocks": 179', '"on_time_blocks": "179"'],
+    ["on_time_blocks unsafe integer", '"on_time_blocks": 179', '"on_time_blocks": 9007199254740992'],
+  ]) {
+    assert.ok(raw.includes(from), `expected literal ${from} in v2 fixture`);
+    const mutated = raw.replace(from, to);
+    assert.throws(() => read(mutated), FeedRejected, `direct: ${label}`);
+    assert.throws(() => read(parseFeedJson(mutated)), FeedRejected, `parsed: ${label}`);
+  }
+});
+
+test("mixed-metric observers cannot form agreement; v2 observers with differing on_time_blocks agree", () => {
+  const v1 = feed();
+  const v2 = feedV2();
+
+  // 1 v1 observer + 1 v2 observer under a v2 window_spec -> v1 observer rejected, feed indeterminate.
+  const mixedUnderV2 = feedV2();
+  mixedUnderV2.observer_attestations = [v1.observer_attestations[0], v2.observer_attestations[1]];
+  const resV2 = read(mixedUnderV2);
+  assert.equal(resV2.indeterminate, true);
+  assert.deepEqual([resV2.allowNewBindings, resV2.allowCreditGrants], [false, false]);
+  assert.deepEqual(resV2.verifiedObservers, ["observer-eu-central-2"]);
+  assert.match(resV2.rejectedObservers[FIRST], /claim_digest_sha256 does not match the claim body/);
+  assert.deepEqual(resV2.validators, []);
+
+  // 1 v1 observer + 1 v2 observer under a v1 window_spec -> v2 observer rejected, feed indeterminate.
+  const mixedUnderV1 = feed();
+  mixedUnderV1.observer_attestations = [v1.observer_attestations[0], v2.observer_attestations[1]];
+  const resV1 = read(mixedUnderV1);
+  assert.equal(resV1.indeterminate, true);
+  assert.deepEqual([resV1.allowNewBindings, resV1.allowCreditGrants], [false, false]);
+  assert.deepEqual(resV1.verifiedObservers, [FIRST]);
+  assert.match(resV1.rejectedObservers["observer-eu-central-2"], /claim_digest_sha256 does not match the claim body/);
+  assert.deepEqual(resV1.validators, []);
+
+  // 1 v1 observer + 2 v2 observers under a v2 window_spec (with served rows from the 2 v2 observers) -> v1 dropped, 2 v2 agree.
+  const twoV2OneV1 = withoutFirst(feedV2());
+  twoV2OneV1.observer_attestations[0] = v1.observer_attestations[0];
+  const quorumResult = read(twoV2OneV1);
+  assert.equal(quorumResult.indeterminate, false);
+  assert.deepEqual(quorumResult.verifiedObservers, ["observer-ap-northeast-3", "observer-eu-central-2"]);
+  assert.match(quorumResult.rejectedObservers[FIRST], /claim_digest_sha256 does not match the claim body/);
+  assert.equal(quorumResult.validators.length, 6);
+
+  // Two honest v2 observers that differ slightly on on_time_blocks still agree and preserve the source row's value.
+  const diffOnTime = feedV2();
+  diffOnTime.observer_attestations = diffOnTime.observer_attestations.slice(0, 2);
+  diffOnTime.observer_attestations[0].validator_claims[0].days[0].on_time_blocks = 175;
+  signAttestation(diffOnTime, diffOnTime.observer_attestations[0]);
+  const windowStartDay = Date.parse(diffOnTime.window_spec.window_start) / 86400000;
+  diffOnTime.validators = reconcile(diffOnTime.observer_attestations, undefined, windowStartDay).rows;
+  const agreed = read(diffOnTime);
+  assert.equal(agreed.indeterminate, false);
+  assert.equal(agreed.validators[0].source_observer_id, "observer-eu-central-2");
+  assert.equal(agreed.validators[0].days[0].on_time_blocks, 179);
+  assert.equal(feed().window_spec.metric_version, METRIC_VERSION_V1);
 });
