@@ -409,6 +409,10 @@ test("public room refusals count as policy denials while private sends can wait 
 
 test("subscription controls share a rolling minute and validate CLOSE before forwarding", async () => {
   const { subscriptionAllowance } = await import("../ops/hive-relay/gateway.mjs");
+  const unicode = subscriptionAllowance();
+  assert.ok(unicode(["CLOSE", "🌍".repeat(64)]));
+  assert.ok(unicode(["REQ", "é".repeat(64), {}]));
+  assert.equal(unicode(["CLOSE", "🌍".repeat(65)]), false);
   let time = 0;
   const allow = subscriptionAllowance(() => time);
   for (const frame of [["CLOSE"], ["CLOSE", ""], ["CLOSE", 1], ["CLOSE", "x", {}], ["CLOSE", "x".repeat(65)]]) {

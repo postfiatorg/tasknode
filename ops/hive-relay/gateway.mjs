@@ -77,7 +77,9 @@ export function subscriptionAllowance(now = Date.now) {
   return frame => {
     const [type, id] = frame;
     if (type !== "REQ" && type !== "CLOSE") return false;
-    if (typeof id !== "string" || !id.length || Buffer.byteLength(id) > 64) return false;
+    // NIP-01 counts characters. A valid ID occupies at most 128 UTF-16 code units.
+    if (typeof id !== "string" || !id.length || id.length > 128) return false;
+    if (id.length > 64 && [...id].length > 64) return false;
     if (type === "CLOSE" ? frame.length !== 2 : frame.length < 3) return false;
     const time = now();
     while (recent.length && recent[0] <= time - 60000) recent.shift();
