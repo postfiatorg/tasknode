@@ -1,12 +1,12 @@
 # Move public Hive Chat to a Post Fiat relay
 
-Public relay operators decide whose posts they accept and how long they keep them. Post Fiat needs a copy it can restore, and a place to enforce its own admission policy. Keep every room and signed event ID. Move the transport in three releases: dual writes, owned reads, then owned writes.
+Today Hive can tell a member “delivered” after an outside relay accepts the only relay copy. That operator chooses how long to keep it. Post Fiat should run the relay that acknowledges delivery to the sender. The migration keeps the existing rooms, authors, signatures and event IDs.
 
-Run one pinned nostr-rs-relay Machine and a 10 GB SQLite volume in a separate Fly app. This costs one always-on shared CPU Machine, storage and backups. A separate app gives the relay its own release, disk and access boundary. The Task Node retains its Postgres outbox and `worker-hive`. Merging this change configures no new destination.
+Use one always-on shared-CPU Fly Machine, a 10 GB SQLite volume and the upstream nostr-rs-relay image. A separate app keeps relay upgrades and disk recovery independent of the Task Node web and worker releases. Postgres continues to queue messages and serve the feed.
 
-Dual writing sends each post to operators outside Post Fiat. Ending those sends gives Post Fiat control over every Task Node publication destination. It gives up independent delivery paths. A relay outage then delays new posts until recovery or rollback. The Postgres feed remains readable. Keep dual writes if single-region recovery cannot meet the agreed downtime budget.
+**Why end dual writes?** Suppose Post Fiat's relay refuses a new member because its roster is stale. During dual write, Damus can accept the post, the API reports delivery, and Post Fiat's relay readers miss it. With only the owned destination, that post stays pending until our relay accepts the same signed ID. That gives admission and delivery the same meaning. The cost is that an owned-relay outage now queues every send. The release owner keeps dual writes if staging cannot restore all signed IDs and resume reads within the proposed 30-minute recovery budget.
 
-**Done** means a fresh snapshot of every delivered public room verifies by signed ID on the owned relay, a restored copy passes the same check, and a new member post receives only the owned ACK. The release operator records those three results before retiring the public write targets.
+**Acceptance** requires three pieces of evidence from the release operator: a complete signed-ID scan on the owned relay, the same scan on a restored volume, and a new member post acknowledged solely by the owned relay. This pull request changes no live destinations.
 
 ## What runs today
 
@@ -23,7 +23,7 @@ The general worker's normal catch-up window overlaps the last delivered timestam
 
 ## Routing and recovery contract
 
-* Set `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS` independently. Each accepts one to five distinct public WSS URLs in CSV order. Unset means use that room's stored list. The first read relay supplies new signed thread hints. Existing event hints, roots, signatures and rows survive a switch. The API, Hive Board NIP-05 hint, browser subscription and browser connection policy follow the read configuration.
+* Set `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS` independently. Each accepts one to five distinct public WSS URLs in CSV order. Unset means use that room's stored list. When signing a new reply, the client puts the first read URL in its root tag so other clients know where to fetch the thread. Existing event hints, roots, signatures and rows survive a switch. The API, Hive Board NIP-05 hint, browser subscription and browser connection policy follow the read configuration.
 * Every normal publish attempts all write targets concurrently. `hive_relay_publish_results` records event ID, relay URL, attempt count, last outcome/time and first positive ACK. Outcomes are accepted, rejected, timeout or unavailable. The first durably recorded ACK releases the sender. Slower sockets finish independently. A process crash can leave a missing receipt. An ACK proves a relay accepted the event at that time. Fetch the signed ID to prove it still serves that event.
 * With an explicit write list the worker also repairs up to five previously delivered messages per active room per pass on the **first** write target, including imported posts and missing receipts. A failed per-target attempt cools down for five minutes. All-target failures follow the existing pending outbox. For old roots, archived rooms, later targets, or recovery after relay data loss, use the explicit copy and verify pass below.
 * The transfer set is every **delivered** Hive message across all rooms, every published room root, and the latest published kind 0 per bot key from one Postgres statement snapshot. Pending messages stay in the outbox with their original IDs. Relay-only history that never reached Postgres stays on its original relays. Superseded metadata stays in the channel rows. Old public copies remain public. Direct publishers must switch before old reads stop. There is no lossless guarantee for independent clients that keep publishing exclusively elsewhere.
@@ -36,170 +36,18 @@ Start with 10 writes/second globally, 60 new subscriptions/minute per connection
 
 ## Cutover runbook
 
-Run from a reviewed release checkout. The [Bash helpers](../../ops/hive-relay/runbook.sh) define the phase, snapshot and verification commands. Sourcing them makes no network calls. Use Bash with flock and sha256sum, Node 24 with `npm ci`, Fly CLI, PostgreSQL and SQLite clients, Python 3, curl and jq. Set `ORG`, `RELAY_APP` (a **new**, globally unique app name), `TN_APP`, `TN_HTTP` (the Task Node HTTPS origin) and `TN_IMAGE` (the exact approved Task Node image containing this change). Point libpq at the intended database using the operator's read-only connection profile. Use the release's matching Task Node Fly config. Rehearse the entire sequence in staging first.
+Follow the [operator runbook](../../ops/hive-relay/RUNBOOK.md) from the release checkout. It contains the complete Fly, Postgres, backup and recovery commands. Start the relay without public IPs, copy the signed history, install the active-author roster, and only then expose the WebSocket. This lets a former member's historical message survive without restoring that member's write access. The roster refresh job checks for changes every five minutes. In staging, require both a newly activated author and a revoked author to see the correct write decision within 15 minutes.
 
-### 1. Inventory and seed the relay privately
+Once the private seed, public endpoint and restore drill pass, use the runbook's shell functions to switch both Task Node process groups. `OLD` is the verified inventory, `OWN` is the owned WSS URL and `DUAL` is the owned URL followed by the legacy URLs. The two arguments to `phase` are the **write** list and the **read** list, in that order.
 
-```bash
-set -euo pipefail
-: "${ORG:?}" "${RELAY_APP:?}" "${TN_APP:?}" "${TN_HTTP:?}" "${TN_IMAGE:?}"
-test "$TN_APP" != "$RELAY_APP"
-RELAY_HOST=${RELAY_HOST:-$RELAY_APP.fly.dev}
-OWN="wss://$RELAY_HOST"
-OLD='wss://relay.primal.net,wss://nos.lol,wss://relay.damus.io'
-DUAL="$OWN,$OLD"
-# Choose a new persistent work directory. Keep it for the 24-hour hold and rollback.
-: "${WORK:?absolute path to the release evidence directory}"
-umask 077
-mkdir -p "$WORK"
-BUILD="$WORK/relay"
-mkdir -p "$BUILD"
-cp ops/hive-relay/{Dockerfile,fly.toml} "$BUILD/"
-source ops/hive-relay/runbook.sh
+| Release | Operator command | Evidence before advancing |
+| --- | --- | --- |
+| Add our copy | `phase "$DUAL" "$OLD"` | Run `catch_up` to copy and verify every delivered ID. Send a public member post and run `check_post "$POST_ID" dual` to require receipts from ours and a legacy relay. |
+| Move subscriptions | `phase "$DUAL" "$OWN"` | `check_reads "$OWN"` checks the read set and the original roots across all rooms. Reload a signed-out browser and observe a new signed post. Keep dual writes for 24 hours, including a successful backup and restore. |
+| End public writes | `phase "$OWN" "$OWN"` | Drain the outbox and run `catch_up` again. A different new post must pass `check_post "$OWNED_POST_ID" owned`. Persist both URL lists in the normal release configuration. |
+| Roll back | `phase "$DUAL" "$OLD"`, then `phase "$OLD" "$OLD"` | Between commands, copy a fresh snapshot to a healthy legacy relay and fetch every signed ID from it. Repeat after the switch to cover in-flight posts. Retain the owned volume. |
 
-sql -c 'SELECT id, status, relays FROM hive_group_channels ORDER BY id'
-channels | jq -e '[.channels[] | {id, root: .rootEvent.id}] | select(length > 0)' > "$WORK/rooms.json"
-fly releases -a "$TN_APP" --image | tee "$WORK/releases.txt"
-snapshot
-jq -s 'map(.pubkey) | unique' "$WORK/history.jsonl" > "$WORK/historic.json"
-render "$WORK/historic.json"
-fly apps create "$RELAY_APP" --org "$ORG"
-fly volumes create hive_events -a "$RELAY_APP" --region iad --size 10 --scheduled-snapshots --snapshot-retention 14
-relay_deploy
-fly ips list -a "$RELAY_APP"
-fly proxy 18080:8080 -a "$RELAY_APP" > "$WORK/proxy.log" 2>&1 &
-PROXY_PID=$!
-```
-
-Check that the new app has no public IP. Keep the history-author list private to this seed stage, so former members acquire no public write access. Record each channel's original relay list and the current release. The phase commands below assume all rooms share `OLD` and both overrides were unset. If inventories differ, preserve the original routes and agree on a common transition list before proceeding. The private seed can now start.
-
-```bash
-LOCAL=ws://127.0.0.1:18080
-for attempt in {1..20}; do ops health "$LOCAL" && break; sleep 1; done
-ops health "$LOCAL"
-ops copy "$LOCAL" < "$WORK/history.jsonl"
-ops verify "$LOCAL" < "$WORK/history.jsonl"
-export TN_HTTP RELAY_APP
-export ROSTER_STATE="$WORK/roster-state"
-HIVE_BOARD_PUBKEY=$(curl -fsS "$TN_HTTP/api/hive/group" | jq -er '.channel.botPubkey')
-export HIVE_BOARD_PUBKEY
-ops/hive-relay/refresh-roster.sh
-kill "$PROXY_PID" || true
-fly ips allocate-v4 --shared -a "$RELAY_APP"
-fly ips allocate-v6 -a "$RELAY_APP"
-curl -fsS -H 'Accept: application/nostr+json' "https://$RELAY_APP.fly.dev/" |
-  jq -e '.version == "0.10.0" and .limitation.restricted_writes == true'
-# For an organization-owned name, complete Fly's DNS instructions before proceeding.
-if [[ "$RELAY_HOST" != "$RELAY_APP.fly.dev" ]]; then
-  fly certs add "$RELAY_HOST" -a "$RELAY_APP"
-  fly certs setup "$RELAY_HOST" -a "$RELAY_APP"
-  fly certs check "$RELAY_HOST" -a "$RELAY_APP"
-fi
-ops health "$OWN"
-ops verify "$OWN" < "$WORK/history.jsonl"
-```
-
-Choose the public hostname before changing Task Node routing. Signed thread hints are permanent. Set `RELAY_HOST` to an organization-owned name to preserve those hints across hosting moves. The `fly.dev` default ties new hints to the app name.
-
-**Ongoing membership.** Run `ops/hive-relay/refresh-roster.sh` every five minutes from the approved release host, with the four exported variables above and deploy access scoped to the relay app. The operator reviews and pins the bot public key when setting up this job. The script checks the directory against the pinned Hive Board identity. It rebuilds only when the effective roster, relay config or image definition changes. The lock serializes updates. A failed directory read or deploy exits nonzero and leaves the last successful marker in place.
-
-One Machine restarts on each roster change. During a restart, signed posts queue in Postgres. Before sole-relay use, the membership operator must demonstrate a new author's acceptance and a removed author's rejection within 15 minutes. Page on missed refreshes. If that window is unacceptable, keep dual writing until the relay supports live roster changes.
-
-### 2. Prove recovery
-
-```bash
-cp "$WORK/history.jsonl" "$WORK/backup-manifest.jsonl"
-ops verify "$OWN" < "$WORK/backup-manifest.jsonl"
-fly volumes list -a "$RELAY_APP"   # Select the single attached hive_events volume.
-: "${VOL_ID:?set to the attached hive_events ID}"
-fly volumes snapshots create "$VOL_ID" -a "$RELAY_APP"
-fly volumes snapshots list "$VOL_ID" -a "$RELAY_APP"
-fly ssh console -a "$RELAY_APP" -C "sqlite3 /data/db/nostr.db \".backup /tmp/hive-backup.db\""
-fly ssh sftp get -a "$RELAY_APP" /tmp/hive-backup.db "$WORK/hive-backup.db"
-test "$(sqlite3 "$WORK/hive-backup.db" 'PRAGMA integrity_check')" = ok
-```
-
-Store the online backup and verified manifest in independently controlled encrypted storage daily. Before sole-relay operation, restore the Fly snapshot in a second private app. Select the completed snapshot taken **after** the manifest verified above. Use a new app name. A timestamped operator record of the following drill gives the recovery time for this room history.
-
-```bash
-: "${RESTORE_APP:?new restore-drill app}" "${SNAPSHOT_ID:?completed snapshot ID from the list above}"
-test "$RESTORE_APP" != "$TN_APP" && test "$RESTORE_APP" != "$RELAY_APP"
-SECONDS=0
-fly apps create "$RESTORE_APP" --org "$ORG"
-fly volumes create hive_events -a "$RESTORE_APP" --region iad --snapshot-id "$SNAPSHOT_ID"
-# A restore drill is read-only. Boot with the checked-in deny-all writer policy.
-(cd ops/hive-relay && fly deploy -a "$RESTORE_APP" --no-public-ips --ha=false)
-fly proxy 18081:8080 -a "$RESTORE_APP" > "$WORK/restore-proxy.log" 2>&1 &
-RESTORE_PROXY_PID=$!
-RESTORED=ws://127.0.0.1:18081
-for attempt in {1..20}; do ops health "$RESTORED" && break; sleep 1; done
-ops verify "$RESTORED" < "$WORK/backup-manifest.jsonl"
-printf 'Restored and verified in %s seconds\n' "$SECONDS"
-kill "$RESTORE_PROXY_PID"
-```
-
-Use the latest Postgres snapshot to fill the interval after a backup. Proposed staging gate: recover every event in the manifest and resume reads within 30 minutes. The release owner may choose to stay in dual write if the measured recovery time exceeds the service budget. Retire the disposable drill app under the operator's normal resource-cleanup procedure.
-
-### 3. Dual-publish, then move reads, then stop outside writes
-
-Use the release containing migration 177. The regular Task Node release command applies the additive receipt table before new processes start. Roll both app and worker. A shell-only environment assignment on the operator laptop does not configure either Machine.
-
-```bash
-phase "$DUAL" "$OLD"
-check_reads "$OLD"
-IFS=, read -ra TARGETS <<< "$DUAL"
-ops health "${TARGETS[@]}"
-catch_up
-```
-
-Using a normal activated member in Hive, send one identifiable public test post. Save its signed event ID from the timestamp link. In the next block, set `POST_ID` to that hex ID. Look for an accepted row from ours and at least one legacy relay. A fast public ACK alone does not pass. Open a second, signed-out browser and confirm the same post. Notify direct Nostr publishers to include ours before ending old subscriptions. Inspect pending rows by room with `SELECT channel_id,count(*),min(created_at) FROM hive_group_messages WHERE delivery_state='pending' GROUP BY channel_id`. An inactive room with pending rows needs a delivery decision from its owner. Keep its outbox intact and hold the switch.
-
-**Hold the read switch** until the outbox is drained, the latest signed-ID scan passes for all rooms, the roster refresh has succeeded, and the restore drill has passed. If a historical post arrives during catch-up after its author loses membership, keep dual writes. Seed a private replacement using the expanded history and deploy its active-only roster before exposing it. Never reopen public writes to revoked keys to fill a gap. Backfill is serial and shares the global write budget; re-run `catch_up` after a timeout until read-back passes.
-
-```bash
-: "${POST_ID:?}"
-sql -v id="$POST_ID" <<'SQL'
-SELECT relay_url, last_result, attempts, accepted_at FROM hive_relay_publish_results
-WHERE event_id=:'id' ORDER BY relay_url;
-SQL
-test "$(pending)" = 0
-phase "$DUAL" "$OWN"
-check_reads "$OWN"
-catch_up
-```
-
-Reload the second browser. Check that its Hive WebSocket connects to ours, a new post appears under the same root, and its event is fetched from ours. Existing tabs may need a reload to receive the new document security policy. Hold dual writes for at least 24 hours including a successful daily backup and restore drill. For each active governance room check its room root and a reply by ID. If any check fails, keep dual writes and use rollback.
-
-```bash
-test "$(pending)" = 0
-phase "$OWN" "$OWN"
-check_reads "$OWN"
-catch_up
-```
-
-Send another normal post. Query its ID as above. A new owned-only post must have exactly one target row, accepted at `OWN`. Verify it again after the next snapshot. Page the relay operator on two consecutive failed one-minute health probes, a pending post older than five minutes, or a failed daily backup. Have that operator own disk and allowlist alerts. Record the two public environment variables in the approved Task Node release configuration so the next deploy preserves the routing. Keep the old release, manifests and pending rows until the rollback window closes. Never recreate a room, re-sign a message or delete a public copy during cutover.
-
-### 4. Roll back
-
-To roll back during dual write, restore reads first. If sole-relay writes have begun, resume dual writes, copy all delivered events from a fresh snapshot to a healthy legacy relay, and verify by ID. Keep Hive's Postgres feed available throughout. Keep the owned volume intact.
-
-```bash
-phase "$DUAL" "$OLD"
-check_reads "$OLD"
-snapshot
-LEGACY="${OLD%%,*}"
-ops health "$LEGACY"
-ops copy "$LEGACY" < "$WORK/history.jsonl"
-ops verify "$LEGACY" < "$WORK/history.jsonl"
-test "$(pending)" = 0
-phase "$OLD" "$OLD"
-check_reads "$OLD"
-snapshot
-ops copy "$LEGACY" < "$WORK/history.jsonl"
-ops verify "$LEGACY" < "$WORK/history.jsonl"
-```
-
-If the selected public relay refuses historical writes, try another recorded legacy destination. Stay in dual-write recovery until a legacy read path has the signed history and a fresh post. Return to the saved per-room settings on the next approved release by removing the overrides. Post-cutover posts already accepted by ours stay published there.
+If any check fails, stay in the last working phase. The release operator can restore old reads without changing a signature or dropping a queued post. After rollback, public relays can again acknowledge a post independently of ours.
 
 ## Evidence before deployment
 
