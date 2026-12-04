@@ -36,7 +36,7 @@ Start with 10 writes/second globally, 60 new subscriptions/minute per connection
 
 ## Cutover runbook
 
-Run from a reviewed release checkout. Use Bash, Node 24 with `npm ci`, Fly CLI, PostgreSQL and SQLite clients, Python 3, curl and jq. Set `ORG`, `RELAY_APP` (a **new**, globally unique app name), `TN_APP`, `TN_HTTP` (the Task Node HTTPS origin) and `TN_IMAGE` (the exact approved Task Node image containing this change). Point libpq at the intended database using the operator's read-only connection profile. Use the release's matching Task Node Fly config. Rehearse the entire sequence in staging first.
+Run from a reviewed release checkout. The [Bash helpers](../../ops/hive-relay/runbook.sh) define the phase, snapshot and verification commands. Sourcing them makes no network calls. Use Bash with flock and sha256sum, Node 24 with `npm ci`, Fly CLI, PostgreSQL and SQLite clients, Python 3, curl and jq. Set `ORG`, `RELAY_APP` (a **new**, globally unique app name), `TN_APP`, `TN_HTTP` (the Task Node HTTPS origin) and `TN_IMAGE` (the exact approved Task Node image containing this change). Point libpq at the intended database using the operator's read-only connection profile. Use the release's matching Task Node Fly config. Rehearse the entire sequence in staging first.
 
 ### 1. Inventory and seed the relay privately
 
@@ -48,30 +48,19 @@ RELAY_HOST=${RELAY_HOST:-$RELAY_APP.fly.dev}
 OWN="wss://$RELAY_HOST"
 OLD='wss://relay.primal.net,wss://nos.lol,wss://relay.damus.io'
 DUAL="$OWN,$OLD"
-WORK=$(mktemp -d)
+# Choose a new persistent work directory. Keep it for the 24-hour hold and rollback.
+: "${WORK:?absolute path to the release evidence directory}"
+umask 077
+mkdir -p "$WORK"
 BUILD="$WORK/relay"
-mkdir "$BUILD"
+mkdir -p "$BUILD"
 cp ops/hive-relay/{Dockerfile,fly.toml} "$BUILD/"
-sql() { psql -XAt -v ON_ERROR_STOP=1 "$@"; }
-snapshot() {
-  sql -f ops/hive-relay/history.sql > "$WORK/history.next"
-  test -s "$WORK/history.next"
-  mv "$WORK/history.next" "$WORK/history.jsonl"
-}
-room() { curl -fsS "$TN_HTTP/api/hive/group"; }
-channels() { curl -fsS "$TN_HTTP/api/hive/group/channels?includeArchived=true"; }
-active_keys() {
-  room | jq -e '[.members[].pubkey] | unique | select(length > 0)' > "$WORK/active.json"
-}
-render() { python3 ops/hive-relay/render-config.py < "$1" > "$BUILD/config.toml"; }
-relay_deploy() { (cd "$BUILD" && fly deploy -a "$RELAY_APP" --ha=false --no-public-ips); }
-ops() { node scripts/hive-relay-ops.mjs "$@"; }
+source ops/hive-relay/runbook.sh
 
 sql -c 'SELECT id, status, relays FROM hive_group_channels ORDER BY id'
 channels | jq -e '[.channels[] | {id, root: .rootEvent.id}] | select(length > 0)' > "$WORK/rooms.json"
-fly releases -a "$TN_APP" --image
+fly releases -a "$TN_APP" --image | tee "$WORK/releases.txt"
 snapshot
-active_keys
 jq -s 'map(.pubkey) | unique' "$WORK/history.jsonl" > "$WORK/historic.json"
 render "$WORK/historic.json"
 fly apps create "$RELAY_APP" --org "$ORG"
@@ -82,7 +71,7 @@ fly proxy 18080:8080 -a "$RELAY_APP" > "$WORK/proxy.log" 2>&1 &
 PROXY_PID=$!
 ```
 
-Check that the new app has no public IP. Keep the history-author list private to this seed stage, so former members acquire no public write access. Record each channel's original relay list and the current release. The phase commands below assume all rooms share `OLD` and both overrides were unset. If inventories differ, preserve the original routes and agree on a common transition list before proceeding. Wait for the proxy to connect, then run:
+Check that the new app has no public IP. Keep the history-author list private to this seed stage, so former members acquire no public write access. Record each channel's original relay list and the current release. The phase commands below assume all rooms share `OLD` and both overrides were unset. If inventories differ, preserve the original routes and agree on a common transition list before proceeding. The private seed can now start.
 
 ```bash
 LOCAL=ws://127.0.0.1:18080
@@ -90,10 +79,11 @@ for attempt in {1..20}; do ops health "$LOCAL" && break; sleep 1; done
 ops health "$LOCAL"
 ops copy "$LOCAL" < "$WORK/history.jsonl"
 ops verify "$LOCAL" < "$WORK/history.jsonl"
-active_keys
-jq -e . "$WORK/active.json"  # Review public author keys before exposure.
-render "$WORK/active.json"
-relay_deploy
+export TN_HTTP RELAY_APP
+export ROSTER_STATE="$WORK/roster-state"
+HIVE_BOARD_PUBKEY=$(curl -fsS "$TN_HTTP/api/hive/group" | jq -er '.channel.botPubkey')
+export HIVE_BOARD_PUBKEY
+ops/hive-relay/refresh-roster.sh
 kill "$PROXY_PID" || true
 fly ips allocate-v4 --shared -a "$RELAY_APP"
 fly ips allocate-v6 -a "$RELAY_APP"
@@ -111,13 +101,17 @@ ops verify "$OWN" < "$WORK/history.jsonl"
 
 Choose the public hostname before changing Task Node routing. Signed thread hints are permanent. Set `RELAY_HOST` to an organization-owned name to preserve those hints across hosting moves. The `fly.dev` default ties new hints to the app name.
 
-The reviewed public roster must include Hive Board and match the current directory. Repeat `active_keys; render "$WORK/active.json"; relay_deploy` for membership activation, expiry, revocation or key rotation. Give membership operations an owner before sole-relay use. Test activation and revocation in staging. The membership operator refreshes on every change, checks for drift every five minutes, and refreshes the relay within 15 minutes of an observed change. A missed deadline holds sole-relay rollout or triggers dual-write rollback. The public roster is global across Hive rooms. Until refreshed, a new author can be refused and a removed author can still write directly. Investigate any unexpected roster change before applying it.
+**Ongoing membership.** Run `ops/hive-relay/refresh-roster.sh` every five minutes from the approved release host, with the four exported variables above and deploy access scoped to the relay app. The operator reviews and pins the bot public key when setting up this job. The script checks the directory against the pinned Hive Board identity. It rebuilds only when the effective roster, relay config or image definition changes. The lock serializes updates. A failed directory read or deploy exits nonzero and leaves the last successful marker in place.
+
+One Machine restarts on each roster change. During a restart, signed posts queue in Postgres. Before sole-relay use, the membership operator must demonstrate a new author's acceptance and a removed author's rejection within 15 minutes. Page on missed refreshes. If that window is unacceptable, keep dual writing until the relay supports live roster changes.
 
 ### 2. Prove recovery
 
 ```bash
-fly volumes list -a "$RELAY_APP"
-: "${VOL_ID:?use the hive_events volume ID}"
+cp "$WORK/history.jsonl" "$WORK/backup-manifest.jsonl"
+ops verify "$OWN" < "$WORK/backup-manifest.jsonl"
+fly volumes list -a "$RELAY_APP"   # Select the single attached hive_events volume.
+: "${VOL_ID:?set to the attached hive_events ID}"
 fly volumes snapshots create "$VOL_ID" -a "$RELAY_APP"
 fly volumes snapshots list "$VOL_ID" -a "$RELAY_APP"
 fly ssh console -a "$RELAY_APP" -C "sqlite3 /data/db/nostr.db \".backup /tmp/hive-backup.db\""
@@ -125,30 +119,32 @@ fly ssh sftp get -a "$RELAY_APP" /tmp/hive-backup.db "$WORK/hive-backup.db"
 test "$(sqlite3 "$WORK/hive-backup.db" 'PRAGMA integrity_check')" = ok
 ```
 
-Schedule the SQLite online backup daily to independently controlled encrypted storage and after each migration. Keep a matching signed-history manifest and roster configuration. For a restore drill, create a fresh private app as in step 1, create its volume with `fly volumes create hive_events -a "$RESTORE_APP" --region iad --snapshot-id "$SNAPSHOT_ID"`, then deploy the active-author config with `--no-public-ips --ha=false`. Tunnel to it and run `ops verify "$LOCAL" < "$WORK/history.jsonl"` against the manifest for that backup. Recover later events from Postgres using the private seed procedure. A fresh snapshot may take time to appear. A completed backup or a healthy HTTP check alone does not prove recovery.
+Store the online backup and verified manifest in independently controlled encrypted storage daily. Before sole-relay operation, restore the Fly snapshot in a second private app. Select the completed snapshot taken **after** the manifest verified above. Use a new app name. A timestamped operator record of the following drill gives the recovery time for this room history.
+
+```bash
+: "${RESTORE_APP:?new restore-drill app}" "${SNAPSHOT_ID:?completed snapshot ID from the list above}"
+test "$RESTORE_APP" != "$TN_APP" && test "$RESTORE_APP" != "$RELAY_APP"
+SECONDS=0
+fly apps create "$RESTORE_APP" --org "$ORG"
+fly volumes create hive_events -a "$RESTORE_APP" --region iad --snapshot-id "$SNAPSHOT_ID"
+# A restore drill is read-only. Boot with the checked-in deny-all writer policy.
+(cd ops/hive-relay && fly deploy -a "$RESTORE_APP" --no-public-ips --ha=false)
+fly proxy 18081:8080 -a "$RESTORE_APP" > "$WORK/restore-proxy.log" 2>&1 &
+RESTORE_PROXY_PID=$!
+RESTORED=ws://127.0.0.1:18081
+for attempt in {1..20}; do ops health "$RESTORED" && break; sleep 1; done
+ops verify "$RESTORED" < "$WORK/backup-manifest.jsonl"
+printf 'Restored and verified in %s seconds\n' "$SECONDS"
+kill "$RESTORE_PROXY_PID"
+```
+
+Use the latest Postgres snapshot to fill the interval after a backup. Proposed staging gate: recover every event in the manifest and resume reads within 30 minutes. The release owner may choose to stay in dual write if the measured recovery time exceeds the service budget. Retire the disposable drill app under the operator's normal resource-cleanup procedure.
 
 ### 3. Dual-publish, then move reads, then stop outside writes
 
 Use the release containing migration 177. The regular Task Node release command applies the additive receipt table before new processes start. Roll both app and worker. A shell-only environment assignment on the operator laptop does not configure either Machine.
 
 ```bash
-phase() {
-  fly deploy -a "$TN_APP" -c fly.toml --image "$TN_IMAGE" --strategy rolling \
-    --env "TASKNODE_HIVE_PUBLISH_RELAYS=$1" --env "TASKNODE_HIVE_READ_RELAYS=$2"
-  fly status -a "$TN_APP"
-}
-check_reads() {
-  channels | jq -e --arg expected "$1" --slurpfile before "$WORK/rooms.json" '
-    .channels as $rooms |
-    all($rooms[]; .relays == ($expected | split(","))) and
-    (($before[0] - [$rooms[] | {id, root: .rootEvent.id}]) | length == 0)'
-}
-catch_up() {
-  snapshot
-  ops copy "$OWN" < "$WORK/history.jsonl"
-  ops verify "$OWN" < "$WORK/history.jsonl"
-}
-pending() { sql -c "SELECT count(*) FROM hive_group_messages WHERE delivery_state='pending'"; }
 phase "$DUAL" "$OLD"
 check_reads "$OLD"
 IFS=, read -ra TARGETS <<< "$DUAL"
@@ -158,7 +154,7 @@ catch_up
 
 Using a normal activated member in Hive, send one identifiable public test post. Save its signed event ID from the timestamp link. In the next block, set `POST_ID` to that hex ID. Look for an accepted row from ours and at least one legacy relay. A fast public ACK alone does not pass. Open a second, signed-out browser and confirm the same post. Notify direct Nostr publishers to include ours before ending old subscriptions. Inspect pending rows by room with `SELECT channel_id,count(*),min(created_at) FROM hive_group_messages WHERE delivery_state='pending' GROUP BY channel_id`. An inactive room with pending rows needs a delivery decision from its owner. Keep its outbox intact and hold the switch.
 
-The release operator requires zero pending rows, zero verification failures, agreement between the active directory and rendered roster, and a successful backup restore from step 2. If a historical post arrives during catch-up after its author loses membership, keep dual writes. Seed a private replacement using the expanded history and deploy its active-only roster before exposing it. Never reopen public writes to revoked keys to fill a gap. Backfill is serial and shares the global write budget; re-run `catch_up` after a timeout until read-back passes.
+**Hold the read switch** until the outbox is drained, the latest signed-ID scan passes for all rooms, the roster refresh has succeeded, and the restore drill has passed. If a historical post arrives during catch-up after its author loses membership, keep dual writes. Seed a private replacement using the expanded history and deploy its active-only roster before exposing it. Never reopen public writes to revoked keys to fill a gap. Backfill is serial and shares the global write budget; re-run `catch_up` after a timeout until read-back passes.
 
 ```bash
 : "${POST_ID:?}"

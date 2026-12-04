@@ -1,5 +1,5 @@
 FROM scsibug/nostr-rs-relay:0.10.0@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d
-COPY config.toml /etc/hive-relay.toml
+COPY --chmod=0444 config.toml /etc/hive-relay.toml
 # Fly mounts a fresh volume owned by root. Only initialize the database
 # directory as root, then drop privileges before opening the listener.
 USER root
