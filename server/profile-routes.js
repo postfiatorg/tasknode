@@ -928,7 +928,7 @@ export async function handleProfileRoute({ getState, json, readJson, req, res, s
     reasonCode: result.body?.ok ? "" : result.body?.error || "profile_nft_failed",
     sourceRoute: `server/profile-routes.js::${url.pathname}`,
     metadata: {
-      nftId: safeEventText(result.body?.nft?.id || payload?.nftId, 180),
+      nftId: safeEventText(result.body?.nft?.id || payload?.nftId || payload?.retryNftId, 180),
       action: safeEventText(result.body?.action, 120),
       model: safeEventText(result.body?.model || result.body?.nft?.model, 180),
       promptDigest: safeEventText(result.body?.promptDigest || result.body?.nft?.promptDigest, 180),

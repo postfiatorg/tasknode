@@ -44,19 +44,19 @@ export function ProfileStudio({
 } = {}) {
   const [generatedNft, setGeneratedNft] = useState(null);
   const [nfts, setNfts] = useState([]);
-  const [generationStatus, setGenerationStatus] = useState("idle");
+  const [generationRequestPending, setGenerationRequestPending] = useState(false);
   const [generationError, setGenerationError] = useState("");
   const [imageIndex, setImageIndex] = useState(0);
   const [mintPhase, setMintPhase] = useState("idle");
   const [mintError, setMintError] = useState("");
   const generationFailed = profileNftFailed(generatedNft);
-  const recoveredGenerationPending = profileNftIsGenerating(generatedNft);
-  const generating = generationStatus === "generating" || recoveredGenerationPending;
+  const generating = profileNftIsGenerating(generatedNft);
+  const generationBusy = generationRequestPending || generating;
   // A failed render never replaces the portrait on screen: show the newest
   // usable one and a one-line note instead of an error card.
   // The parent's list carries gallery selections; fall back to our own load.
   const avatarSource = Array.isArray(parentNfts) && parentNfts.length ? parentNfts : nfts;
-  const shownNft = generationFailed || recoveredGenerationPending
+  const shownNft = generationFailed || generating
     ? latestAvatarNft(avatarSource)
     : generatedNft || latestAvatarNft(avatarSource);
   const minting = ["preparing", "signing", "broadcasting", "confirming"].includes(mintPhase);
@@ -76,42 +76,21 @@ export function ProfileStudio({
       walletVault?.address === linkedWalletAddress
   );
 
-  const syncGenerationStateFromNft = useCallback((nft = null) => {
-    const status = profileNftStatus(nft);
-    if (status === "generating") {
-      setGenerationStatus("generating");
-      setGenerationError("");
-      setMintError("");
-      setMintPhase("idle");
-      return;
-    }
-    if (status === "failed") {
-      setGenerationStatus("idle");
-      setGenerationError("");
-      setMintPhase("idle");
-      return;
-    }
-    if (["generated", "prepared", "minted"].includes(status)) {
-      setGenerationStatus("ready");
-      setGenerationError("");
-    }
-  }, []);
-
-  const loadNfts = useCallback(async ({ hydrateLatest = false } = {}) => {
+  const loadNfts = useCallback(async ({ pollNftId = "" } = {}) => {
     const result = await requestJson(`/api/profile/nfts?limit=${NFT_GALLERY_LIMIT}`);
     if (!result.ok) return;
     const nextNfts = Array.isArray(result.body?.nfts) ? result.body.nfts : [];
     setNfts(nextNfts);
     if (typeof onNftsChange === "function") onNftsChange(nextNfts, result.body?.total);
     if (typeof onProfileAvatarChange === "function") onProfileAvatarChange(latestAvatarNft(nextNfts));
-    const latest = result.body?.latest || nextNfts[0] || null;
-    if (hydrateLatest && latest) {
-      setGeneratedNft((current) => latest.id === current?.id
-        ? { ...latest, imageDataUrl: current?.imageDataUrl }
-        : latest);
-      syncGenerationStateFromNft(latest);
+    const tracked = pollNftId && (nextNfts.find((nft) => nft.id === pollNftId) ||
+      (result.body?.latest?.id === pollNftId ? result.body.latest : null));
+    if (tracked) {
+      setGeneratedNft((current) => current?.id === tracked.id && profileNftIsGenerating(current)
+        ? { ...tracked, imageDataUrl: current.imageDataUrl }
+        : current);
     }
-  }, [onNftsChange, onProfileAvatarChange, syncGenerationStateFromNft]);
+  }, [onNftsChange, onProfileAvatarChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,52 +102,52 @@ export function ProfileStudio({
       if (typeof onProfileAvatarChange === "function") onProfileAvatarChange(latestAvatarNft(nextNfts));
       if (result.body?.latest) {
         setGeneratedNft((current) => current || result.body.latest);
-        syncGenerationStateFromNft(result.body.latest);
       }
-    });
+    }).catch(() => null);
     return () => {
       cancelled = true;
     };
-  }, [onNftsChange, onProfileAvatarChange, syncGenerationStateFromNft]);
+  }, [onNftsChange, onProfileAvatarChange]);
 
+  const trackedNftId = generatedNft?.id;
   useEffect(() => {
     if (!generating) return undefined;
     const interval = window.setInterval(() => {
-      loadNfts({ hydrateLatest: true }).catch(() => null);
+      loadNfts({ pollNftId: trackedNftId }).catch(() => null);
     }, 5000);
     return () => window.clearInterval(interval);
-  }, [generating, loadNfts]);
+  }, [generating, loadNfts, trackedNftId]);
 
   const regenerate = async () => {
-    if (minting || generating) return;
+    if (minting || generationBusy) return;
+    const retryNftId = generationFailed ? generatedNft.id : "";
     setGenerationError("");
     setMintError("");
-    setGenerationStatus("generating");
-    const result = await requestJson("/api/profile/nft/generate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ size: "1024x1024", quality: "high" }),
-    });
-    if (result.ok && result.body?.nft) {
-      const nextNft = { ...result.body.nft, imageDataUrl: result.body.imageDataUrl };
-      setGeneratedNft(nextNft);
-      if (typeof onProfileAvatarChange === "function") onProfileAvatarChange(nextNft);
-      setGenerationStatus("ready");
-      await loadNfts({ hydrateLatest: false });
-      return;
+    setGenerationRequestPending(true);
+    try {
+      const result = await requestJson("/api/profile/nft/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(retryNftId ? { retryNftId } : { size: "1024x1024", quality: "high" }),
+      });
+      if (result.ok && result.body?.nft) {
+        setGeneratedNft({ ...result.body.nft, imageDataUrl: result.body.imageDataUrl });
+        setMintPhase("idle");
+        loadNfts().catch(() => null);
+        return;
+      }
+      setGenerationError(result.body?.message || (retryNftId
+        ? "The portrait retry could not be queued. Try again."
+        : "A new portrait could not be started."));
+    } catch {
+      setGenerationError("Couldn't confirm the portrait was queued. Try again.");
+    } finally {
+      setGenerationRequestPending(false);
     }
-    if (result.body?.nft) {
-      setGeneratedNft(result.body.nft);
-      syncGenerationStateFromNft(result.body.nft);
-      await loadNfts({ hydrateLatest: true });
-      return;
-    }
-    setGenerationError(result.body?.message || result.body?.error || "A new portrait could not be started.");
-    setGenerationStatus("idle");
   };
 
   const mintGeneratedNft = async () => {
-    if (minting || generating) return;
+    if (minting || generationBusy) return;
     setMintError("");
     const target = shownNft;
     if (!target?.id || !mintReady) {
@@ -239,15 +218,18 @@ export function ProfileStudio({
   };
 
   const shownTitle = shownNft?.title || PROFILE_NFT_TITLE;
-  const statusLine = generating
-    ? "Creating and reviewing a new portrait. You can leave this page; it appears here when it's ready."
-    : generationFailed
-      ? "Your newest portrait didn't finish rendering. Generate again to retry."
-      : minted
-        ? "Minted on-chain and used as your profile picture."
-        : shownNft
-          ? "Use it as your profile picture or mint it to your wallet."
-          : "Portraits are drawn from your completed work.";
+  const generationButtonLabel = generationBusy ? "Generating…" : generationFailed ? "Retry generation" : "Generate new portrait";
+  const statusLine = generationRequestPending
+    ? "Checking the render queue…"
+    : generating
+      ? "Portrait queued for rendering. It will appear here when ready."
+      : generationFailed
+        ? "Your newest portrait didn't finish rendering. Select Retry generation to try again."
+        : minted
+          ? "Minted on-chain and used as your profile picture."
+          : shownNft
+            ? "Use it as your profile picture or mint it to your wallet."
+            : "Portraits are drawn from your completed work.";
 
   return (
     <section className="pf-section">
@@ -280,14 +262,14 @@ export function ProfileStudio({
         <div>
           <h3>{shownTitle}</h3>
           {shownNft && <ProfileArtTraits nft={shownNft} />}
-          <p className="pf-note">{statusLine}</p>
+          <p className={generationError ? "pf-note is-error" : "pf-note"} role="status">{generationError || statusLine}</p>
           {!minting && (
             <div className="pf-studio-actions">
-              <button className="pf-button" disabled={generating} onClick={regenerate} type="button">
-                {generating ? "Generating…" : "Generate new portrait"}
+              <button className="pf-button" disabled={generationBusy} onClick={regenerate} type="button">
+                {generationButtonLabel}
               </button>
               {!minted && mintReady && (
-                <button className="pf-button is-primary" disabled={generating} onClick={mintGeneratedNft} type="button">
+                <button className="pf-button is-primary" disabled={generationBusy} onClick={mintGeneratedNft} type="button">
                   Mint as NFT
                 </button>
               )}
@@ -305,7 +287,7 @@ export function ProfileStudio({
               <div className="tn-progressLine"><span style={{ width: `${currentStep.pct}%` }} /></div>
             </div>
           )}
-          {(generationError || mintError) && <p className="pf-note is-error">{generationError || mintError}</p>}
+          {mintError && <p className="pf-note is-error">{mintError}</p>}
         </div>
       </div>
     </section>

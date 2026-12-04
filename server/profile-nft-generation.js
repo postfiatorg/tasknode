@@ -1,21 +1,25 @@
 import { transactionCommand, databaseEnabled, query } from "./db/pool.js";
 import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_IMAGE_MODEL, PROFILE_NFT_TITLE } from "../shared/profile-nft-art.js";
 import { markDailyProfileNftAwardGenerated } from "./repositories/profile-nft-daily-awards.js";
-import { enqueueProfileNftRenderJob } from "./repositories/profile-nft-render-jobs.js";
+import { enqueueProfileNftRenderJob, requeueFailedProfileNftRenderJob } from "./repositories/profile-nft-render-jobs.js";
 import { createGeneratingProfileNft, getProfileNft } from "./repositories/profile-nfts.js";
 import { classifyProfileNftGenerationFailure, publicProfileNftGenerationMessage } from "./profile-nft-failures.js";
 
 export { classifyProfileNftGenerationFailure } from "./profile-nft-failures.js";
 const safeText = (value, max) => String(value || "").trim().slice(0, max);
+const retryQueueFailure = {
+  ok: false, error: "profile_nft_retry_not_queued", message: "The portrait retry could not be queued. Try again.",
+};
 
 export async function profileNftGenerateStart({ method, payload = {}, session = null, state = null, env = process.env, awardId = "" } = {}) {
   if (method !== "POST") return { status: 405, body: { ok: false, error: "profile_nft_method_not_allowed", message: "Profile NFT generation requires POST." } };
   if (!session?.accountId) return { status: 401, body: { ok: false, error: "profile_nft_login_required", message: "Sign in before generating a profile NFT." } };
-  if (!databaseEnabled()) return { status: 503, body: { ok: false, error: "profile_nft_render_queue_database_required", message: "Profile artwork generation is temporarily unavailable." } };
+  const retryNftId = awardId ? "" : safeText(payload.retryNftId, 120);
+  if (!databaseEnabled()) return { status: 503, body: retryNftId ? retryQueueFailure : { ok: false, error: "profile_nft_render_queue_database_required", message: "Profile artwork generation is temporarily unavailable." } };
   const size = safeText(payload.size || env.PROFILE_NFT_IMAGE_SIZE || "1024x1024", 32);
   const quality = safeText(payload.quality || env.PROFILE_NFT_IMAGE_QUALITY || "high", 32);
   const outputFormat = safeText(payload.outputFormat || env.PROFILE_NFT_IMAGE_OUTPUT_FORMAT || "png", 32);
-  if (size !== "1024x1024" || !["low", "medium", "high", "auto"].includes(quality) || !["png", "jpeg", "webp"].includes(outputFormat)) return { status: 400, body: { ok: false, error: "profile_nft_image_options_invalid", message: "Choose square profile artwork with a supported image quality and format." } };
+  if (!retryNftId && (size !== "1024x1024" || !["low", "medium", "high", "auto"].includes(quality) || !["png", "jpeg", "webp"].includes(outputFormat))) return { status: 400, body: { ok: false, error: "profile_nft_image_options_invalid", message: "Choose square profile artwork with a supported image quality and format." } };
   try {
     const result = await transactionCommand(async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`profile_nft:${session.accountId}`]);
@@ -28,8 +32,26 @@ export async function profileNftGenerateStart({ method, payload = {}, session = 
         return { nft, reused };
       };
       const active = await query(`SELECT nft.id FROM profile_nfts nft JOIN profile_nft_render_jobs job ON job.profile_nft_id=nft.id
-        WHERE nft.account_id=$1 AND job.status IN ('queued','rendering') ORDER BY job.created_at LIMIT 1`, [session.accountId]);
-      if (active.rows[0]) return receipt(await getProfileNft({ accountId: session.accountId, nftId: active.rows[0].id }), true);
+        WHERE nft.account_id=$1 AND job.status IN ('queued','rendering') ORDER BY job.created_at LIMIT 1
+        ${retryNftId ? "FOR UPDATE OF job" : ""}`, [session.accountId]);
+      const activeNftId = active.rows[0]?.id;
+      if (retryNftId) {
+        const target = { accountId: session.accountId, nftId: retryNftId };
+        const failedNft = await getProfileNft(target);
+        if (!failedNft) {
+          return { status: 404, body: { ok: false, error: "profile_nft_not_found", message: "That portrait was not found for this account." } };
+        }
+        if (activeNftId === retryNftId) return receipt(failedNft, true);
+        if (activeNftId) {
+          return { status: 409, body: { ...retryQueueFailure, message: "Another portrait is already rendering. Wait for it to finish before retrying." } };
+        }
+        if (failedNft.status !== "failed" || failedNft.imageCid || failedNft.nftTokenId) {
+          return { status: 409, body: { ...retryQueueFailure, message: "This portrait is no longer eligible for a render retry." } };
+        }
+        await requeueFailedProfileNftRenderJob({ accountId: session.accountId, profileNftId: retryNftId });
+        return receipt(await getProfileNft(target), false);
+      }
+      if (activeNftId) return receipt(await getProfileNft({ accountId: session.accountId, nftId: activeNftId }), true);
       const nft = await createGeneratingProfileNft({
         accountId: session.accountId,
         walletAddress: safeText(state?.wallet?.pftWallet?.address || state?.session?.walletLink?.address, 120),
@@ -41,8 +63,10 @@ export async function profileNftGenerateStart({ method, payload = {}, session = 
       await enqueueProfileNftRenderJob({ profileNftId: nft.id, stylePreference: safeText(payload.style || payload.note, 1200), model: nft.model, size, quality, outputFormat });
       return receipt(nft, false);
     });
+    if (result.status) return result;
     return { status: 202, body: { ok: true, action: "profile_nft_render_queued", ...result, model: result.nft.model, size: result.nft.size, quality: result.nft.quality, outputFormat: result.nft.outputFormat, promptSource: PROFILE_NFT_ART_VERSION } };
   } catch (error) {
+    if (retryNftId) return { status: 503, body: retryQueueFailure };
     return { status: 503, body: { ok: false, error: "profile_nft_generation_failed", message: publicProfileNftGenerationMessage(error), failure: classifyProfileNftGenerationFailure(error) } };
   }
 }

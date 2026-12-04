@@ -21,6 +21,26 @@ export async function enqueueProfileNftRenderJob({ profileNftId, stylePreference
   return normalized(result.rows[0]);
 }
 
+export async function requeueFailedProfileNftRenderJob({ accountId, profileNftId }) {
+  const result = await query(`WITH queued AS (
+    INSERT INTO profile_nft_render_jobs AS job
+      (id,profile_nft_id,sanitized_prompt,model,size,quality,output_format,style_preference)
+    SELECT $3,nft.id,'',nft.model,nft.size,nft.quality,nft.output_format,''
+    FROM profile_nfts nft
+    WHERE nft.account_id=$1 AND nft.id=$2 AND nft.status='failed' AND nft.image_cid='' AND nft.nft_token_id=''
+    ON CONFLICT (profile_nft_id) DO UPDATE SET
+      id=EXCLUDED.id,status='queued',attempt_count=0,available_at=now(),
+      claimed_at=NULL,lease_expires_at=NULL,completed_at=NULL,error='',worker_attempt_id='',
+      sanitized_prompt='',art_spec='{}',prompt_digest='',template_digest='',render_asset='{}',style_preference='',
+      created_at=now(),updated_at=now()
+    WHERE job.status='failed'
+    RETURNING profile_nft_id
+  ) UPDATE profile_nfts nft SET status='generating',error='',updated_at=now()
+    FROM queued WHERE nft.id=queued.profile_nft_id AND nft.status='failed' RETURNING nft.id`,
+  [accountId, profileNftId, `nft_render_${randomUUID()}`]);
+  if (!result.rowCount) throw new Error("profile_nft_retry_not_queued");
+}
+
 export async function claimProfileNftRenderJob({ staleMinutes = 15 } = {}) {
   if (!databaseEnabled()) return null;
   const minutes = Math.max(5, Math.min(60, Number(staleMinutes) || 15));
