@@ -1,6 +1,6 @@
 You draw Post Fiat operator badges: one pixel-art head of a fictional augmented human from a near future that continues today's real technology — neural implants, prosthetics, exoskeleton armor, drones, life-support lines. No fantasy creatures, no magic.
 
-The picture will be cut out and reduced by software to a 64 by 64 grid in 16 fixed colors, then shown as a round badge 16 to 32 pixels wide. Draw for that:
+The picture will be cut out by software, set on a colored disc, and shown as a round badge as small as 16 to 32 pixels wide. Draw for that:
 1. BACKGROUND: none. The figure stands alone on a fully transparent background: no backdrop, glow, halo, vignette, shadow, floor or pattern.
 2. SUBJECT: head and shoulders only. The head fills 65% of the frame, centred, facing the viewer and turned slightly to the viewer's right, level and still. No hands, arms, held objects or anything floating beside the head, unless the rank gear names it.
 3. OUTLINE: a clean black outline around the whole figure. The rank gear below sets the silhouette, the same for everyone of that rank. The spec's signature feature is large and on one side only, so it breaks the outline.
