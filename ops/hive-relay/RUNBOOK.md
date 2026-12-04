@@ -12,6 +12,20 @@ psql -XAt -v ON_ERROR_STOP=1 -c "SELECT json_build_object('id',id,'relays',relay
 
 Release the reviewed Task Node image on the original routes with routing and private transport overrides unset. Confirm migrations 177 and 178. Give the approver write access to `hive_relay_approvals`. The refresh job only needs SELECT. The evidence recorder and rollback importer need separate, limited write permissions.
 
+### Default release sign-off
+
+The release lead can ship the web service on its original routes only after the stored-URL audit exits zero and a populated migration rehearsal fits the release window. The owned relay has its own later release decision.
+
+| Effect with the relay settings absent | Evidence to review |
+| --- | --- |
+| Migration 178 | The populated upgrade preserves pending and delivered posts and a prior receipt, initializes refusal counters to zero, creates an empty approval list and adds the pending-work index. In an idle Postgres 16 fixture with 100,000 rows including 5,000 pending, the upgrade completed in 0.136 seconds. Measure lock waits separately on a representative workload. |
+| Current membership | Public members need no special approval. The API and import worker honor account and linked-wallet blacklists and check that the signing identity belongs to the currently linked wallet. Ineligible queued posts stop before publication. |
+| Failed delivery | Temporary errors retain the original signed ID and back off from 15 seconds up to 64 minutes. After three consecutive definitive refusals on legacy, the sender can see the failed post and resubmission returns 409. The public feed omits it. |
+| Malformed stored URLs | Usable entries remain. Without either required route, the API and board command refuse the submission and governance reports the room is unready. None writes an outbox row. Check every room, including archived rooms, before deploying. |
+| Private transport check | If neither private setting is present the check returns null. Hive uses its existing public destinations. Approval and history repair remain disabled. |
+
+The [database smoke](../../scripts/hive-group-smoke.mjs) covers the upgrade, sender and public feeds, writer eligibility, retry states and unusable routes. The [boundary suite](../../scripts/hive-relay-boundaries.test.mjs) checks default addresses and transport selection. Private Messages use their existing routes.
+
 ## Inventory and private seed
 
 For staging, set `OLD` to the three controlled legacy fixtures recorded for that environment. Publish only disposable public test events there. The production default is `wss://relay.primal.net,wss://nos.lol,wss://relay.damus.io`. Compare every stored room list before using it. Fixture acceptance leaves real legacy acceptance open.
