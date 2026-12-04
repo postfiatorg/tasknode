@@ -235,7 +235,7 @@ assert.ok(JSON.stringify(reviewRequest.messages).includes("fictional illustrated
 assert.ok(JSON.stringify(reviewRequest.messages).includes("identifiable_real_person"));
 
 // An art-direction opinion is recorded and never stops the picture.
-const artOpinion = await 
+const artOpinion = await
   reviewRenderedProfileNftImage({
     imageBase64: "aW1hZ2U=",
     sanitizedPrompt: alternate.prompt,
