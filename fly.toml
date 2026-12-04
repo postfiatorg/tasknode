@@ -6,7 +6,7 @@ kill_timeout = "45s"
 [deploy]
   # Migrations run once per release; a failure aborts the deploy and leaves the
   # running machines untouched. Processes only verify the schema.
-  release_command = "env -u PROFILE_NFT_ART_SECRET node scripts/migrate-db.mjs"
+  release_command = "env -u PROFILE_NFT_ART_SECRET -u PROFILE_NFT_OPENAI_API_KEY node scripts/migrate-db.mjs"
 
 [build]
   dockerfile = "Dockerfile"

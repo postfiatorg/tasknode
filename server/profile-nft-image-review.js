@@ -1,3 +1,4 @@
+import { stripMarkdownFence } from "./inference-text.js";
 import { loadPrompt } from "./prompt-registry.js";
 import { privateProfileNftCompletion } from "./profile-nft-art-spec.js";
 import { profileNftTitlePrompt, profileNftTitlePromptDigest, profileNftTitleSchema, validateProfileNftTitle } from "./profile-nft-title.js";
@@ -14,7 +15,7 @@ const validList = (list, allowed) => Array.isArray(list) && list.length <= allow
 const errorCode = (code) => Object.assign(new Error(code), { code });
 
 function parseReview(text) {
-  const review = JSON.parse(text);
+  const review = JSON.parse(stripMarkdownFence(text));
   if (!review || typeof review !== "object" || Array.isArray(review) || Object.keys(review).length !== schema.required.length || !schema.required.every(key => Object.hasOwn(review, key))
     || typeof review.approved !== "boolean" || typeof review.title !== "string"
     || review.title.length < profileNftTitleSchema.minLength || review.title.length > profileNftTitleSchema.maxLength
@@ -22,7 +23,7 @@ function parseReview(text) {
   return review;
 }
 
-export async function reviewRenderedProfileNftImage({ imageBase64, mimeType = "image/png", sanitizedPrompt = "", env = process.env, fetchImpl = fetch, signal } = {}) {
+export async function reviewRenderedProfileNftImage({ imageBase64, mimeType = "image/png", sanitizedPrompt = "", env = process.env, fetchImpl = fetch, signal, reserveModelCall } = {}) {
   if (!imageBase64) throw new Error("profile_nft_privacy_review_image_missing");
   const body = {
     messages: [
@@ -39,7 +40,7 @@ export async function reviewRenderedProfileNftImage({ imageBase64, mimeType = "i
   for (let attempt = 0; attempt < 2; attempt++) {
     let result, review;
     try {
-      result = await privateProfileNftCompletion({ body, env, fetchImpl, signal, capability: "verification_vision" });
+      result = await privateProfileNftCompletion({ body, env, fetchImpl, signal, reserveModelCall, capability: "verification_vision" });
       review = parseReview(result.text);
     } catch (error) {
       if (!(error instanceof SyntaxError) && !["inference_empty_response", "inference_response_truncated", "inference_response_invalid_json"].includes(error.code)) throw error;

@@ -1,5 +1,6 @@
-CREATE TABLE profile_nft_face_preferences (
+CREATE TABLE IF NOT EXISTS profile_nft_face_preferences (
   account_id text PRIMARY KEY,
+  updated_at timestamptz NOT NULL DEFAULT now(),
   face text NOT NULL CHECK (face IN ('man', 'woman', 'none', 'random'))
 );
 
@@ -16,7 +17,8 @@ FROM (
   WHERE job.status IN ('queued', 'rendering')
 ) choices
 WHERE face IN ('man', 'woman', 'none')
-ORDER BY account_id, created_at DESC, id DESC;
+ORDER BY account_id, created_at DESC, id DESC
+ON CONFLICT (account_id) DO NOTHING;
 
-UPDATE profile_nfts SET metadata_json = metadata_json #- '{art,face}'
-WHERE (metadata_json->'art') ? 'face';
+-- Old app and renderer processes still read historical art.face during rollout.
+-- Public serializers omit it. Physical removal is a later release.

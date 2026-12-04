@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { reviewRenderedProfileNftImage } from "./profile-nft-image-review.js";
+import { classifyProfileNftGenerationFailure } from "./profile-nft-failures.js";
 import { composeProfileNftBadge } from "./profile-nft-badge.js";
 import { validateProfileNftArtSpec, publicProfileNftArtSpec } from "./profile-nft-art-spec.js";
 import { metadataForNft } from "./profile-nft-mint.js";
@@ -26,12 +27,19 @@ function review(replies, images = []) {
 }
 test("malformed vision replies retry the same image, then fail closed", async () => {
   for (const malformed of [{ privacy_violations: [] }, { ...clean, extra: false }, { ...clean, approved: 1 },
-    { ...clean, title: null }, { ...clean, title: "" }, { ...clean, privacy_violations: "none" }, { ...clean, art_direction_violations: ["unknown"] }, "null", "[]", "{", "```json\n" + JSON.stringify(clean) + "\n```"]) {
+    { ...clean, title: null }, { ...clean, title: "" }, { ...clean, privacy_violations: "none" }, { ...clean, art_direction_violations: ["unknown"] }, "null", "[]", "{"]) {
     const images = [];
     assert.equal((await review([malformed, clean], images)).approved, true);
     assert.deepEqual(images, Array(2).fill("data:image/png;base64,fixture"));
     await assert.rejects(review([malformed]), { code: "profile_nft_image_review_invalid" });
   }
+});
+test("fenced JSON passes the same strict review on its first call", async () => {
+  const images = [];
+  const fence = reply => "```json\n" + JSON.stringify(reply) + "\n```";
+  assert.equal((await review([fence(clean)], images)).approved, true);
+  assert.equal(images.length, 1);
+  await assert.rejects(review([fence({...clean, approved: 1})]), {code:"profile_nft_image_review_invalid"});
 });
 test("hard findings reject even when approved, opinions are retained", async () => {
   for (const finding of ["weapons_gore_or_offensive", "no_readable_central_figure", "emblem_or_symbol_as_subject", "collage_or_diagram"]) {
@@ -42,7 +50,7 @@ test("hard findings reject even when approved, opinions are retained", async () 
 });
 const packet = (description) => ({ tasks: [{ ref: "work_1", title: "", description }] });
 test("private literals are blocked independently of the packet", () => {
-  for (const literal of ["pf" + "a1".repeat(20), "r" + "A".repeat(32), "192.168.10.42", "internal.acme.io", "github.com/alice/secret", "/private/files", "notes/hidden",
+  for (const literal of ["pf" + "a1".repeat(20), "r" + "A".repeat(32), "192.168.10.42", "internal.acme.io", "github.com/alice/secret", "/private/files", "notes/private/hidden",
     "$250,000", "50k PFT", "100 USDC"]) {
     assert.throws(() => validateProfileNftArtSpec({ ...spec, ink: "Steel around " + literal }, packet("")), { code: "profile_nft_privacy_mechanical_leak" }, literal);
   }
@@ -60,14 +68,16 @@ test("software-supplied phrases remain usable even when the evidence contains th
 test("member gallery and hero expose only display fields", () => {
   const profile = publicProfileFromParts({ nfts: [nft], heroNft: nft });
   for (const item of [profile.heroNft, ...profile.nfts]) {
-    assert.deepEqual(Object.keys(item).sort(), ["imageCid", "imageGatewayUrl", "metadataJson", "title"]);
+    assert.deepEqual(Object.keys(item).sort(), item === profile.heroNft ? ["imageCid", "imageGatewayUrl", "metadataJson", "title"] : ["imageCid", "imageGatewayUrl", "metadataJson", "minted", "selected", "title"]);
     assert.deepEqual(Object.keys(item.metadataJson.art).sort(), ["colors", "creature", "creature_level", "hyperstition", "momentum"]);
   }
 });
 test("new mint metadata removes even historical face choices and uses the rank label", () => {
   const meta = metadataForNft(nft);
   assert.equal(meta.art.face, undefined);
-  assert.equal(meta.art.form, spec.form);
+  for (const field of ["form","pose","details","environment","ink"]) assert.equal(Object.hasOwn(meta.art,field), false);
+  assert.deepEqual(meta.art.color_scores, spec.color_scores);
+  assert.equal(metadataForNft(nft, {PROFILE_NFT_MINT_INCLUDE_PROSE:"true"}).art.form, spec.form);
   assert.equal(meta.attributes.find(t => t.trait_type === "Augmentation").value, spec.hyperstition);
 });
 test("moving between IPs cannot reset the member's generate limit", async () => {
@@ -85,6 +95,11 @@ test("closed pre-burn rows do not offer to finish a move", () => {
     assert.equal(rows(false)[0].migrationStatus, "not_migrated");
     assert.equal(rows(true)[0].migrationStatus, "migrating");
   }
+});
+test("an oversized image is terminal at the job boundary", () => {
+  const failure = classifyProfileNftGenerationFailure(new Error("profile_nft_image_too_large"));
+  assert.equal(failure.code, "profile_nft_image_too_large");
+  assert.equal(failure.retryable, false);
 });
 test("only bounded, complete still PNGs reach composition", async () => {
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><circle cx="64" cy="64" r="40"/></svg>');

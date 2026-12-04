@@ -1,6 +1,7 @@
 import { inferenceChatCompletion } from "./inference.js";
 import { providerApiKey } from "./inference-policy.js";
-import { hasProfileNftSourceOverlap, hasProfileNftPrivateLiteral } from "./profile-nft-privacy.js";
+import { hasProfileNftSourceOverlap, hasProfileNftPrivateLiteral, profileNftSafeVisuals } from "./profile-nft-privacy.js";
+import { textTokens } from "../shared/text-protocol.js";
 import { parseInferenceJson } from "./inference-text.js";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
 import { createHash, createHmac } from "node:crypto";
@@ -37,14 +38,15 @@ export function profileNftCompletionTimeoutMs(env = process.env) {
 
 // Pinned model and ZDR at the request boundary. Neither account defaults nor
 // Ambient availability may redirect private task history to another route.
-export function privateProfileNftCompletion({ body, env = process.env, fetchImpl = fetch, signal, capability = "strict_json" } = {}) {
-  if (!providerApiKey("vercel", env)) fail("profile_nft_zdr_not_configured");
-  return inferenceChatCompletion({
+export function privateProfileNftCompletion({ body, env = process.env, fetchImpl = fetch, signal, reserveModelCall, capability = "strict_json" } = {}) {
+  if (!providerApiKey("vercel", env, PROFILE_NFT_SPEC_MODEL)) fail("profile_nft_zdr_not_configured");
+  const complete = () => inferenceChatCompletion({
     env: { ...env, INFERENCE_AMBIENT_BACKUP_ENABLED: "false", INFERENCE_MODEL_STRUCTURED: PROFILE_NFT_SPEC_MODEL, INFERENCE_MODEL_VISION: PROFILE_NFT_SPEC_MODEL },
     fetchImpl, signal, capability, allowFallback: false, timeoutMs: profileNftCompletionTimeoutMs(env),
     body: { ...body, model: PROFILE_NFT_SPEC_MODEL, max_tokens: 32768,
       providerOptions: { gateway: { zeroDataRetention: true } } },
   });
+  return reserveModelCall ? reserveModelCall().then(complete) : complete();
 }
 
 // Deliberately small schema validator: no text extraction, regex repair or
@@ -66,8 +68,27 @@ export function validateProfileNftArtSpec(spec, sourcePacket) {
   if (sourcePacket) {
     const refs = new Set(sourcePacket.tasks.map((task) => task.ref));
     if (spec.evidence_refs.some((ref) => !refs.has(ref)) || (refs.size && !spec.evidence_refs.length)) fail("profile_nft_spec_grounding_invalid");
-    const lower = visual.toLowerCase();
-    if (hasProfileNftSourceOverlap(visualFields.map(key => spec[key]), sourcePacket.tasks) || [...refs].some((ref) => lower.includes(ref))) fail("profile_nft_privacy_source_overlap");
+    const tokens = textTokens(visual.toLowerCase());
+    if (hasProfileNftSourceOverlap(visualFields.map(key => spec[key]), sourcePacket.tasks) || tokens.some(({value}) => refs.has(value))) fail("profile_nft_privacy_source_overlap");
+  }
+  return spec;
+}
+
+// Only a schema-valid, independently approved spec can be repaired. Start with
+// trusted prose, then restore each reviewed field if the whole result stays safe.
+// This also catches phrases spanning fields, without feeding private text back.
+function repairReviewedSpec(candidate, sourcePacket) {
+  const check = spec => {
+    try { return validateProfileNftArtSpec(spec, sourcePacket); }
+    catch (error) {
+      if (!["profile_nft_privacy_mechanical_leak", "profile_nft_privacy_source_overlap"].includes(error.code)) throw error;
+      return null;
+    }
+  };
+  if (check(candidate)) return candidate;
+  const spec = validateProfileNftArtSpec({ ...candidate, ...profileNftSafeVisuals }, sourcePacket);
+  for (const key of visualFields) {
+    if (check({ ...spec, [key]: candidate[key] })) spec[key] = candidate[key];
   }
   return spec;
 }
@@ -116,24 +137,24 @@ export function profileNftFeature(seed) {
   return `${PROFILE_NFT_FEATURES.family[digest[0] % PROFILE_NFT_FEATURES.family.length]}, on ${PROFILE_NFT_FEATURES.side[digest[1] % 2]}`;
 }
 
-export async function createProfileNftArtSpec({ sourcePacket, seed = "", face: requestedFace = "", env = process.env, fetchImpl = fetch, signal } = {}) {
+export async function createProfileNftArtSpec({ sourcePacket, seed = "", face: requestedFace = "", env = process.env, fetchImpl = fetch, signal, reserveModelCall } = {}) {
   const face = profileNftFaceChoice(requestedFace);
   const feature = profileNftFeature(seed);
   const assigned = feature ? [{ role: "system", content: `SIGNATURE FEATURE ASSIGNED BY SOFTWARE (not from the evidence, not negotiable): ${feature}. The form field must describe exactly this feature on exactly this side, and may fit only its proportions and surface to the kind of completed work.` }] : [];
   if (face === "none") assigned.push({ role: "system", content: "Draw a fully enclosed machine head with no visible skin or human facial features, at every rank and augmentation. The form field must agree." });
   const format = (name, schema) => ({ type: "json_schema", json_schema: { name, strict: true, schema } });
-  const first = await privateProfileNftCompletion({ env, fetchImpl, signal, body: {
+  const first = await privateProfileNftCompletion({ env, fetchImpl, signal, reserveModelCall, body: {
     messages: [{ role: "system", content: rubric }, ...assigned, { role: "user", content: JSON.stringify(sourcePacket) }],
     response_format: format("operator_badge_art_spec", profileNftArtSchema), temperature: 0,
   } });
   const candidate = parseInferenceJson(first.text);
-  const reviewed = await privateProfileNftCompletion({ env, fetchImpl, signal, body: {
+  const reviewed = await privateProfileNftCompletion({ env, fetchImpl, signal, reserveModelCall, body: {
     messages: [{ role: "system", content: `${reviewPrompt}\n\n${rubric}` }, ...assigned, { role: "user", content: JSON.stringify({ private_source: sourcePacket, candidate_spec: candidate }) }],
     response_format: format("operator_badge_art_review", reviewSchema), temperature: 0,
   } });
   const result = parseInferenceJson(reviewed.text);
   if (!result || Object.keys(result).length !== 3 || result.approved !== true || !Array.isArray(result.findings) || result.findings.length) fail("profile_nft_privacy_not_approved");
-  const spec = validateProfileNftArtSpec(result.spec, sourcePacket);
+  const spec = repairReviewedSpec(result.spec, sourcePacket);
   const prompt = renderProfileNftArtPrompt(spec, seed, face);
   if (prompt.length > 8000) fail("profile_nft_spec_invalid");
   return { artSpec: publicProfileNftArtSpec(spec), prompt, promptDigest: promptDigest(prompt), templateDigest: promptDigest(`${rubric}\n${reviewPrompt}\n${imagePrompt}`), model: reviewed.model };

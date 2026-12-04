@@ -21,7 +21,11 @@ function linkedWalletAddressFromState(state = {}) {
   return safeText(state?.wallet?.pftWallet?.address || state?.session?.walletLink?.address || "", 120);
 }
 
-export function metadataForNft(nft = {}) {
+export function metadataForNft(nft = {}, env = process.env) {
+  const art = { ...withoutProfileNftFace(nft.metadataJson)?.art };
+  if (env.PROFILE_NFT_MINT_INCLUDE_PROSE !== "true") {
+    for (const key of ["form", "pose", "details", "environment", "ink"]) delete art[key];
+  }
   return {
     schema: "erc721",
     name: nft.title || PROFILE_NFT_TITLE,
@@ -29,7 +33,7 @@ export function metadataForNft(nft = {}) {
       nft.description ||
       "Task Node profile artwork. Task history stays private.",
     image: `ipfs://${nft.imageCid}`,
-    ...(nft.metadataJson?.art ? { art: withoutProfileNftFace(nft.metadataJson).art } : {}),
+    ...(nft.metadataJson?.art ? { art } : {}),
     attributes: [
       ...(nft.metadataJson?.art ? [
         { trait_type: "Collection", value: PROFILE_NFT_TITLE },
@@ -78,7 +82,7 @@ async function prepareProfileNftMint({ nft, session, state, env }) {
     throw error;
   }
 
-  const metadataJson = metadataForNft(nft);
+  const metadataJson = metadataForNft(nft, env);
   const metadataPin = await pinContextIpfsJson({
     payload: metadataJson,
     name: `profile_nft_metadata_${nft.id}`,

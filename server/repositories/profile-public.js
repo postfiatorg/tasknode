@@ -521,7 +521,7 @@ export function publicProfileFromParts({
       usefulTo: snapshot.usefulTo,
       dataCaveat: snapshot.dataCaveat,
     } : null,
-    nfts: profileNftRows.map(displayProfileNft),
+    nfts: profileNftRows.map(nft => ({ ...displayProfileNft(nft), selected: nft.selected === true, minted: nft.status === "minted" })),
     nftTotal: Number.isFinite(Number(nftTotal)) ? Number(nftTotal) : profileNftRows.length,
     heroNft: displayProfileNft(profileHeroNft),
     snapshot: snapshot ? {

@@ -360,6 +360,23 @@ function PublicNFTTile({ nft }) {
   return (
     <div className="tn-lift">
       <ExpandableProfileImage nft={nft} disabled={!imageSrc} style={{ width: "100%", aspectRatio: "1 / 1", background: C.paper2, borderRadius: 12, marginBottom: 10, overflow: "hidden", position: "relative" }}>
+        {nft.selected && (
+          <div style={{
+            background: "var(--tn-dark-inverse-surface, rgba(31, 27, 22, 0.78))",
+            borderRadius: 999,
+            color: C.paper3,
+            fontSize: 11,
+            fontWeight: 650,
+            left: 10,
+            lineHeight: 1,
+            padding: "7px 9px",
+            position: "absolute",
+            top: 10,
+            zIndex: 2,
+          }}>
+            Profile picture
+          </div>
+        )}
         {imageSrc ? (
           <img
             alt={nft.title || "Profile NFT"}
@@ -386,6 +403,9 @@ function PublicNFTTile({ nft }) {
       <div style={{ color: C.ink, fontSize: 13.5, fontWeight: 600, letterSpacing: "-0.005em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
         {nft.title || PROFILE_NFT_TITLE}
       </div>
+      <div style={{ color: C.ink4, fontSize: 11.5, marginTop: 3 }}>
+        {nft.minted ? "Minted" : "Generated"}
+      </div>
       <ProfileArtTraits nft={nft} />
     </div>
   );
@@ -394,6 +414,7 @@ function PublicNFTTile({ nft }) {
 function PublicNFTGallery({ nfts = [], total = null }) {
   const [page, setPage] = useState(0);
   const totalCount = Number.isFinite(Number(total)) ? Number(total) : nfts.length;
+  const mintedCount = nfts.filter(nft => nft.minted).length;
   const countLabel = totalCount > nfts.length ? `${nfts.length} of ${totalCount}` : `${totalCount}`;
   const pageCount = Math.max(1, Math.ceil(nfts.length / NFT_GALLERY_PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
@@ -414,7 +435,7 @@ function PublicNFTGallery({ nfts = [], total = null }) {
     <section style={{ paddingTop: 64 }}>
       <SectionHead
         eyebrow="NFT gallery"
-        sub={`${countLabel} profile NFTs${nfts.length > NFT_GALLERY_PAGE_SIZE ? ` · showing ${showingStart}-${showingEnd}` : ""}`}
+        sub={`${countLabel} profile NFTs · ${mintedCount} minted${nfts.length > NFT_GALLERY_PAGE_SIZE ? ` · showing ${showingStart}-${showingEnd}` : ""}`}
       />
       {nfts.length > 0 ? (
         <>

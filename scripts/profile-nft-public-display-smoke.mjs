@@ -38,12 +38,14 @@ try {
     metadataJson: { art: { creature, creature_level, hyperstition, momentum, colors } } };
   assert.deepEqual(leaderboard.document.operators.find(item => item.accountId === accountId).heroNft, expected);
   assert.deepEqual(member.profile.heroNft, expected);
-  assert.deepEqual(member.profile.nfts, [expected]);
+  assert.deepEqual(member.profile.nfts, [{...expected, selected: nft.selected, minted: false}]);
 
   let pin;
   globalThis.fetch = async (_url, { body }) => {
     pin = JSON.parse(body.get("pinataMetadata"));
-    assert.equal(JSON.parse(await body.get("file").text()).art.face, undefined);
+    const pinned = JSON.parse(await body.get("file").text()).art;
+    for (const key of ["face","form","pose","details","environment","ink"]) assert.equal(Object.hasOwn(pinned,key), false);
+    assert.deepEqual(pinned.color_scores, art.color_scores);
     return Response.json({ error: "fixture_stop_before_transaction" }, { status: 400 });
   };
   const result = await profileNftMintStart({ method: "POST", payload: { nftId: nft.id }, session: { accountId },
@@ -55,13 +57,13 @@ try {
   // Replay the migration on populated shadow tables. Real account, job and NFT tables stay intact.
   const migration = await readFile(new URL("../server/db/migrations/177_profile_nft_face_preferences.sql", import.meta.url), "utf8");
   await transaction(async client => {
-    await client.query("CREATE TEMP TABLE profile_nfts AS SELECT * FROM public.profile_nfts WHERE id=$1", [nft.id]);
-    await client.query("CREATE TEMP TABLE profile_nft_render_jobs AS SELECT * FROM public.profile_nft_render_jobs LIMIT 0");
+    await client.query("CREATE TEMP TABLE profile_nfts ON COMMIT DROP AS SELECT * FROM public.profile_nfts WHERE id=$1", [nft.id]);
+    await client.query("CREATE TEMP TABLE profile_nft_render_jobs ON COMMIT DROP AS SELECT * FROM public.profile_nft_render_jobs LIMIT 0");
     await client.query("SET LOCAL search_path TO pg_temp");
     await client.query(migration);
     assert.equal((await client.query("SELECT face FROM profile_nft_face_preferences WHERE account_id=$1", [accountId])).rows[0].face, "woman");
     assert.deepEqual((await client.query("SELECT metadata_json FROM profile_nfts")).rows[0].metadata_json.art.form, art.form);
-    assert.equal((await client.query("SELECT metadata_json FROM profile_nfts")).rows[0].metadata_json.art.face, undefined);
+    assert.equal((await client.query("SELECT metadata_json FROM profile_nfts")).rows[0].metadata_json.art.face, "woman");
   });
   console.log("Public leaderboard, member gallery, legacy choice migration and pin metadata passed");
 } finally {

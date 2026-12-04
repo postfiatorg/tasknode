@@ -1,3 +1,4 @@
+import { checkPortraitLimits } from "./profile-nft-generation-limits-fixture.mjs";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import { randomUUID } from "node:crypto";
@@ -196,8 +197,12 @@ try {
   assert.equal(hard.error, "profile_nft_generated_image_art_direction_rejected");
   assert.equal(renders, 2);
   assert.equal((await getProfileNft({ accountId: zero, nftId: rejectedPortrait.body.nft.id })).status, "failed");
+  const zeroTaskAccount = two + "_empty";
+  ids.push(zeroTaskAccount);
+  await checkPortraitLimits({ accountId: personal, zeroTaskAccount, prepared, spec });
   console.log(JSON.stringify({ ok: true, checks: ["three total tasks", "mixed kinds", "walletless", "rejected and fixture exclusions", "missing art priority", "canonical history", "immediate queue", "concurrent deduplication", "accurate award status", "spec retry reuse", "generated title and mint metadata", "stable checkpoint title", "legacy checkpoint naming without image regeneration", "selected PFP preserved", "stale attempt fenced"] }));
 } finally {
+  await query("DELETE FROM profile_nft_manual_usage WHERE account_id=ANY($1::text[])",[ids]);
   await query("DELETE FROM profile_nft_face_preferences WHERE account_id=ANY($1::text[])",[ids]);
   await query("DELETE FROM profile_nft_daily_awards WHERE account_id=ANY($1::text[])",[ids]);
   await query("DELETE FROM profile_nfts WHERE account_id=ANY($1::text[])",[ids]);
