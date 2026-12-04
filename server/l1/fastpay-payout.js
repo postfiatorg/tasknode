@@ -17,6 +17,7 @@ import {
   hashHexDomain,
   verifyEnvelopeRaw,
 } from "./message-protocol.js";
+import { drainFastPayPinOutbox } from "./fastpay-payout-postgres.js";
 
 export const FASTPAY_TRANSFER_ORDER_DOMAIN = "postfiat.fastpay.transfer-order.v3";
 export const FASTPAY_LOCK_ID_DOMAIN_V1 = "postfiat.fastpay.lock-id.v1";
@@ -487,6 +488,20 @@ export function createFastPayPayoutDriver({
       });
   }
 
+  // The first pin of a payout is fire-and-forget (scheduleAsyncPin). When it
+  // fails, the durable outbox row written by commitPreparedPayout is the only
+  // record that the pin is still owed, and no standalone worker drains it, so
+  // a failed first pin used to be lost for good. The driver therefore drains
+  // due rows itself: every payout first retries the pins earlier payouts left
+  // behind, and the drain is exposed so the process that owns the driver can
+  // also run it on a timer. Best effort by design: a pin retry must never
+  // block or fail the payout that triggered it.
+  async function drainPinOutbox() {
+    if (typeof pinEnvelope !== "function") return null;
+    if (!store || typeof store.claimDuePinOutboxJobs !== "function") return null;
+    return drainFastPayPinOutbox({ store, pinEnvelope }).catch(() => null);
+  }
+
   async function persistConfirmed(id, persisted, receipt, changeObject = null) {
     if (typeof store.confirmPayout === "function") {
       await store.confirmPayout({
@@ -524,6 +539,7 @@ export function createFastPayPayoutDriver({
     if (!isFastPayPayoutsEnabled(env)) {
       throw new Error("fastpay_payouts_disabled");
     }
+    await drainPinOutbox();
     const id = safeText(payoutId || taskId, 180);
     if (!id) throw new Error("fastpay_payout_id_required");
     if (!isL1Address(recipientAccount)) throw new Error("fastpay_invalid_recipient_account");
@@ -841,6 +857,7 @@ export function createFastPayPayoutDriver({
     senderAccount,
     senderPubkeyHex,
     executePayout,
+    drainPinOutbox,
   };
 }
 

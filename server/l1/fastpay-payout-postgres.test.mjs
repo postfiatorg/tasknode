@@ -401,3 +401,119 @@ test(
     }
   }
 );
+
+test(
+  "driver retries a stranded first-pin outbox row on the next payout",
+  { skip: !DATABASE_URL },
+  async () => {
+    const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 8 });
+    const schemaName = `fastpay_pg_drain_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const scopedPool = new pg.Pool({
+      connectionString: DATABASE_URL,
+      max: 8,
+      options: `-c search_path=${schemaName}`,
+    });
+    const payout = makeTestKeys(7);
+    const alice = makeTestKeys(8);
+    const prodEnv = {
+      NODE_ENV: "production",
+      TASKNODE_FASTPAY_PAYOUTS_ENABLED: "true",
+      TASKNODE_FASTPAY_CONSENSUS_FALLBACK_ENABLED: "true",
+    };
+    // The change object names whichever pool object the payout actually
+    // leased (an earlier payout's rotated change object is also available).
+    const chainHooks = (payoutId) => ({
+      verifyFastPayCertificate: async ({ certificateDigest }) => /^[0-9a-f]{96}$/.test(certificateDigest),
+      queryFastPayOrder: async () => ({ confirmed: false }),
+      submitFastPayOrder: async ({ orderHash, order }) => {
+        const leased = (await scopedPool.query(
+          "SELECT object_id, version FROM l1_fastpay_payout_objects WHERE status = 'leased' AND leased_by_payout_id = $1",
+          [payoutId]
+        )).rows[0];
+        assert.ok(leased, "the payout holds a leased object at submit time");
+        return {
+          ok: true,
+          orderHash,
+          certificateDigest: "e5".repeat(48),
+          blockHeight: 2030,
+          changeObject: {
+            objectId: leased.object_id,
+            version: Number(leased.version) + 1,
+            valueAtoms: String(order.outputs[1].value),
+            nonce: order.nonce,
+          },
+        };
+      },
+    });
+
+    try {
+      await pool.query(`CREATE SCHEMA ${schemaName}`);
+      const sql = await readFile(migrationPath, "utf8");
+      await scopedPool.query(sql);
+      const store = new PostgresFastPayPayoutStore({ pool: scopedPool, staleSubmitMs: 0 });
+
+      // Payout A confirms, but its first pin fails: the outbox row is left in
+      // retry_wait, and before this fix nothing ever claimed it again.
+      await store.seedObjects([{ objectId: "a0".repeat(32), valueAtoms: 80_000_000n, version: 1, nonce: 0 }]);
+      const driverA = createFastPayPayoutDriver({
+        ...chainConfig(),
+        ...chainHooks("payout_pin_stranded_001"),
+        store,
+        payoutSigner: payout.signer,
+        env: prodEnv,
+        pinEnvelope: async () => {
+          throw new Error("ipfs_gateway_503_on_first_pin");
+        },
+      });
+      const argsA = {
+        payoutId: "payout_pin_stranded_001",
+        taskId: "task_pin_stranded_001",
+        recipientAccount: alice.account,
+        recipientPubkeyHex: alice.pubkeyHex,
+        recipientXWingPublicKey: alice.xwingPublicKey,
+        amountAtoms: 12_000_000n,
+        summary: "Payout whose first pin fails",
+        awaitPin: true,
+      };
+      const receiptA = await driverA.executePayout(argsA);
+      assert.equal(receiptA.ok, true, "a failed first pin does not fail the payout");
+      const stranded = await store.getPinOutboxJob(argsA.payoutId);
+      assert.equal(stranded.status, "retry_wait");
+      await scopedPool.query("UPDATE l1_fastpay_pin_outbox SET next_attempt_at = now() - interval '1 second' WHERE payout_id = $1", [argsA.payoutId]);
+
+      // A fresh driver (new process) paying an unrelated payout must drain
+      // the stranded row as part of that call, with no manual drain anywhere.
+      await store.seedObjects([{ objectId: "b0".repeat(32), valueAtoms: 80_000_000n, version: 1, nonce: 0 }]);
+      const pinnedCids = [];
+      const driverB = createFastPayPayoutDriver({
+        ...chainConfig(),
+        ...chainHooks("payout_pin_next_001"),
+        store,
+        payoutSigner: payout.signer,
+        env: prodEnv,
+        pinEnvelope: async ({ cid }) => {
+          pinnedCids.push(cid);
+          return { ok: true, cid };
+        },
+      });
+      assert.equal(typeof driverB.drainPinOutbox, "function", "the driver exposes the outbox drain");
+      const receiptB = await driverB.executePayout({
+        ...argsA,
+        payoutId: "payout_pin_next_001",
+        taskId: "task_pin_next_001",
+        summary: "Unrelated later payout",
+      });
+      assert.equal(receiptB.ok, true);
+      assert.ok(pinnedCids.includes(stranded.cid), "the next payout retried the stranded pin");
+      assert.equal((await store.getPinOutboxJob(argsA.payoutId)).status, "pinned");
+
+      // With nothing due, the exposed drain is a no-op.
+      const idle = await driverB.drainPinOutbox();
+      assert.equal(idle.claimed, 0);
+    } finally {
+      await scopedPool.end();
+      await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+      await pool.end();
+    }
+  }
+);
