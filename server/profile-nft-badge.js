@@ -1,14 +1,13 @@
 import sharp from "sharp";
 import { PROFILE_NFT_BADGE } from "../shared/profile-nft-art.js";
 
-// The image model paints "pixel art": tens of thousands of colors, blocks of
-// uneven size, soft glows behind the figure. This step makes it real. The
-// figure is cut from its transparent background, reduced to one fixed grid and
-// one fixed palette, cleaned, outlined, and set on a frame drawn here: a flat
-// disc in the member's first color and a ring of twelve ticks, lit up to the
-// rank, in the second. Nothing in the frame is left to the model.
+// The image model draws the member: a pixel-art head and shoulders on a transparent
+// background. That drawing is kept as drawn. This step adds what must be the same
+// for everyone and exact: a flat disc in the member's first color behind the head,
+// and a ring of twelve ticks, lit up to the rank, in the second. It also refuses a
+// render with no cut-out figure or without the member's light.
 
-const { grid: GRID, scale: SCALE, colors: COLORS, greys: GREYS, skin: SKIN, discs: DISCS, frame: FRAME, dim: DIM, fit: FIT, minLight: MIN_LIGHT } = PROFILE_NFT_BADGE;
+const { grid: GRID, scale: SCALE, colors: COLORS, greys: GREYS, skin: SKIN, discs: DISCS, frame: FRAME, dim: DIM, fit: FIT } = PROFILE_NFT_BADGE;
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const rgb = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
 const luma = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b;
@@ -75,48 +74,9 @@ export function reduceProfileNftFigure({ data, width, height, channels }, palett
   return { cells, coverage: drawn / (GRID * GRID), filled: sampled ? drawn / sampled : 1 };
 }
 
-const inGrid = (x, y) => x >= 0 && x < GRID && y >= 0 && y < GRID;
-const AROUND = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-// Gaps the cut-out left inside the figure would show the disc through the head: close them.
-function fillHoles(cells) {
-  const outside = new Uint8Array(GRID * GRID), queue = [];
-  for (let i = 0; i < GRID; i++) for (const [x, y] of [[i, 0], [i, GRID - 1], [0, i], [GRID - 1, i]]) if (!cells[y * GRID + x] && !outside[y * GRID + x]) { outside[y * GRID + x] = 1; queue.push([x, y]); }
-  while (queue.length) {
-    const [x, y] = queue.pop();
-    for (const [dx, dy] of AROUND) { const nx = x + dx, ny = y + dy; if (inGrid(nx, ny) && !cells[ny * GRID + nx] && !outside[ny * GRID + nx]) { outside[ny * GRID + nx] = 1; queue.push([nx, ny]); } }
-  }
-  for (let i = 0; i < cells.length; i++) if (!cells[i] && !outside[i]) cells[i] = BLACK;
-}
 
-// A single cell that matches none of its neighbors is noise from the reduction, not drawing.
-function removeSpecks(cells, accent) {
-  const next = cells.slice();
-  for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) {
-    const own = cells[y * GRID + x];
-    if (!own || own === accent) continue;
-    const near = AROUND.map(([dx, dy]) => (inGrid(x + dx, y + dy) ? cells[(y + dy) * GRID + x + dx] : null)).filter(Boolean);
-    if (near.length < 3 || near.includes(own)) continue;
-    const counts = new Map(); for (const color of near) counts.set(color, (counts.get(color) || 0) + 1);
-    const [common, count] = [...counts].sort((a, b) => b[1] - a[1])[0];
-    if (count >= 2 && common !== accent) next[y * GRID + x] = common;
-  }
-  for (let i = 0; i < cells.length; i++) cells[i] = next[i];
-}
 
-// The member's light must survive at 16 pixels. If the model drew it too small it is grown here; if it drew none, the render is refused.
-function growLight(cells, accent) {
-  const count = () => cells.reduce((n, color) => n + (color === accent ? 1 : 0), 0);
-  let lit = count();
-  if (!lit) fail("profile_nft_badge_light_missing");
-  for (let pass = 0; pass < 3 && lit < MIN_LIGHT; pass++) {
-    const grow = [];
-    for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) if (cells[y * GRID + x] === accent) for (const [dx, dy] of AROUND) if (inGrid(x + dx, y + dy) && cells[(y + dy) * GRID + x + dx]) grow.push((y + dy) * GRID + x + dx);
-    for (const at of grow) cells[at] = accent;
-    lit = count();
-  }
-  return lit;
-}
 
 function frameCell(cx, cy, palette, rank) {
   const mid = (GRID - 1) / 2, dx = cx - mid, dy = cy - mid, radius = Math.hypot(dx, dy), outer = GRID / 2;
@@ -137,25 +97,27 @@ function frameCell(cx, cy, palette, rank) {
 export async function composeProfileNftBadge({ imageBytes, artSpec } = {}) {
   if (!imageBytes?.length) fail("profile_nft_badge_image_missing");
   if (!artSpec || !Array.isArray(artSpec.colors) || !COLORS[artSpec.colors[0]] || !COLORS[artSpec.colors[1]] || !Number.isInteger(artSpec.creature_level)) fail("profile_nft_badge_spec_invalid");
-  const raw = await sharp(imageBytes, { failOn: "none", limitInputPixels: 64_000_000 }).raw().toBuffer({ resolveWithObject: true });
+  const source = sharp(imageBytes, { failOn: "none", limitInputPixels: 64_000_000 });
+  const raw = await source.clone().raw().toBuffer({ resolveWithObject: true });
   const palette = profileNftBadgePalette(artSpec);
+  // The grid reduction is used only to measure the drawing: is there a cut-out figure, and does it carry the member's light.
   const { cells, coverage, filled } = reduceProfileNftFigure({ data: raw.data, width: raw.info.width, height: raw.info.height, channels: raw.info.channels }, palette);
   // No transparent background came back, or almost nothing was drawn: do not mint it.
   if (raw.info.channels < 4 || coverage < 0.1 || filled > 0.9) fail("profile_nft_badge_cutout_failed");
-  fillHoles(cells); removeSpecks(cells, palette.accent); removeSpecks(cells, palette.accent);
-  const light = palette.second === "black" ? 0 : growLight(cells, palette.accent);
-  const out = Buffer.alloc(GRID * GRID * 3), inner = GRID / 2 - 4, mid = (GRID - 1) / 2;
-  for (let cy = 0; cy < GRID; cy++) for (let cx = 0; cx < GRID; cx++) {
-    let color = frameCell(cx, cy, palette, artSpec.creature_level);
-    if (Math.hypot(cx - mid, cy - mid) <= inner) {
-      const own = cells[cy * GRID + cx];
-      if (own) color = own;
-      // One cell of black outline, only where the figure's own edge is not already dark.
-      else if (AROUND.some(([dx, dy]) => { const near = inGrid(cx + dx, cy + dy) && cells[(cy + dy) * GRID + cx + dx]; return near && luma(near) > 45; })) color = BLACK;
-    }
-    out.set(color, (cy * GRID + cx) * 3);
+  const light = palette.second === "black" ? 0 : cells.reduce((n, color) => n + (color === palette.accent ? 1 : 0), 0);
+  if (palette.second !== "black" && !light) fail("profile_nft_badge_light_missing");
+  // The frame is drawn here on the coarse grid: disc in the first color, ring of rank ticks in the second.
+  const size = GRID * SCALE, frame = Buffer.alloc(GRID * GRID * 3);
+  for (let cy = 0; cy < GRID; cy++) for (let cx = 0; cx < GRID; cx++) frame.set(frameCell(cx, cy, palette, artSpec.creature_level), (cy * GRID + cx) * 3);
+  // The model's own drawing is kept as drawn. Only its soft edge is hardened, and it is clipped to the disc so it never covers the ring.
+  const drawn = Math.round(size * FIT), inner = (GRID / 2 - 4) * SCALE;
+  const figure = await source.clone().ensureAlpha().resize(drawn, drawn, { kernel: "nearest" }).raw().toBuffer();
+  for (let y = 0; y < drawn; y++) for (let x = 0; x < drawn; x++) {
+    const at = (y * drawn + x) * 4, fx = x + (size - drawn) / 2, fy = y + (size - drawn);
+    figure[at + 3] = figure[at + 3] >= 128 && Math.hypot(fx - size / 2, fy - size / 2) <= inner ? 255 : 0;
   }
-  const bytes = await sharp(out, { raw: { width: GRID, height: GRID, channels: 3 } })
-    .resize(GRID * SCALE, GRID * SCALE, { kernel: "nearest" }).png({ compressionLevel: 9, palette: true, colors: 32 }).toBuffer();
+  const bytes = await sharp(frame, { raw: { width: GRID, height: GRID, channels: 3 } }).resize(size, size, { kernel: "nearest" })
+    .composite([{ input: figure, raw: { width: drawn, height: drawn, channels: 4 }, left: Math.round((size - drawn) / 2), top: size - drawn }])
+    .png({ compressionLevel: 9 }).toBuffer();
   return { bytes, coverage, light, grid: GRID };
 }

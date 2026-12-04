@@ -52,3 +52,27 @@ export const PROFILE_NFT_FACES = Object.freeze({
   build: ["gaunt", "heavy-jawed", "narrow", "broad"],
   hair: ["a shaved head", "a buzz cut", "a short crop", "slicked-back hair", "a single strip of hair", "tight braids tied back", "long hair tied back", "a bald, scarred scalp"],
 });
+
+// One feature family and one side per member, assigned from a hash of the account,
+// never from the evidence. Left to the model, every builder got the same boxy
+// housing on the same side; the model now only fits the assigned family to the work.
+export const PROFILE_NFT_FEATURES = Object.freeze({
+  side: ["the viewer's left", "the viewer's right"],
+  family: [
+    "a single tall blade-like cooling fin rising from the skull",
+    "a large round lens housing standing out from the temple",
+    "a thin antenna mast with a small flat dish at its top",
+    "a thick bundle of cables leaving the back of the skull and looping to the shoulder",
+    "a stack of three horizontal vent slats standing out from the side of the head",
+    "a heavy angular jaw guard that juts forward past the chin",
+    "a curved horn-like sensor prong sweeping back from above the ear",
+    "a half-mask respirator with one canister standing out from the cheek",
+    "a raised crest ridge running front to back over the skull, set off-centre",
+    "a wide flat ear-plate, like a shield, standing clear of the head",
+    "two short stub aerials of unequal height above the temple",
+    "a ribbed hose arcing from the temple over the ear and into the collar",
+  ],
+});
+// The reviewer judges the picture the model drew, before software reduces it and adds the frame:
+// that is the picture the prompt describes. The badge is made from it by fixed code and adds nothing a reviewer could object to.
+export const PROFILE_NFT_RENDER_REVIEW_NOTE = "\n\nThe picture was rendered on a transparent background on purpose; an empty or checkered background is correct. The first color named in the specification is added later by software and is correctly absent from this picture.";

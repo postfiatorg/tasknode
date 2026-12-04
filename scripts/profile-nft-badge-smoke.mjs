@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import { composeProfileNftBadge, profileNftBadgePalette } from "../server/profile-nft-badge.js";
-import { profileNftFace, renderProfileNftArtPrompt } from "../server/profile-nft-art-spec.js";
+import { profileNftFace, profileNftFeature, renderProfileNftArtPrompt, createProfileNftArtSpec } from "../server/profile-nft-art-spec.js";
 import { PROFILE_NFT_BADGE, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_CREATURES } from "../shared/profile-nft-art.js";
 import { readFile } from "node:fs/promises";
 
@@ -30,25 +30,22 @@ assert.equal(meta.width, PROFILE_NFT_BADGE.grid * PROFILE_NFT_BADGE.scale);
 assert.equal(meta.height, meta.width);
 assert.equal(meta.format, "png");
 
-// Every pixel is one of the fixed colors, and every 16x16 block is one color: a real grid, not a picture of one.
+// The frame is drawn by code and is exact: black outside the ring, the disc in the member's first color behind the head.
 const { data, info } = await sharp(badge.bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
 const palette = profileNftBadgePalette(spec);
-const allowed = new Set([...palette.figure, palette.disc, palette.accent, ...(palette.rim ? [palette.rim] : [])].map((c) => hex(...c)).concat([PROFILE_NFT_BADGE.frame, PROFILE_NFT_BADGE.dim]));
-const seen = new Set();
-for (let cy = 0; cy < PROFILE_NFT_BADGE.grid; cy++) for (let cx = 0; cx < PROFILE_NFT_BADGE.grid; cx++) {
-  const first = ((cy * PROFILE_NFT_BADGE.scale) * info.width + cx * PROFILE_NFT_BADGE.scale) * 3;
-  const color = hex(data[first], data[first + 1], data[first + 2]);
-  seen.add(color);
-  for (const [dx, dy] of [[PROFILE_NFT_BADGE.scale - 1, 0], [0, PROFILE_NFT_BADGE.scale - 1], [7, 9]]) {
-    const at = ((cy * PROFILE_NFT_BADGE.scale + dy) * info.width + cx * PROFILE_NFT_BADGE.scale + dx) * 3;
-    assert.equal(hex(data[at], data[at + 1], data[at + 2]), color, "a grid cell holds one color");
-  }
-}
-for (const color of seen) assert.ok(allowed.has(color), `color ${color} is outside the fixed palette`);
-assert.ok(seen.size <= 16, "a badge uses at most 16 colors");
-assert.ok(badge.light >= PROFILE_NFT_BADGE.minLight, "a light drawn too small is grown until it survives at badge size");
-// The frame is drawn here: the disc is the first color, the ring is lit in the second up to the rank.
-assert.ok(seen.has(PROFILE_NFT_BADGE.discs[spec.colors[0]] || PROFILE_NFT_BADGE.colors[spec.colors[0]]) && seen.has(PROFILE_NFT_BADGE.colors[spec.colors[1]]));
+const at = (cx, cy) => { const i = ((cy * PROFILE_NFT_BADGE.scale + 8) * info.width + cx * PROFILE_NFT_BADGE.scale + 8) * 3; return hex(data[i], data[i + 1], data[i + 2]); };
+assert.equal(at(0, 0), PROFILE_NFT_BADGE.frame);
+assert.equal(at(63, 63), PROFILE_NFT_BADGE.frame);
+assert.equal(at(32, 8), hex(...palette.disc), "the disc shows above the head");
+assert.equal(at(8, 32), hex(...palette.disc), "the disc shows beside the head");
+// The model's drawing is kept as drawn, not reduced: its many tones survive in the middle of the badge.
+const tones = new Set();
+for (let y = 520; y < 620; y += 3) for (let x = 440; x < 600; x += 3) { const i = (y * info.width + x) * 3; tones.add(hex(data[i], data[i + 1], data[i + 2])); }
+assert.ok(tones.size > 30, "the drawing keeps its own colors");
+// Its soft halo is cut away and it never covers the ring: the ring row at the bottom holds only frame colors.
+const ringColors = new Set(); for (let cx = 20; cx < 44; cx++) ringColors.add(at(cx, 62));
+for (const color of ringColors) assert.ok([PROFILE_NFT_BADGE.frame, PROFILE_NFT_BADGE.dim, hex(...palette.accent)].includes(color), `the ring holds ${color}`);
+assert.ok(badge.light > 0, "the member's light is found on the figure");
 const ringLit = async (rank) => {
   const out = await composeProfileNftBadge({ imageBytes: await fakeRender(), artSpec: { ...spec, creature_level: rank } });
   const raw = await sharp(out.bytes).removeAlpha().raw().toBuffer();
@@ -83,8 +80,23 @@ const { evidence_refs: _refs, ...publicFields } = spec;
 assert.equal(renderProfileNftArtPrompt(spec), prompt);
 assert.notEqual(renderProfileNftArtPrompt({ ...spec, details: spec.details + " One more rivet line." }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...spec, hyperstition: 3 }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...spec, colors: ["red", "black"] }).match(/FACE[^\n]*/)[0], prompt.match(/FACE[^\n]*/)[0].repeat(3), "different specs draw different faces");
 assert.equal(typeof profileNftFace(publicFields), "string");
+// With the account as seed the face is the same for every render of that member, whatever the spec says this time.
+assert.equal(profileNftFace(publicFields, "acct_a"), profileNftFace({ ...publicFields, hyperstition: 3 }, "acct_a"));
+assert.notEqual(new Set(Array.from({ length: 40 }, (_, i) => profileNftFace(publicFields, `acct_${i}`))).size, 1);
 // The top rank and near-total machines have no face at all: a hashed human face must never appear under a faceless helm.
 assert.ok(renderProfileNftArtPrompt({ ...spec, creature_level: 11 }).includes("FACE: none."));
 assert.ok(renderProfileNftArtPrompt({ ...spec, hyperstition: 90 }).includes("FACE: none."));
 assert.ok(prompt.includes("FACE: where skin shows, "));
-console.log(JSON.stringify({ ok: true, checks: ["fixed grid", "fixed palette", "frame drawn in code", "rank ring", "refuses opaque or empty render", "light grown or refused", "all color pairs", "fixed rank gear", "deterministic face"] }));
+// The signature feature and its side come from a hash of the account: stable for one member, spread across members, never from the evidence.
+assert.equal(profileNftFeature("acct_a"), profileNftFeature("acct_a"));
+assert.equal(profileNftFeature(""), "");
+const spread = new Set(Array.from({ length: 200 }, (_, i) => profileNftFeature(`acct_${i}`)));
+assert.ok(spread.size >= 20, "200 accounts spread over most of the 24 feature and side pairs");
+const seen2 = [];
+const respond = (content) => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }] }), { status: 200 });
+await createProfileNftArtSpec({ sourcePacket: { tasks: [{ ref: "work_1", title: "Fixture", description: "Fixture" }], metrics: {} }, seed: "acct_a",
+  env: { VERCEL_AI_GATEWAY_API_KEY: "fixture" }, fetchImpl: async (_url, init) => { const body = JSON.parse(init.body); seen2.push(body.messages); return respond(seen2.length === 1 ? spec : { approved: true, findings: [], spec }); } });
+assert.equal(seen2.length, 2);
+for (const messages of seen2) assert.ok(messages.some((m) => m.role === "system" && m.content.includes(profileNftFeature("acct_a"))), "both the spec call and its review are told the assigned feature");
+assert.ok(!JSON.stringify(seen2).includes("acct_a"), "the account id itself is never sent");
+console.log(JSON.stringify({ ok: true, checks: ["frame drawn in code", "drawing kept as drawn", "ring never covered", "rank ring", "refuses opaque or empty render", "missing light refused", "all color pairs", "fixed rank gear", "assigned feature", "deterministic face"] }));

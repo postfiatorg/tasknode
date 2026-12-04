@@ -3,7 +3,7 @@ import { providerApiKey } from "./inference-policy.js";
 import { parseInferenceJson, hasPrivateLiterals, sensitiveSourceTokens } from "./inference-text.js";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
 import { createHash } from "node:crypto";
-import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PROFILE_NFT_MOMENTUM, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_FACES } from "../shared/profile-nft-art.js";
+import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PROFILE_NFT_MOMENTUM, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_FACES, PROFILE_NFT_FEATURES } from "../shared/profile-nft-art.js";
 
 export const PROFILE_NFT_SPEC_MODEL = "moonshotai/kimi-k3.1-pro";
 const references = JSON.parse(loadPrompt("profile/techno_mordor_reference_prompts.json"));
@@ -82,34 +82,43 @@ export function publicProfileNftArtSpec(spec) {
   };
 }
 
-// Deterministic from the approved public spec: the same spec always gets the same face.
-export function profileNftFace(publicSpec) {
-  const digest = createHash("sha256").update(JSON.stringify(publicSpec), "utf8").digest();
+// Stable per member when a seed (the account) is given, so a new render keeps the same face; otherwise from the public spec.
+export function profileNftFace(publicSpec, seed = "") {
+  const digest = createHash("sha256").update(seed ? `profile_nft_face:${seed}` : JSON.stringify(publicSpec), "utf8").digest();
   const pick = (list, at) => list[digest[at] % list.length];
   const { who, age, skin, build, hair } = PROFILE_NFT_FACES;
   return `${pick(who, 0)}, ${pick(age, 1)}, ${pick(skin, 2)} skin, ${pick(build, 3)}, with ${pick(hair, 4)}`;
 }
 
-export function renderProfileNftArtPrompt(spec) {
+export function renderProfileNftArtPrompt(spec, seed = "") {
   const publicSpec = publicProfileNftArtSpec(spec);
-  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
+  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec, seed)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
 }
 
-export async function createProfileNftArtSpec({ sourcePacket, env = process.env, fetchImpl = fetch, signal } = {}) {
+// Stable per member: the same account always gets the same feature family and side.
+export function profileNftFeature(seed) {
+  if (!seed) return "";
+  const digest = createHash("sha256").update(`profile_nft_feature:${seed}`, "utf8").digest();
+  return `${PROFILE_NFT_FEATURES.family[digest[0] % PROFILE_NFT_FEATURES.family.length]}, on ${PROFILE_NFT_FEATURES.side[digest[1] % 2]}`;
+}
+
+export async function createProfileNftArtSpec({ sourcePacket, seed = "", env = process.env, fetchImpl = fetch, signal } = {}) {
+  const feature = profileNftFeature(seed);
+  const assigned = feature ? [{ role: "system", content: `SIGNATURE FEATURE ASSIGNED BY SOFTWARE (not from the evidence, not negotiable): ${feature}. The form field must describe exactly this feature on exactly this side, and may fit only its proportions and surface to the kind of completed work.` }] : [];
   const format = (name, schema) => ({ type: "json_schema", json_schema: { name, strict: true, schema } });
   const first = await privateProfileNftCompletion({ env, fetchImpl, signal, body: {
-    messages: [{ role: "system", content: rubric }, { role: "user", content: JSON.stringify(sourcePacket) }],
-    response_format: format("operator_badge_art_spec", profileNftArtSchema),
+    messages: [{ role: "system", content: rubric }, ...assigned, { role: "user", content: JSON.stringify(sourcePacket) }],
+    response_format: format("operator_badge_art_spec", profileNftArtSchema), temperature: 0,
   } });
   const candidate = parseInferenceJson(first.text);
   const reviewed = await privateProfileNftCompletion({ env, fetchImpl, signal, body: {
-    messages: [{ role: "system", content: `${reviewPrompt}\n\n${rubric}` }, { role: "user", content: JSON.stringify({ private_source: sourcePacket, candidate_spec: candidate }) }],
-    response_format: format("operator_badge_art_review", reviewSchema),
+    messages: [{ role: "system", content: `${reviewPrompt}\n\n${rubric}` }, ...assigned, { role: "user", content: JSON.stringify({ private_source: sourcePacket, candidate_spec: candidate }) }],
+    response_format: format("operator_badge_art_review", reviewSchema), temperature: 0,
   } });
   const result = parseInferenceJson(reviewed.text);
   if (!result || Object.keys(result).length !== 3 || result.approved !== true || !Array.isArray(result.findings) || result.findings.length) fail("profile_nft_privacy_not_approved");
   const spec = validateProfileNftArtSpec(result.spec, sourcePacket);
-  const prompt = renderProfileNftArtPrompt(spec);
+  const prompt = renderProfileNftArtPrompt(spec, seed);
   if (prompt.length > 8000) fail("profile_nft_spec_invalid");
   return { artSpec: publicProfileNftArtSpec(spec), prompt, promptDigest: promptDigest(prompt), templateDigest: promptDigest(`${rubric}\n${reviewPrompt}\n${imagePrompt}`), model: reviewed.model };
 }
