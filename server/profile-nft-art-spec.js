@@ -2,7 +2,7 @@ import { inferenceChatCompletion } from "./inference.js";
 import { providerApiKey } from "./inference-policy.js";
 import { parseInferenceJson, hasPrivateLiterals, sensitiveSourceTokens } from "./inference-text.js";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PROFILE_NFT_MOMENTUM, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_FACES, PROFILE_NFT_FEATURES, profileNftColors } from "../shared/profile-nft-art.js";
 
 export const PROFILE_NFT_SPEC_MODEL = "moonshotai/kimi-k3.1-pro";
@@ -94,10 +94,19 @@ export function profileNftFace(publicSpec, seed = "") {
 
 export function renderProfileNftArtPrompt(spec, seed = "") {
   const publicSpec = publicProfileNftArtSpec(spec);
-  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nCOLORS: first (added by software, do not draw it) ${publicSpec.colors[0]}; second (the one light on the figure) ${publicSpec.colors[1] === "black" ? "black: the light is dead, a lens or slit of pure flat black with a thin pale rim, not glowing" : publicSpec.colors[1]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec, seed)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
+  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nCOLORS: first (added by software, do not draw it) ${publicSpec.colors[0]}; second (the one light on the figure) ${publicSpec.colors[1] === "black" ? "black: the light is dead, a lens or slit of pure flat black with a thin pale rim, not glowing" : publicSpec.colors[1]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 90 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec, seed)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
 }
 
-// Stable per member: the same account always gets the same feature family and side.
+// The face and feature are public, so they must not be a plain hash of the account id: anyone holding a candidate
+// email could then test it against a badge. They are keyed with a server secret. Without the secret there is no seed,
+// and the face falls back to the spec and no feature is assigned.
+export function profileNftArtSeed(accountId, env = process.env) {
+  const secret = String(env.PROFILE_NFT_ART_SECRET || "").trim();
+  if (!secret || secret.length < 32 || !accountId) return "";
+  return createHmac("sha256", secret).update(`profile_nft_art_seed:${accountId}`, "utf8").digest("hex");
+}
+
+// Stable per member: the same seed always gets the same feature family and side.
 export function profileNftFeature(seed) {
   if (!seed) return "";
   const digest = createHash("sha256").update(`profile_nft_feature:${seed}`, "utf8").digest();

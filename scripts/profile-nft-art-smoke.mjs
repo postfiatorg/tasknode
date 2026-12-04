@@ -94,6 +94,6 @@ assert.equal(failure.retryable, true);
 assert.equal(classifyProfileNftGenerationFailure({ status: 401 }).retryable, false);
 const minted = metadataForNft({ title: reviewedImage.title, metadataJson: { art: prepared.artSpec }, imageCid: "fixture" });
 assert.equal(minted.name, reviewedImage.title);
-assert.equal(minted.attributes.find((trait) => trait.trait_type === "Creature").value, "Overwatch");
+assert.equal(minted.attributes.find((trait) => trait.trait_type === "Rank").value, "Overwatch");
 assert.equal(minted.art.hyperstition, 74);
 console.log(JSON.stringify({ ok: true, checks: ["Kimi K3 pinned", "ZDR request", "no Ambient fallback", "independent axes", "typed schema rejection", "privacy and injection rejection", "OpenAI allowlist", "vision review", "safe errors", "mint traits"] }));

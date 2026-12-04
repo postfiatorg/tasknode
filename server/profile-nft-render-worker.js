@@ -1,4 +1,4 @@
-import { createProfileNftArtSpec, PROFILE_NFT_SPEC_MODEL } from "./profile-nft-art-spec.js";
+import { createProfileNftArtSpec, profileNftArtSeed, PROFILE_NFT_SPEC_MODEL } from "./profile-nft-art-spec.js";
 import { profileNftTaskSource } from "./profile-nft-task-source.js";
 import { promptDigest } from "./prompt-registry.js";
 import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_RENDER_REVIEW_NOTE } from "../shared/profile-nft-art.js";
@@ -31,16 +31,16 @@ export async function runProfileNftRenderWorkerOnce({ env = process.env, deps = 
   }, 30_000);
   heartbeat.unref?.();
   try {
-    // A picture checkpointed under an earlier art version must never be published under the new spec's traits.
+    // A picture checkpointed under an earlier spec must never be published under the new spec's traits: saving a new spec clears it.
     const respecced = job.artSpec.version !== PROFILE_NFT_ART_VERSION || !job.sanitizedPrompt;
     if (respecced) {
       const sourcePacket = await (deps.taskSource || profileNftTaskSource)({ accountId: job.accountId, style: job.stylePreference });
-      const prepared = await (deps.prepare || createProfileNftArtSpec)({ sourcePacket, seed: job.accountId, env, signal: controller.signal });
+      const prepared = await (deps.prepare || createProfileNftArtSpec)({ sourcePacket, seed: profileNftArtSeed(job.accountId, env), env, signal: controller.signal });
       await saveProfileNftArtSpec(job, prepared);
-      Object.assign(job, { artSpec: prepared.artSpec, sanitizedPrompt: prepared.prompt, promptDigest: prepared.promptDigest, templateDigest: prepared.templateDigest });
+      Object.assign(job, { artSpec: prepared.artSpec, sanitizedPrompt: prepared.prompt, promptDigest: prepared.promptDigest, templateDigest: prepared.templateDigest, renderAsset: {} });
     }
     if (promptDigest(job.sanitizedPrompt) !== job.promptDigest) throw new Error("profile_nft_spec_digest_mismatch");
-    let asset = respecced ? {} : job.renderAsset;
+    let asset = job.renderAsset;
     if (!asset.cid) {
       const rendered = await (deps.render || renderProfileNftImage)({ prompt: job.sanitizedPrompt, model: job.model, size: job.size, quality: job.quality, outputFormat: "png", background: "transparent", env, signal: controller.signal });
       const renderedBase64 = rendered?.data?.[0]?.b64_json || "";

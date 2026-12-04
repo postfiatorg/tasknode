@@ -7,7 +7,7 @@ import { PROFILE_NFT_BADGE } from "../shared/profile-nft-art.js";
 // and a ring of twelve ticks, lit up to the rank, in the second. It also refuses a
 // render with no cut-out figure or without the member's light.
 
-const { grid: GRID, scale: SCALE, colors: COLORS, greys: GREYS, skin: SKIN, discs: DISCS, frame: FRAME, dim: DIM, fit: FIT } = PROFILE_NFT_BADGE;
+const { grid: GRID, scale: SCALE, colors: COLORS, greys: GREYS, skin: SKIN, discs: DISCS, frame: FRAME, dim: DIM, fit: FIT, minLight: MIN_LIGHT } = PROFILE_NFT_BADGE;
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const rgb = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
 const luma = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b;
@@ -18,13 +18,18 @@ const nearestByLuma = (ramp, value) => ramp.reduce((best, color) => (Math.abs(lu
 // light, skin, or steel. Steel may only become a grey and skin only a skin
 // tone, so a shadow on a cheek never turns to steel and no stray hue survives.
 function classifier(second, accent) {
-  const light = {
-    red: (r, g, b) => r > 140 && r - Math.max(g, b) > 70,
-    green: (r, g, b) => g > 120 && g - Math.max(r, b) > 50,
-    blue: (r, g, b) => b > 130 && b - r > 60 && b - g > 25,
-    white: (r, g, b) => Math.min(r, g, b) > 236,
-    black: () => false,
-  }[second];
+  // The light is found by hue, saturation and brightness, so a teal-green or a slightly off white still counts,
+  // while bluish steel and warm skin (both weakly saturated, or in the wrong hue band) do not.
+  const hsv = (r, g, b) => {
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), spread = max - min;
+    let hue = 0;
+    if (spread) hue = max === r ? ((g - b) / spread + 6) % 6 : max === g ? (b - r) / spread + 2 : (r - g) / spread + 4;
+    return [hue * 60, max ? spread / max : 0, max / 255];
+  };
+  const band = { red: (h) => h <= 14 || h >= 340, green: (h) => h >= 85 && h <= 175, blue: (h) => h >= 195 && h <= 262 }[second];
+  const light = second === "white" ? (r, g, b) => { const [, s2, v] = hsv(r, g, b); return v >= 0.9 && s2 <= 0.12; }
+    : second === "black" ? () => false
+      : (r, g, b) => { const [h, s2, v] = hsv(r, g, b); return band(h) && s2 >= 0.6 && v >= 0.45; };
   return (r, g, b) => {
     if (light(r, g, b)) return accent;
     const value = luma([r, g, b]);
@@ -84,8 +89,9 @@ function frameCell(cx, cy, palette, rank) {
   if (radius > outer - 3) {
     // Twelve ticks, clockwise from the top, with a gap between them.
     const turn = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1, slot = Math.floor(turn * 12), within = turn * 12 - slot;
-    // Black cannot glow, so a black second color inverts the ring: a pale band whose ticks up to the rank are cut out in black.
-    if (palette.second === "black") return within < 0.1 || within > 0.9 ? GREY[6] : slot < rank ? BLACK : GREY[5];
+    // Black cannot glow, so a black second color inverts the ring: a pale band with wide pale gaps, whose ticks up to the rank
+    // are black and the rest mid grey. The band stays as visible at the top rank as at the bottom.
+    if (palette.second === "black") return within < 0.22 || within > 0.78 ? GREY[6] : slot < rank ? BLACK : GREY[4];
     if (within < 0.1 || within > 0.9) return rgb(FRAME);
     if (slot >= rank) return rgb(DIM);
     return palette.accent;
@@ -106,7 +112,7 @@ export async function composeProfileNftBadge({ imageBytes, artSpec } = {}) {
   // No transparent background came back, or almost nothing was drawn: do not mint it.
   if (raw.info.channels < 4 || coverage < 0.1 || filled > 0.9) fail("profile_nft_badge_cutout_failed");
   const light = palette.second === "black" ? 0 : cells.reduce((n, color) => n + (color === palette.accent ? 1 : 0), 0);
-  if (palette.second !== "black" && !light) fail("profile_nft_badge_light_missing");
+  if (palette.second !== "black" && light < MIN_LIGHT) fail("profile_nft_badge_light_missing");
   // The frame is drawn here on the coarse grid: disc in the first color, ring of rank ticks in the second.
   const size = GRID * SCALE, frame = Buffer.alloc(GRID * GRID * 3);
   for (let cy = 0; cy < GRID; cy++) for (let cx = 0; cx < GRID; cx++) frame.set(frameCell(cx, cy, palette, artSpec.creature_level), (cy * GRID + cx) * 3);
