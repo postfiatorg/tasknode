@@ -92,7 +92,7 @@ export function profileNftFace(publicSpec) {
 
 export function renderProfileNftArtPrompt(spec) {
   const publicSpec = publicProfileNftArtSpec(spec);
-  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nFACE (where skin shows): ${profileNftFace(publicSpec)}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
+  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
 }
 
 export async function createProfileNftArtSpec({ sourcePacket, env = process.env, fetchImpl = fetch, signal } = {}) {

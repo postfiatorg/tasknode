@@ -15,13 +15,16 @@ export const PROFILE_NFT_MOMENTUM = Object.freeze(["still", "building", "rapid",
 // are the brand colors; the figure palette is neutral so only they carry hue.
 export const PROFILE_NFT_BADGE = Object.freeze({
   grid: 64, scale: 16,
-  colors: Object.freeze({ red: "#e0161b", green: "#1f9e33", black: "#101013", blue: "#0b5cff", white: "#efefe9" }),
-  figure: Object.freeze([
-    "#08080a", "#1d1f24", "#33363d", "#4d5159", "#6c717b", "#9096a0", "#bcc1c9", "#e4e7ea",
-    "#3d2a22", "#6b4634", "#9a6a4c", "#c4946e", "#e3bd98",
-    "#4c5238", "#6f4630",
-  ]),
-  frame: "#08080a", outline: "#08080a", dim: "#33363d",
+  // The figure is drawn at this fraction of the rendered size so the disc shows around the head.
+  fit: 0.86,
+  // Fewest grid cells of the second color on the figure: enough to survive as a dot at 16 pixels.
+  minLight: 9,
+  colors: Object.freeze({ red: "#e0161b", green: "#1f9e33", black: "#08080a", blue: "#0b5cff", white: "#efefe9" }),
+  // A black disc is drawn dark grey with a paler rim so it can be seen on a dark page; a white disc is toned down so it does not glare.
+  discs: Object.freeze({ black: "#1d1f24", white: "#d9d9d1" }),
+  greys: Object.freeze(["#08080a", "#1d1f24", "#33363d", "#4d5159", "#767b85", "#a4a9b2", "#d6d9dd"]),
+  skin: Object.freeze(["#3d2a22", "#6b4634", "#9a6a4c", "#c4946e", "#e3bd98"]),
+  frame: "#08080a", dim: "#1d1f24",
 });
 
 // Gear is fixed per rank here, not written afresh by a model for each member,
@@ -38,7 +41,7 @@ export const PROFILE_NFT_RANK_GEAR = Object.freeze([
   "a long coat over armor, a tall rigid collar and a crown-like sensor band across the brow",
   "a commander's high collar, with two smaller identical copies of the same head behind the shoulders",
   "a machine torso with five jointed arms fanning out behind the head",
-  "a smooth faceless helm and a plain high mantle; nothing else",
+  "a smooth faceless black helm with a pale steel rim, a plain high mantle, and a halo of seven small round nodes in an arc around the head; the nodes are this rank's light",
 ]);
 // The fictional face is drawn from a hash of the approved art spec, never from
 // anything about the person, so the collection is varied without profiling anyone.
