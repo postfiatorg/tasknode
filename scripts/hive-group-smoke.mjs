@@ -355,10 +355,11 @@ try {
   const gate = (id, mode) => execFileSync("bash", ["-ec", 'source ops/hive-relay/runbook.sh; check_post "$1" "$2"', "bash", id, mode], { env:shellEnv, stdio:"pipe" });
   gate(post.eventIds[0], "dual");
   assert.throws(() => gate(post.eventIds[0], "owned"));
-  const lost = event(members[1], "Direct owned post before rollback fence");
+  const lost = event({key:randomBytes(32)}, "Direct owned post by a departed author before rollback fence");
   process.env.TASKNODE_HIVE_READ_RELAYS = [old, owned].join(",");
   const importDrain = () => execFileSync(process.execPath, ["scripts/hive-relay-import.mjs", owned], { env:process.env, input:JSON.stringify(lost), stdio:["pipe","pipe","pipe"] });
   importDrain(); importDrain();
+  assert.equal((await query("SELECT author_json->>'handle' AS handle FROM hive_group_messages WHERE id=$1",[lost.id])).rows[0].handle,lost.pubkey.slice(0,8));
   assert.equal((await query("SELECT channel_id FROM hive_group_messages WHERE id=$1", [lost.id])).rows[0].channel_id, channel.id);
   const verified = event(members[1], "A seeded exact signed ID");
   received.set(verified.id, verified);
@@ -409,6 +410,13 @@ try {
   assert.equal((await tick(false)).publish_attempts,5);
   assert.equal((await route(writer.accountId,"POST","/api/hive/group/messages",{event:refused})).status,409);
   assert.equal((await state()).publish_attempts,5);
+  const evidence = mkdtempSync(tmpdir()+"/hive-outbox-");
+  try {
+    const outboxGate = () => execFileSync("bash", ["-ec","source ops/hive-relay/runbook.sh; check_outbox"], {env:{...shellEnv,WORK:evidence},stdio:"pipe"});
+    assert.throws(outboxGate);
+    writeFileSync(evidence+"/reviewed-failed.ids",refused.id+"\n");
+    outboxGate();
+  } finally { rmSync(evidence,{recursive:true,force:true}); }
   const fresh = event(writer,"Fresh eligible traffic");
   for (let i=0;i<21;i++) {
     const held = await recordHiveGroupEvent({event:event(writer,"Previous eligible attempt "+i),channel,member:writer});
@@ -421,6 +429,16 @@ try {
   }}});
   assert.equal(sends,20); assert.ok(peak<=4);
   assert.equal((await query("SELECT delivery_state FROM hive_group_messages WHERE id=$1",[fresh.id])).rows[0].delivery_state,"delivered");
+  // Finish the two ordinary sends, then use the exact release setting for legacy rollback.
+  const localOnly = {fetchEvents:async()=>[],publish:async()=>old};
+  await runHiveGroupWorkerOnce({deps:localOnly});
+  const { DEFAULT_NOSTR_RELAYS } = await import("../server/hive-relay-config.js");
+  const rollbackEnv = { ...process.env, TASKNODE_HIVE_PUBLISH_RELAYS:DEFAULT_NOSTR_RELAYS.join(","), TASKNODE_HIVE_READ_RELAYS:DEFAULT_NOSTR_RELAYS.join(",") };
+  const outbound = [];
+  await runHiveGroupWorkerOnce({env:rollbackEnv,deps:{fetchEvents:async()=>[],publish:async(e,urls)=>{
+    outbound.push(...urls); return urls[0];
+  }}});
+  assert.deepEqual(outbound,[],"rollback must not replay unreceipted archive rows into legacy");
   console.log(JSON.stringify({ ok: true, relay: "local WebSocket Nostr fixture", database: "isolated Postgres", checks: ["signed shared feed", "wrong account and signature rejected", "relay ACK and durable retry", "late delivery cursor", "ten concurrent bot claims", "public-only context", "idle bot silence", "Flash/GLM model contracts", "outsider and forged relay events ignored", "Kimi scoped inbox", "atomic rollback and five reply retries", "duty completion proof", "public reply relay delivery", "revoked identity rejected"] }));
 } finally {
   await closePool();

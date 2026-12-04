@@ -1,65 +1,68 @@
-# Give Hive Chat a recoverable public relay
+# Hive Chat relay ownership decision
 
-Today Hive can show a member that their post was delivered even when an independent Nostr reader can no longer find it. The web feed keeps a signed copy in Postgres, but the public copy may have lived on just one relay, whose operator decides how long to keep it.
+**Authorize a staging rehearsal. Keep production on its current routes.** The proposed destination is a Post Fiat relay in Ashburn where anyone can read a public room, only approved authors can post, and Post Fiat can restore the signed history at the same address. These last two guarantees require control of the relay. Buying more copies from independent operators does not buy that control.
 
-**Decision.** Move public Hive Chat to one Post Fiat relay in Ashburn. Keep the original room roots, author keys and signed event IDs. Approve sole-relay operation only after the release owner sees a staging restore within 30 minutes and a full day of successful dual writes. Once the external mirrors stop receiving writes, a regional outage will queue new posts until the owned relay returns. Keep dual writes if that interruption is unacceptable.
+Hive Chat currently sends to Primal, nos.lol and Damus. As soon as one acknowledges a post, the web service marks it delivered. If that operator drops its copy, Hive’s feed can still show the signed reply from Postgres while another Nostr client finds nothing. This is a possible failure. The number of affected production replies is unknown.
 
-## What ownership buys
+### What would justify the move?
 
-The owned relay can restore signed history and restrict writers without holding anyone’s signing key. Keeping an external mirror permanently would preserve another read path, but every new post would still go to another operator under that operator’s retention policy. A second owned region would need independent storage and a tested replication and failover path. This release provisions one volume.
+The release lead starts with a read-only baseline, before seeding or rebroadcasting anything. Freeze the list of delivered public replies. Ask each legacy relay for those signed IDs twice and record the times. Count IDs with zero, one, two or three verified copies on each pass. Keep a separate unknown count for incomplete queries. Zero confirmed missing replies is the retention target; a reply seen at only one destination is vulnerable to that relay’s loss.
 
-The fixed infrastructure estimate is **$8.20/month** before egress, chargeable snapshots, off-host backups and drill resources. Fly lists $6.70/month for the always-on 1 GB shared Machine in Ashburn and $1.50/month for a 10 GB volume. [Fly resource pricing](https://fly.io/docs/about/pricing/)
-
-The transfer covers only public room events. Private Messages keep their NIP-17 inboxes and existing relays. Readers can verify the same BIP-340 signatures before and after the move. Enforcing a future post-quantum signature would require new keys and downgrade checks in both relays and readers. [Messages architecture](../wiki/architecture/nostr.md)
-
-## What “delivered” means at each step
-
-**OLD** is each room’s recorded relay list. The default is Primal, nos.lol and Damus. **OWN** is the permanent hostname of the new relay. Check the recorded lists before setting global overrides. A newly signed post points to the first read URL. Older signed hints and every room root keep their original values.
-
-| Publish to | Read from | When a new send becomes delivered |
+| Decision | Criterion | Action |
 | --- | --- | --- |
-| OLD | OLD | Any readable legacy relay acknowledges. |
-| OWN and OLD | OLD | OWN and at least one legacy relay acknowledge. |
-| OWN and OLD | OWN | The same two acknowledgements. Clients on either release can read the post. |
-| OWN | OWN | OWN acknowledges. |
+| Is better coverage enough? | The service owner needs copies but can rely on outside operators for admission and recovery. | If each reply has at least two copies, keep the legacy service. Otherwise evaluate requiring two acknowledgements and rebroadcasting missing signed IDs from Postgres. Recheck the same list before paying for new infrastructure. |
+| Does Hive need its own recovery and writer policy? | The owner requires a public address where Hive can restore history and revoke write access. This is the stated objective. | Rehearse the owned relay even if the baseline has no gaps. Use the baseline to size the transfer and distinguish pre-existing gaps from migration losses. |
+| Can one region be the sole destination? | The owner accepts the interruption and loss budgets below, and the rehearsal passes. | Move to owned-only after production verification. If independent reads must survive a regional outage, keep dual publishing and a legacy read route while planning a second owned region. |
 
-The API stores the signed post before sending it. Suppose OWN answers in 20 ms while all three legacy writes time out. During dual write, the sender still sees **pending**. The worker retries the same ID. When both sides acknowledge in a successful attempt, the sender gets a delivery sequence. A member can also bypass the API and post from a Nostr client. On OLD/OLD or OWN/OWN, the worker can mark that signed reply delivered because it just read it there. During dual write, the worker queues the reply until it can also publish it to the other side. A crash or a repeated API call can send the same ID twice. The immutable ID preserves one feed entry. [Delivery implementation](../../server/hive-group-worker.js)
+**Time to recover.** Allow 30 minutes from starting replacement volume provisioning through reading the last expected reply and verifying its signature. Record incident detection time separately.
 
-## Who may write
+**History at risk.** A post sent through Hive survives relay loss in Postgres. Someone using another Nostr client can publish directly to a relay. Until Hive imports that post, the relay may hold its only copy. With successful daily independent backups, losing the volume could lose up to 24 hours of unimported direct posts. A missed backup extends the exposure and blocks cutover.
 
-The operator approves a specific account **and** signing key. Every five minutes a read-only Postgres query intersects those approvals with current public, discoverable identities and linked wallets, excludes active blacklists, and checks the separate Hive Board key against the stored room. The result is a file of grants that expire within ten minutes. The gateway checks it on every EVENT, including on existing connections. With a healthy job, removing an approval takes effect within one refresh interval, normally five minutes. Once the new file replaces the old one, the member’s very next write is refused, even on an open socket. If renewal stops, the last grant expires within ten minutes of issue. The public directory cannot grant access. [Roster query](../../ops/hive-relay/roster.sql)
+### Cost and authority
 
-Members may sign kind 1 posts under known room roots. The board can also publish its root and replaceable kind 0 profile. The gateway verifies signatures, refuses expiration tags and budgets 30 writes per author per rolling minute. The underlying storage process listens only on loopback. An operator can seed a former member’s exact signed post there without giving that member public write access.
+Allow two calendar days in staging, including a 24-hour observation period. The release lead and relay operator each budget two active hours; the membership approver budgets half an hour. At an illustrative $75/hour that is $337.50 of staff time. The two-day base infrastructure cost is about $0.55 before backup, transfer and the temporary restore machine. The lead records actuals and the service owner signs a separate decision about production.
 
-Reading requires no account. Each address may open up to 16 gateway sockets, each using at most one of 32 SQLite readers. One address alone cannot reserve the whole pool. Several busy addresses can still exhaust it, so measure peak reads during the hold. Only the private listener exposes storage metrics. [Gateway](../../ops/hive-relay/gateway.mjs)
+Run the pinned nostr-rs-relay in a dedicated Fly app. The 1 GB Machine and 10 GB volume cost $8.20 per 30 days in Ashburn. For a monthly planning scenario, add $2 for 100 GB egress, $0.80 for 10 GB billable snapshots, $3 for off-host backup and drills, and two hours at $75. That gives **$164 per month**. Replace the assumptions with a storage quote, observed workload and the team’s on-call rate before approval. [Fly prices](https://fly.io/docs/about/pricing/)
 
-## Release gates
+### How a room moves
 
-Use the [operator runbook](../../ops/hive-relay/RUNBOOK.md) for the commands. Each routing change belongs in the environment’s canonical release config and rolls all ten Task Node process groups. The release owner records the operator and the evidence before advancing.
+A room root is the signed opening post that identifies the thread. Copy it and its signed replies without changing any ID. The Hive Board bot’s author profile can be updated: verify either its expected signature or a valid newer profile from the same author. Private Messages keep their encrypted inboxes and existing routes. Public events still use secp256k1 Schnorr signatures. Operating the relay can support later signature-format trials. Quantum resistance would require new author keys, reader verification and downgrade protection. [Messages architecture](../wiki/architecture/nostr.md)
 
-1. **Before changing any route**, inventory room roots and copy all published roots, delivered public posts and the newest published board profile per author. Verify the signed IDs through the public gateway. Check removal on an existing connection. Take a backup and restore it to a separate private volume. Outstanding historical expiration tags need an operator decision. Already-expired posts are excluded from export.
-2. **Before moving reads**, produce a fresh member post with receipts on both sides, drain the pending queue, then copy and verify a fresh Postgres manifest on OWN. Notify independent publishers. A post held exclusively on an external relay and never imported into Hive is outside that manifest.
-3. **Before ending dual writes**, hold for at least 24 hours including a daily backup and restore. Check the API’s room IDs and read URLs, then fetch the events from OWN. Have a second browser observe a new signed post in the same room. Check each governance root and reply. After the final switch, confirm a fresh owned-only receipt and read-back.
+| Phase | Publish to | Read from | When a new API post becomes delivered |
+| --- | --- | --- | --- |
+| Existing service | Legacy | Legacy | Any legacy relay acknowledges |
+| Add owned copy | Owned + legacy | Legacy | Owned and at least one legacy relay acknowledge |
+| Move readers | Owned + legacy | Owned | The same two acknowledgements |
+| Retire mirrors | Owned | Owned | Owned acknowledges |
 
-### If the owned relay must be rolled back
+Suppose the owned relay answers in 20 ms but no legacy relay answers. During either dual phase the API keeps the same signed post pending. The worker retries it with backoff. Three consecutive permanent refusals from a required side leave a failed post for review. A best-effort mirror would avoid the legacy acknowledgement dependency but could omit exactly the reply a legacy reader needs during the move.
 
-Two sources can contain posts the other has missed. Postgres holds the API outbox. The owned volume can hold a member’s direct Nostr reply that the polling worker has yet to import. Keep the volume and its hostname throughout recovery.
+### Tests that release each phase
 
-| Order | Change | Evidence needed for the next step |
+| Before… | Who checks | Evidence required |
 | --- | --- | --- |
-| 1. Broaden reads | Add the other side to the read list. Continue requiring a write on the side that was readable before the roll. | Every serving release reads both OWN and OLD. |
-| 2. Move publishers | Send new posts exclusively to OLD while readers still follow both. | No serving release requires an owned ACK. |
-| 3. Establish a cutoff | Fence writes on OWN, restart the fenced Machine, then export its committed events. Import the signed posts into Postgres against their original roots. | The volume export is complete, including direct posts. Keep the outbox for sends that were pending at the cutoff. |
-| 4. Remove OWN from reads | Copy the volume export and a fresh Postgres manifest to each legacy relay. Verify both manifests at each destination before narrowing reads. Repeat the final snapshot and verification after the roll. | Every legacy destination serves the same signed history. A missing volume, a refused event or an unreachable destination keeps both read routes in place until reconciled. |
+| Adding the owned publisher | Relay operator | Validate every stored room URL, including archived rooms. Seed all published roots, delivered replies and current bot profiles. Restore a production-sized backup to a separate volume. Retrieve 100% of the signed inventory within the recovery budget. |
+| Moving reads | Release lead | Verify the same fresh member reply through both destinations and both receipts in Postgres. Reconcile failed sends and drain pending ones. Notify independent publishers. A post never observed by Hive on any relay lies outside its export. |
+| Trusting the writer policy | Membership approver | Remove one approved account/key pair from the database. Its next API send must insert zero rows. Have the operator run the refresh job and verify refusal on the same open connection. A second approved writer can still post over the server’s reserved private connection when the public connections are occupied. An anonymous reader retrieves that post. |
+| Ending dual publishing | Release lead | Hold both publishers for at least 24 hours after moving reads. Complete a daily backup and restore. Read an opening post and a reply in each governance discussion. Verify the full inventory again and record peak readers, volume growth and full-copy time. Test an owned-only post and its receipt. |
+| Authorizing production | Service owner | Review the staging results, complete rollback, actual costs, on-call assignment and loss budget. Run the same gates on production before retiring its mirrors. |
 
-## Recovery evidence and limits
+### What happens when a member loses access?
 
-In the local container drill, an approved writer lost access on the same socket. Re-seeding seven signed events left former authors denied. A 126,976-byte SQLite online backup restored to a second volume, passed integrity checking and served eight manifest entries. Two local runs took 18 and 97 seconds. Between capture and backup, the board published a new profile. The verifier accepted that newer signature for the same author, as Nostr replaces kind 0 profiles. Roots and posts required exact IDs. Two independent legacy fixtures each served all ten owned events after rollback, including a direct post missing from both before the drain. [Reproducible drill](../../scripts/hive-relay-drill.mjs)
+The approver records a member’s account ID and signing key together. Task Node checks that approval, the public identity, its linked wallet and active blacklists before saving a send. The gateway, the service that accepts Nostr connections in front of storage, enforces the same policy using a short-lived file of public keys. Both its public and private connections allow at most 30 admitted writes per author in any rolling minute.
 
-The 30-minute target applies to restoring a snapshot and checking its signed contents. Rebuilding from individual posts has a different budget. At 150 ms between writes, 12,000 missing posts alone consume 30 minutes. The production count and seeded database size have yet to be measured. Record both in staging, together with daily growth and peak readers. Allow space for an online backup on the volume. Page on a failed backup or roster refresh, two failed minute probes or a pending post older than five minutes. Retain 14 days of Fly snapshots and store a daily SQLite backup independently.
+Every five minutes the operator’s scheduled job reads the database and replaces that file. For an urgent revocation the operator runs the job immediately. The API sees the database change first. Once the gateway has the new file, the removed key’s next write fails even on a connection opened yesterday. Room openings and closures use the same refresh. Until it runs, a new room can wait and a just-closed room can still accept a direct post.
 
-**Routine recovery has a smaller scope.** Each worker pass checks the newest posts separately, so repeatedly refused old posts cannot make a new reply wait behind the whole archive. Room roots and the current profile have their own repair attempts. The older-post cursor moves through indexed pages even when previous authors have lost write access. Automatic repair includes rooms closed within seven days. Private seed and full signed-ID verification cover archived rooms and historical policy rejections. Enumerating rooms and scanning the polling time window still consume database time.
+If refresh fails, the operator gets an alert. An independent monitor pages when the last success is ten minutes old. Twenty-five minutes after issue, the old file can authorize no more writes. An identity that expires earlier loses permission at its own expiry time.
 
-While an API or governance send awaits its ACK, a 15-second reservation usually keeps the worker from sending it again. If a process dies during that interval, the original signed event remains available for retry. Re-import leaves its first sequence and source intact. Fly grants the relay 30 seconds to shut down. The restore drill checks SQLite integrity before treating a recovered volume as readable. [Worker](../../server/hive-group-worker.js) · [History export](../../ops/hive-relay/history.sql)
+### Returning to legacy with both copies of history
 
-**Sign-off remains with the release owner.** The local drill proves transfer of a known fixture. Advance to owned-only writes when the staging record shows the full room count and byte size, signed-ID verification, a timed restore within budget, member removal on an open socket, and a new post visible to a second reader after the 24-hour hold. Until those entries exist, the measured evidence supports continued rehearsal.
+Postgres holds API posts. The owned relay can hold a direct reply that Postgres has never seen. Recover both before narrowing reads.
+
+1. **Give all readers a legacy path.** From owned-only, serve both read routes while keeping owned publishing. Once every serving instance offers both routes, move publishers to legacy. From the initial legacy-read phase, move directly to legacy publishing with both read routes.
+2. **Establish the cutoff.** When the last publisher has moved, freeze writes on the owned relay and restart it to flush storage. Export the committed events. Import direct replies into their original rooms.
+3. **Prove the handback.** Copy the frozen export and a fresh Postgres export to each legacy relay. Require each destination to serve both lists. Then narrow reads to legacy, verify again and remove the temporary routing settings. A refusing destination keeps both read routes and the owned volume in place.
+
+If Ashburn is unreachable, preserve the volume and queue API posts. Restore the last independent backup privately. Record which interval it does not cover. Declare recovery complete only after accounting for direct posts from that interval. Keep 14 days of volume snapshots alongside the daily independent backup. [Operator commands and sign-off record](../../ops/hive-relay/RUNBOOK.md)
+
+**Evidence in hand.** The local drill restored a 126,976-byte database and served all eight expected events. Two simulated legacy relays each served all ten entries in the later rollback drain, including a direct-only reply. This establishes the procedure on that fixture. The production-sized restore clock and public operators’ acceptance remain open. [Repeatable drill](../../scripts/hive-relay-drill.mjs)

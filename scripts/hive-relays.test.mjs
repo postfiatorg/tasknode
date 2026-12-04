@@ -105,3 +105,16 @@ esac
   await writeFile(env.VETTED_ROSTER, '{"alice":"bad"}');
   assert.throws(() => execFileSync("bash", ["ops/hive-relay/install-approvals.sh"], {env, stdio:"pipe"}));
 });
+
+test("an expired lease retries and a roster denial is a permanent destination refusal", async t => {
+  for (const [reason,permanent,status] of [
+    ["error: temporarily expired lease",false,"unavailable"],
+    ["error: temporarily frozen",false,"unavailable"],
+    ["blocked: roster",true,"rejected"],
+  ]) {
+    const url = await relayFixture(t,(socket,[,event]) => socket.send(JSON.stringify(["OK",event.id,false,reason])));
+    let result;
+    await assert.rejects(publishHiveEvent({id:"fixture"},[url],{onResult:(_,value)=>{result=value;}}),{status:503,permanent});
+    assert.equal(result,status);
+  }
+});

@@ -40,11 +40,28 @@ test "$(curl -fsS "${TN_HTTP%/}/api/hive/group" | jq -er .channel.botPubkey)" = 
 export HIVE_BOARD_PUBKEY
 snapshot
 jq -se 'all(.[]; all(.tags[]; .[0]!="expiration"))' "$WORK/history.jsonl"
+# Baseline before the first copy. No writes or receipt recording on these passes.
+jq -c 'select(.kind==1)' "$WORK/history.jsonl" > "$WORK/baseline.jsonl"
+expected=$(wc -l < "$WORK/baseline.jsonl")
+test "$expected" -gt 0
+IFS=, read -ra legacy <<< "$OLD"
+for pass in 1 2; do
+  for i in "${!legacy[@]}"; do
+    log="$WORK/baseline-$pass-$i"
+    date -u > "$log.time"
+    if ! HIVE_RECORD_VERIFIED=false ops verify "${legacy[i]}" < "$WORK/baseline.jsonl" > "$log.summary" 2> "$log.missing"; then
+      # Only a completed verification can establish absence. A transport failure is unknown.
+      test -s "$log.summary" && jq -e --argjson n "$expected" '.checked==$n and .failed>0' "$log.summary" >/dev/null || exit 1
+    fi
+  done
+done
 fly apps create "$RELAY_APP" --org "$ORG"
 fly volumes create hive_events -a "$RELAY_APP" --region iad --size 10 --scheduled-snapshots --snapshot-retention 14
 relay_deploy
 fly ips list -a "$RELAY_APP"
 ```
+
+For each pass, count distinct destinations with a missing record for each manifest ID. Three minus that count is the number of verified legacy copies. Compare both passes, including IDs seen at only one relay and IDs absent from all three. Keep uncompleted queries as unknown and repeat them before making a retention claim.
 
 Proceed when every room has the recorded legacy route, both initial overrides are unset, and the **new** app has no public IP. If routes differ, record a transition for each room before using global overrides. Resolve outstanding unexpired historical expiration tags before promising durable history. Choose the permanent DNS name before signing new thread hints.
 
@@ -119,7 +136,7 @@ Kind 1 requires an exact ID. For a superseded kind 0 the CLI also accepts a vali
 
 ## Switch routing
 
-Before **each** phase, put its exact publish and read lists in the `[env]` section of the canonical release config as `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS`. For every owned publish phase also set `TASKNODE_HIVE_OWN_RELAY` to the exact public OWN URL and `TASKNODE_HIVE_RELAY_APP` to the dedicated relay app name. Both apps must share a Fly private network. Task Node connects to the app’s private IPv6 port 8082 for EVENT only. Verify an API post there while the public test lane is at its connection ceiling. Readers and receipt keys use the public URL. Approve and land that config in the source used for routine releases. Ensure neither setting has a conflicting Fly secret. The helper verifies the local file against HEAD, its app name and both values before deploying the approved image. All ten process groups roll. Check release completion and per-Machine configuration; the single API response in `check_reads` only checks the served room list and original root IDs. `catch_up` separately verifies the relay contents.
+Before **each** phase, put its exact publish and read lists in the `[env]` section of the canonical release config as `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS`. For every owned publish phase also set `TASKNODE_HIVE_OWN_RELAY` to the exact public OWN URL and `TASKNODE_HIVE_RELAY_APP` to the dedicated relay app name. Both apps must share a Fly private network. Task Node connects to the app’s private IPv6 port 8082 for EVENT only. Verify an API post there while the public test lane is at its connection ceiling. Readers and receipt keys use the public URL. Approve and land that config in the source used for routine releases. Check all four settings for conflicting Fly secrets. The helper verifies the local file against HEAD, its app name and both values before deploying the approved image. All ten process groups roll. Check release completion and per-Machine configuration; the single API response in `check_reads` only checks the served room list and original root IDs. `catch_up` separately verifies the relay contents.
 
 ```bash
 phase "$DUAL" "$OLD"
@@ -167,3 +184,8 @@ check_reads "$OLD"
 ```
 
 The persistent write fence applies to existing connections. Restarting the single fenced Machine finishes the storage handoff before the database export. Keep reads on the union during this step. The export includes direct posts the polling worker missed. The importer verifies signatures, matches canonical roots, and idempotently records the posts in Postgres. Every recorded legacy target must return the signed IDs from the owned drain and a fresh Postgres snapshot. A refusing relay leaves rollback open. If OWN is unreachable, preserve the volume, restore and reconcile the missing interval before declaring the drain complete. Preserve the fenced relay until the rollback owner signs off. A future cutover must refresh the live lease and explicitly remove /data/policy/frozen after the inventory and recovery checks.
+
+
+## Staging sign-off record
+
+Use one release record for the rehearsal. Enter the release lead, relay operator, membership approver, dates and staff hours. Attach the pre-deploy report, room inventory, counts missing per legacy relay, approved config revision, image digest and both transfer manifests. Record detection time separately from provisioning, restore and signed read-back. Include the revocation latency, public and private connection checks, two-sided and owned-only receipts, queue dispositions, peak readers, growth, complete monthly cost and rollback result. The service owner records the production decision after reviewing these measurements.

@@ -144,7 +144,10 @@ async function repairPrimaryCopies(channel, publish, profile) {
   for (const event of structural) {
     if (!recent.rows.some(row => row.event_id === event.id)) events.set(event.id, event);
   }
-  await publishBatch([...events.values()], event => publish(event, [primary]).catch(() => {}));
+  await publishBatch([...events.values()], async event => {
+    try { await publish(event, [primary]); }
+    catch { /* The recorded outcome determines when this event can be repaired. */ }
+  });
 }
 
 async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, repairPrimary, profile }) {
