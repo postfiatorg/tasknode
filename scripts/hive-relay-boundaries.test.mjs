@@ -223,6 +223,7 @@ test("S5/S9 room gate, environment binding and release provenance", async t => {
   bash("git init -q && git add staging.toml && git -c user.name=fixture -c user.email=fixture@example.org commit -qm fixture");
   const fly = 'fly() { echo "$*" >> fly-calls; }; ';
   bash(fly+'phase writes reads; relay_deploy');
+  assert.throws(() => bash(fly+'OWN=wss://owned.example.org phase writes reads'), /private transport mapping/);
   const calls = await readFile(dir+"/fly-calls","utf8");
   assert.ok(calls.includes("deploy -a staging-fixture -c staging.toml --image release-image --strategy rolling"));
   assert.ok(calls.includes("deploy . -c ops/hive-relay/fly.toml -a relay-fixture --ha=false --no-public-ips"));
@@ -388,4 +389,146 @@ test("a reader that misses two heartbeat replies releases its slot", async t => 
   }
   const closed = once(client,"close",{signal});
   peer.ping(); await closed;
+});
+
+test("public room refusals count as policy denials while private sends can wait for refresh", async t => {
+  const { admission } = await import("../ops/hive-relay/gateway.mjs");
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const directory = await mkdtemp("/tmp/hive-room-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const reply = signed(1);
+  await writeFile(directory + "/roster.json", JSON.stringify({ until: 200, roots: [], authors: { [reply.pubkey]: 200 } }));
+  const check = admission(directory, () => 100000);
+  assert.equal(check(reply), "blocked: room");
+  assert.match(check(reply, true), /^error: temporarily/);
+});
+
+test("subscription controls share a rolling minute and validate CLOSE before forwarding", async () => {
+  const { subscriptionAllowance } = await import("../ops/hive-relay/gateway.mjs");
+  let time = 0;
+  const allow = subscriptionAllowance(() => time);
+  for (const frame of [["CLOSE"], ["CLOSE", ""], ["CLOSE", 1], ["CLOSE", "x", {}], ["CLOSE", "x".repeat(65)]]) {
+    assert.equal(allow(frame), false);
+  }
+  assert.ok(allow(["CLOSE", "x".repeat(64)]));
+  time = 30000;
+  for (let i = 1; i < 60; i++) assert.ok(allow(["REQ", "room", { limit: 1 }]));
+  assert.equal(allow(["CLOSE", "room"]), false);
+  time = 60000;
+  assert.ok(allow(["CLOSE", "room"]));
+  assert.equal(allow(["REQ", "room", {}]), false);
+});
+
+test("one network bucket covers a public IPv6 prefix and mapped IPv4 has its IPv4 allowance", async () => {
+  const { sourceBucket } = await import("../ops/hive-relay/gateway.mjs");
+  const bucket = sourceBucket("2001:db8:0:3::1");
+  assert.equal(sourceBucket("2001:0DB8:0000:3:7:6:5:4"), bucket);
+  assert.notEqual(sourceBucket("2001:db8:0:4::1"), bucket);
+  assert.equal(sourceBucket("2001::1:2"), sourceBucket("2001:0:0:0:f::1"));
+  assert.equal(sourceBucket("::ffff:c000:201"), sourceBucket("192.0.2.1"));
+  assert.notEqual(sourceBucket("192.0.2.2"), sourceBucket("192.0.2.1"));
+  assert.equal(sourceBucket("invalid"), null);
+});
+
+test("a single private publisher can use the reserved connection ceiling", async t => {
+  const { publicGateway } = await import("../ops/hive-relay/gateway.mjs");
+  const storage = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(storage, "listening");
+  const gateway = publicGateway({ upstream: "ws://127.0.0.1:" + storage.address().port, writeOnly: true, maxConnections: 17 });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const url = "ws://127.0.0.1:" + gateway.address().port;
+  const clients = [];
+  t.after(async () => {
+    for (const ws of [...clients, ...storage.clients]) ws.terminate();
+    await Promise.all([gateway, storage].map(server => new Promise(resolve => server.close(resolve))));
+  });
+  for (let i = 0; i < 17; i++) {
+    const ws = new WebSocket(url);
+    clients.push(ws);
+    await once(ws, "open");
+  }
+  await assert.rejects(once(new WebSocket(url), "open"), /429/);
+});
+
+test("rollback drain discards partial files and preserves the previous completed export on failure", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, writeFile, rm, access } = await import("node:fs/promises");
+  const dir = await mkdtemp("/tmp/hive-drain-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(dir + "/owned.next", "partial");
+  await writeFile(dir + "/owned.jsonl", "previous");
+  const run = fail => execFileSync("bash", ["-ec", `source ops/hive-relay/runbook.sh
+    fly() {
+      case "$*" in
+        *'rm -f /data/backup/owned.jsonl'*) rm -f "$WORK/remote" ;;
+        *'database.sh drain'*) echo complete > "$WORK/remote" ;;
+        *'sftp get'*) test ! -e "$WORK/owned.next" || return 20
+          if [[ $FAIL = yes ]]; then touch "$WORK/owned.next"; return 21; fi
+          cp "$WORK/remote" "$WORK/owned.next" ;;
+      esac
+    }
+    drain_owned`], { env: { ...process.env, WORK: dir, RELAY_APP: "fixture", RELAY_MACHINE: "fixture", FAIL: fail } });
+  assert.throws(() => run("yes"), error => error.status === 21);
+  await assert.rejects(access(dir + "/remote"), { code: "ENOENT" });
+  await assert.rejects(access(dir + "/owned.next"), { code: "ENOENT" });
+  assert.equal(await readFile(dir + "/owned.jsonl", "utf8"), "previous");
+  run("no");
+  assert.equal(await readFile(dir + "/owned.jsonl", "utf8"), "complete\n");
+  await assert.rejects(access(dir + "/remote"), { code: "ENOENT" });
+});
+
+test("the documented heartbeat accepts a fresh symlink and ages out its target", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, writeFile, rm, symlink, utimes } = await import("node:fs/promises");
+  const dir = await mkdtemp("/tmp/hive-heartbeat-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const line = (await file("RUNBOOK.md")).split("\n").find(line => line.includes("find ") && line.includes("last-success"));
+  const command = line.slice(line.indexOf("test -n")).replace("/monitor/hive/last-success", '"$WORK/link"');
+  const probe = () => execFileSync("bash", ["-c", command], { env: { ...process.env, WORK: dir } });
+  await writeFile(dir + "/target", "");
+  await symlink(dir + "/target", dir + "/link");
+  probe();
+  await utimes(dir + "/target", 1, 1);
+  assert.throws(probe);
+  await rm(dir + "/target");
+  assert.throws(probe);
+});
+
+test("default transport and routing require no relay application", async () => {
+  const { DEFAULT_NOSTR_RELAYS, ownedWriteTransport, repairsOwnedPrimary, requiresHiveApproval } = await import("../server/hive-relay-config.js");
+  const { read, publish } = hiveRelayLists(undefined, {});
+  assert.deepEqual(read, DEFAULT_NOSTR_RELAYS);
+  assert.deepEqual(publish, DEFAULT_NOSTR_RELAYS);
+  assert.equal(ownedWriteTransport({}), null);
+  assert.equal(repairsOwnedPrimary(publish, {}), false);
+  assert.equal(requiresHiveApproval(publish, {}), false);
+});
+
+test("gateway forwards an ordinary unsubscribe and closes an invalid one locally", async t => {
+  const { publicGateway } = await import("../ops/hive-relay/gateway.mjs");
+  const storage = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(storage, "listening");
+  const forwarded = [];
+  storage.on("connection", ws => ws.on("message", data => {
+    forwarded.push(JSON.parse(data));
+    ws.send("[]");
+  }));
+  const gateway = publicGateway({ upstream: "ws://127.0.0.1:" + storage.address().port });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const ws = new WebSocket("ws://127.0.0.1:" + gateway.address().port);
+  t.after(async () => {
+    ws.terminate();
+    for (const peer of storage.clients) peer.terminate();
+    await Promise.all([gateway, storage].map(server => new Promise(resolve => server.close(resolve))));
+  });
+  await once(ws, "open");
+  const received = once(ws, "message", {signal:AbortSignal.timeout(2000)});
+  ws.send(JSON.stringify(["CLOSE","room"]));
+  await received;
+  const closed = once(ws, "close", {signal:AbortSignal.timeout(2000)});
+  ws.send(JSON.stringify(["CLOSE","x".repeat(65)]));
+  await closed;
+  assert.deepEqual(forwarded, [["CLOSE","room"]]);
 });

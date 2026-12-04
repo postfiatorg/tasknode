@@ -20,8 +20,8 @@ env = config["env"]
 if (config["app"], env.get("TASKNODE_HIVE_PUBLISH_RELAYS"), env.get("TASKNODE_HIVE_READ_RELAYS")) != tuple(x or None for x in sys.argv[2:5]):
     sys.exit("release config must contain this app, write list and read list")
 own, app = sys.argv[5:]
-if own and own in sys.argv[3].split(",") and (env.get("TASKNODE_HIVE_OWN_RELAY"), env.get("TASKNODE_HIVE_RELAY_APP")) != (own, app):
-    sys.exit("owned publish phase requires the reviewed private transport mapping")
+if own and sys.argv[3] and (env.get("TASKNODE_HIVE_OWN_RELAY"), env.get("TASKNODE_HIVE_RELAY_APP")) != (own, app):
+    sys.exit("keep the private transport mapping through every nondefault phase")
 if not sys.argv[3] and any(k in env for k in ("TASKNODE_HIVE_OWN_RELAY","TASKNODE_HIVE_RELAY_APP")):
     sys.exit("remove the private transport mapping in the default phase")
 PY
@@ -44,16 +44,23 @@ private_seed() (
 catch_up() {
   snapshot && private_seed && HIVE_RECORD_VERIFIED=true ops verify "$OWN" < "$WORK/history.jsonl"
 }
-drain_owned() {
+drain_owned() (
+  cleanup_drain() {
+    local result=$?
+    rm -f -- "$WORK/owned.next" || result=1
+    fly ssh console -a "$RELAY_APP" -C "rm -f /data/backup/owned.jsonl" || result=1
+    exit "$result"
+  }
+  trap cleanup_drain EXIT
+  rm -f -- "$WORK/owned.next" || exit 1
   # The persistent fence also applies to already-open sockets. Restart flushes in-flight
   # upstream writes before the SQLite snapshot. The active routing still reads both sets.
   fly ssh console -a "$RELAY_APP" -C "touch /data/policy/frozen" &&
     fly machine restart "${RELAY_MACHINE:?}" -a "$RELAY_APP" &&
     fly ssh console -a "$RELAY_APP" -C "sh -ec '/opt/hive/database.sh drain > /data/backup/owned.jsonl'" &&
     fly ssh sftp get -a "$RELAY_APP" /data/backup/owned.jsonl "$WORK/owned.next" &&
-    fly ssh console -a "$RELAY_APP" -C "rm -f /data/backup/owned.jsonl" &&
     test -s "$WORK/owned.next" && mv "$WORK/owned.next" "$WORK/owned.jsonl"
-}
+)
 backfill_legacy() {
   local target failed=0
   local -a legacy

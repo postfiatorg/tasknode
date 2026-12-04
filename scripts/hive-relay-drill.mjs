@@ -93,7 +93,6 @@ try {
   privateSeed(owned);
   assert.equal((await ack(socket,post(former,"Still removed"))).accepted,false);
   assert.equal((await ack(socket,sign(key,1059,"fixture"))).accepted,false);
-  assert.equal((await ack(socket,sign(key,0,"{}",[["expiration","4000000000"]]))).accepted,false);
   const newer = sign(key,0,'{"name":"Board"}',[],now+1);
   assert.equal((await ack(socket,newer)).accepted,true);
   assert.equal(ops("copy",owned.url,lines(history)).copied,0);
@@ -105,6 +104,9 @@ try {
   docker("cp",owned.container+":/data/backup/hive.db",backup);
   docker("exec",owned.container,"/opt/hive/database.sh","cleanup");
   assert.equal(execFileSync("sqlite3",["-readonly",backup,"PRAGMA integrity_check"],{encoding:"utf8"}).trim(),"ok");
+  const afterRestart = await socketFor(owned.url);
+  assert.equal((await ack(afterRestart,sign(key,0,"{}",[["expiration","4000000000"]]))).accepted,false);
+  afterRestart.terminate();
   const restoreStarted = performance.now();
   const restored = await boot("restore",backup);
   docker("exec",restored.container,"/opt/hive/database.sh","integrity");

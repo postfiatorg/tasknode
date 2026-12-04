@@ -36,7 +36,7 @@ export function admission(directory, now = Date.now) {
         if (!verifyEvent(event)) return "invalid: signature";
       } else {
         const rootId = event.tags.find(tag => tag[0] === "e" && tag[3] === "root")?.[1];
-        if (!knownRoot(rootId)) return "error: temporarily inactive room";
+        if (!knownRoot(rootId)) return repair ? "error: temporarily inactive room" : "blocked: room";
         validateHiveGroupEvent(event, { rootId, now: now() });
       }
       const recent = (quotas.get(event.pubkey) || []).filter(time => time > second - 60);
@@ -46,6 +46,44 @@ export function admission(directory, now = Date.now) {
     } catch (error) {
       return error.message === "hive_group_signature_or_room_invalid" ? "invalid: signature" : "invalid: event";
     }
+  };
+}
+
+// Fly supplies the client address on the public listener. Count IPv4 hosts
+// individually and the first 64 bits of an IPv6 network as one source.
+export function sourceBucket(address) {
+  const family = typeof address === "string" && isIP(address);
+  if (family === 4) return address;
+  if (family !== 6) return null;
+  const host = address.split("%")[0];
+  const canonical = new URL(`http://[${host}]/`).hostname.slice(1, -1);
+  const [left, right] = canonical.split("::");
+  const prefix = left ? left.split(":") : [];
+  if (right !== undefined) {
+    const suffix = right ? right.split(":") : [];
+    prefix.push(...Array(8 - prefix.length - suffix.length).fill("0"), ...suffix);
+  }
+  if (prefix.slice(0, 6).join(":") === "0:0:0:0:0:ffff") {
+    return prefix.slice(6).flatMap(word => {
+      const value = Number.parseInt(word, 16);
+      return [value >> 8, value & 255];
+    }).join(".");
+  }
+  return prefix.slice(0, 4).join(":") + "::/64";
+}
+
+export function subscriptionAllowance(now = Date.now) {
+  const recent = [];
+  return frame => {
+    const [type, id] = frame;
+    if (type !== "REQ" && type !== "CLOSE") return false;
+    if (typeof id !== "string" || !id.length || Buffer.byteLength(id) > 64) return false;
+    if (type === "CLOSE" ? frame.length !== 2 : frame.length < 3) return false;
+    const time = now();
+    while (recent.length && recent[0] <= time - 60000) recent.shift();
+    if (recent.length >= 60) return false;
+    recent.push(time);
+    return true;
   };
 }
 
@@ -90,13 +128,14 @@ export function publicGateway({ directory, upstream = backend, behindFly = false
     } catch { res.writeHead(503).end(); }
   });
   http.on("upgrade", (req, socket, head) => {
-    const ip = (behindFly && req.headers["fly-client-ip"]) || req.socket.remoteAddress;
-    if (req.url !== "/" || !isIP(ip || "") || (counts.get(ip) || 0) >= 16 || sockets.clients.size >= maxConnections) {
+    const ip = sourceBucket((behindFly && req.headers["fly-client-ip"]) || req.socket.remoteAddress);
+    if (req.url !== "/" || !ip || (counts.get(ip) || 0) >= (writeOnly ? maxConnections : 16) || sockets.clients.size >= maxConnections) {
       socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n"); return;
     }
     sockets.handleUpgrade(req, socket, head, client => {
       counts.set(ip, (counts.get(ip) || 0) + 1);
       const peer = new WebSocket(upstream, { maxPayload: 131072, handshakeTimeout: 3000 });
+      const allowSubscription = subscriptionAllowance();
       let stopped = false, missedPongs = 0;
       const stop = () => { stopped = true; client.terminate(); peer.terminate(); };
       client.once("close", () => {
@@ -127,12 +166,12 @@ export function publicGateway({ directory, upstream = backend, behindFly = false
           if (budget.blocked(ip)) return stop();
           const reason = check(frame[1], writeOnly);
           if (reason) {
-            if (reason === "invalid: signature" || (!writeOnly && !reason.startsWith("error: temporarily"))) budget.reject(ip);
+            if (!writeOnly || reason === "invalid: signature") budget.reject(ip);
             if (reason === "invalid: signature" || budget.blocked(ip)) return stop();
             const id = typeof frame[1]?.id === "string" ? frame[1].id.slice(0, 64) : "";
             return send(client, JSON.stringify(["OK", id, false, reason]));
           }
-        } else if (writeOnly || !["REQ", "CLOSE"].includes(frame[0])) return stop();
+        } else if (writeOnly || !allowSubscription(frame)) return stop();
         send(peer, JSON.stringify(frame));
       });
     });

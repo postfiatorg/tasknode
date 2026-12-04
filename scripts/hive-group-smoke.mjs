@@ -2,6 +2,7 @@ import { getOrCreateEmailAccount, getOrCreateProviderAccount } from "../server/r
 import { resolveOrCreateWalletLoginAccount } from "../server/repositories/wallet-accounts.js";
 import { setAccountHiveHandle, setAccountProfileVisibility } from "../server/repositories/account-profiles.js";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
@@ -73,6 +74,24 @@ async function route(accountId, method, path, body) {
 }
 try {
   await migrateDatabase();
+  // Upgrade populated pre-178 tables in an isolated schema on this disposable database.
+  await transactionCommand(async () => {
+    await query("CREATE SCHEMA migration_fixture");
+    await query("SET LOCAL search_path TO migration_fixture, public");
+    const apply = name => query(readFileSync("server/db/migrations/" + name, "utf8"));
+    await apply("139_hive_group_chat.sql");
+    await apply("177_hive_relay_results.sql");
+    await query("INSERT INTO hive_group_channels(id,root_event,bot_pubkey,metadata_event,relays) VALUES('room','{}','board','{}','[]')");
+    await query(`INSERT INTO hive_group_messages(id,channel_id,author_pubkey,event_json,delivery_state)
+      SELECT state,'room','writer',jsonb_build_object('content',state),state FROM unnest(ARRAY['pending','delivered']) state`);
+    await query("INSERT INTO hive_relay_publish_results(event_id,relay_url,last_result,attempts) VALUES('pending','fixture','timeout',9)");
+    await apply("178_hive_writer_policy.sql");
+    assert.equal((await query("SELECT count(*)::int n FROM hive_relay_approvals")).rows[0].n, 0);
+    assert.equal((await query("SELECT count(*)::int n FROM hive_group_messages WHERE event_json->>'content'=delivery_state AND permanent_rejections=0")).rows[0].n, 2);
+    assert.equal((await query("SELECT attempts::int FROM hive_relay_publish_results WHERE last_result='timeout' AND permanent_rejections=0")).rows[0].attempts, 9);
+    assert.ok((await query("SELECT to_regclass('migration_fixture.hive_group_messages_fair_outbox') IS NOT NULL AS present")).rows[0].present);
+    await query("DROP SCHEMA migration_fixture CASCADE");
+  });
   await query("TRUNCATE hive_group_channels CASCADE");
   for (const table of ["app_accounts", "account_linked_wallets", "account_nostr_identities"]) await query(`DELETE FROM ${table} WHERE account_id=ANY($1::text[])`, [members.map(member => member.accountId)]);
   channel = await ensureHiveGroupChannel();
@@ -187,6 +206,23 @@ try {
   const dutyResult = { roundId: round.id, dutyId: round.duties_json[0].id, outcome: "completed", reason: "The inbox item should be closed by a durable public response." };
   await assert.rejects(command(["duty-result"], "false-completion", { dispatch: () => recordDutyResult(dutyResult, { computeDuties }) }), { status: 409 });
   const reply = ["hive-reply", inbox[0].id, "--message", "@lichen I checked the board. Please provide the task ID so the sync issue can be traced.", "--outcome", "resolved"];
+  const setRoutes = urls => query("UPDATE hive_group_channels SET relays=$2 WHERE id=$1", [channel.id, JSON.stringify(urls)]);
+  const { postGovernanceMessageToHiveChat } = await import("../server/hive-governance-chat-post.js");
+  const messageCount = async () => (await query("SELECT count(*)::int n FROM hive_group_messages")).rows[0].n;
+  const beforeUnavailable = await messageCount();
+  await setRoutes(["wss://bad.internal"]);
+  for (const override of ["TASKNODE_HIVE_READ_RELAYS", "TASKNODE_HIVE_PUBLISH_RELAYS"]) {
+    process.env[override] = relayUrl;
+    try {
+      const unavailable = await route(members[0].accountId, "POST", "/api/hive/group/messages", {event:first});
+      assert.equal(unavailable.status,503);
+      assert.deepEqual(await postGovernanceMessageToHiveChat({content:"Room route unavailable"}), {posted:false, reason:"channel_not_ready"});
+      await assert.rejects(command(reply), { status:503, message:"hive_group_starting" });
+    } finally { delete process.env[override]; }
+  }
+  assert.equal(await messageCount(), beforeUnavailable);
+  assert.equal((await listHiveGroupEscalations([board])).length,1);
+  await setRoutes([relayUrl]);
   await assert.rejects(command(reply, "rollback", { dispatch: async argv => { await dispatchBoardAgent(argv); throw new Error("fixture_transaction_failure"); } }), { message: "fixture_transaction_failure" });
   assert.equal((await listHiveGroupEscalations([board])).length, 1, "failed command cannot close inbox or leak reply");
   const responses = await Promise.all(Array.from({ length: 5 }, () => command(reply, "reply-once")));
@@ -219,9 +255,7 @@ try {
   assert.equal((await listHiveGroupMessages()).some(row => row.id === outsideRoot.id), false);
   const { createHiveGroupChannel, updateHiveGroupChannelStatus, recordHiveGroupEvent } = await import("../server/repositories/hive-group.js");
   const { getNostrWellKnownDirectory } = await import("../server/repositories/nostr-messages.js");
-  const { postGovernanceMessageToHiveChat } = await import("../server/hive-governance-chat-post.js");
   const { execFileSync } = await import("node:child_process");
-  const { readFileSync } = await import("node:fs");
   const old = relayUrl, owned = refusingUrl;
   const acceptedIds = new Set();
   refusingRelay.removeAllListeners("connection");
@@ -410,6 +444,46 @@ try {
   assert.equal((await tick(false)).publish_attempts,5);
   assert.equal((await route(writer.accountId,"POST","/api/hive/group/messages",{event:refused})).status,409);
   assert.equal((await state()).publish_attempts,5);
+  // Same database approval, stale gateway roster. Advance each scheduled retry without sleeping.
+  process.env.TASKNODE_HIVE_PUBLISH_RELAYS = owned;
+  process.env.TASKNODE_HIVE_READ_RELAYS = owned;
+  const newlyApprovedPost = event(writer, "New approval awaiting its first roster refresh");
+  const ownedRoute = await ensureHiveGroupChannel();
+  const { deliverHiveGroupMessage } = await import("../server/hive-group-worker.js");
+  let newRow = await recordHiveGroupEvent({event:newlyApprovedPost,channel:ownedRoute,member:writer});
+  const staleRoster = async () => { throw Object.assign(new Error("blocked: roster"), { permanent:true }); };
+  for (const seconds of [15,30,60,120,240]) {
+    // Two workers observing one due row must advance the rejection streak only once.
+    const attempts = await Promise.all([1, 2].map(() => deliverHiveGroupMessage(newRow, ownedRoute, {publish:staleRoster})));
+    assert.equal(attempts[0].publish_attempts, newRow.publish_attempts + 1);
+    assert.equal(attempts[1].publish_attempts, attempts[0].publish_attempts);
+    newRow = attempts[0];
+    assert.equal(newRow.delivery_state,"pending");
+    const delay = Date.parse(newRow.next_publish_at) - Date.now();
+    assert.ok(delay > seconds * 1000 - 2000 && delay <= seconds * 1000 + 100);
+  }
+  newRow = await deliverHiveGroupMessage(newRow, ownedRoute);
+  assert.equal(newRow.delivery_state,"delivered");
+  assert.ok(acceptedIds.has(newlyApprovedPost.id));
+  delete process.env.TASKNODE_HIVE_PUBLISH_RELAYS;
+  delete process.env.TASKNODE_HIVE_READ_RELAYS;
+  for (const mutation of [
+    () => query("INSERT INTO account_blacklist(id,account_id,reason_code) VALUES(gen_random_uuid()::text,$1,'fixture')",[writer.accountId]),
+    () => query("INSERT INTO account_blacklist(id,account_id,wallet_addresses,reason_code) VALUES(gen_random_uuid()::text,'other',$1,'fixture')",[["rFixturelichen"]]),
+    () => query("UPDATE account_nostr_identities SET source_wallet_address='rFixtureOld' WHERE account_id=$1",[writer.accountId]),
+  ]) {
+    await assert.rejects(transactionCommand(async () => {
+      const held = await recordHiveGroupEvent({event:event(writer,"Pending before eligibility change"),channel,member:writer});
+      await mutation();
+      const disallowed = event(writer,"Ineligible legacy identity");
+      const reported = await route(writer.accountId,"POST","/api/hive/group/messages",{event:disallowed});
+      assert.equal(reported.status,403);
+      await runHiveGroupWorkerOnce({deps:{fetchEvents:async()=>[{event:disallowed,relay:old}],publish:async()=>old}});
+      assert.equal((await query("SELECT id FROM hive_group_messages WHERE id=$1",[disallowed.id])).rowCount,0);
+      assert.equal((await query("SELECT delivery_state FROM hive_group_messages WHERE id=$1",[held.id])).rows[0].delivery_state,"failed");
+      throw new Error("restore fixture writer");
+    }), /restore fixture writer/);
+  }
   const evidence = mkdtempSync(tmpdir()+"/hive-outbox-");
   try {
     const outboxGate = () => execFileSync("bash", ["-ec","source ops/hive-relay/runbook.sh; check_outbox"], {env:{...shellEnv,WORK:evidence},stdio:"pipe"});

@@ -97,10 +97,10 @@ On a separate monitoring host, expose the last-success timestamp read-only at th
 
 ```cron
 MAILTO=relay-oncall@example.org
-* * * * * test -n "$(find /monitor/hive/last-success -type f -mmin -10 -print -quit 2>/dev/null)" || { echo 'Hive roster heartbeat missing or over ten minutes old'; exit 1; }
+* * * * * test -n "$(find -L /monitor/hive/last-success -type f -mmin -10 -print -quit 2>/dev/null)" || { echo 'Hive roster heartbeat missing or over ten minutes old'; exit 1; }
 ```
 
-Run the installer after each approved change. Verify a removed account is denied by the API immediately and by the gateway on an existing connection after refresh. Refresh on room open and close. Until the next refresh, a newly active room can wait up to five minutes and a just-closed room can still accept direct posts. Only the private writer can repair recently closed rooms through the gateway. If refresh stops, existing grants expire within 25 minutes, earlier for expiring identities. Install the previous reviewed map and refresh to undo an erroneous approval change.
+For every approval addition or removal, run `ops/hive-relay/install-approvals.sh && ops/hive-relay/refresh-roster.sh` with the respective approval and refresh roles. Confirm that both succeed. A newly approved send on an owned route has six scheduled attempts before a definitive refusal parks it. With backoff, the sixth attempt is at least 7 minutes 45 seconds after the first. A still-ineligible pending writer stops at the next eligibility check. Verify a removed account is denied by the API immediately and by the gateway on an existing connection after refresh. Refresh on room open and close. Until the next refresh, a newly active room can wait up to five minutes and a just-closed room can still accept direct posts. Only the private writer can repair recently closed rooms through the gateway. If refresh stops, existing grants expire within 25 minutes, earlier for expiring identities. Install the previous reviewed map and refresh to undo an erroneous approval change.
 
 ## Online backup and independent restore
 
@@ -145,7 +145,7 @@ Kind 1 requires an exact ID. For a superseded kind 0 the CLI also accepts a vali
 
 ## Switch routing
 
-Before **each** phase, put its exact publish and read lists in the `[env]` section of the canonical release config as `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS`. For every owned publish phase also set `TASKNODE_HIVE_OWN_RELAY` to the exact public OWN URL and `TASKNODE_HIVE_RELAY_APP` to the dedicated relay app name. Both apps must share a Fly private network. Task Node connects to the app’s private IPv6 port 8082 for EVENT only. Verify an API post there while the public test lane is at its connection ceiling. Readers and receipt keys use the public URL. Approve and land that config in the source used for routine releases. Check all four settings for conflicting Fly secrets. The helper verifies the local file against HEAD, its app name and both values before deploying the approved image. All ten process groups roll. Check release completion and per-Machine configuration; the single API response in `check_reads` only checks the served room list and original root IDs. `catch_up` separately verifies the relay contents.
+Before **each** phase, put its exact publish and read lists in the `[env]` section of the canonical release config as `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS`. For every nondefault phase, including rollback to custom legacy fixtures, also set `TASKNODE_HIVE_OWN_RELAY` to the exact public OWN URL and `TASKNODE_HIVE_RELAY_APP` to the dedicated relay app name. Both apps must share a Fly private network. Task Node connects to the app’s private IPv6 port 8082 for EVENT only. Verify an API post there while the public test lane is at its connection ceiling. Readers and receipt keys use the public URL. Approve and land that config in the source used for routine releases. Check all four settings for conflicting Fly secrets. The helper verifies the local file against HEAD, its app name and both values before deploying the approved image. All ten process groups roll. Check release completion and per-Machine configuration; the single API response in `check_reads` only checks the served room list and original root IDs. `catch_up` separately verifies the relay contents.
 
 ```bash
 phase "$DUAL" "$OLD"
@@ -172,7 +172,7 @@ catch_up
 
 ## Roll back
 
-Keep the owned volume, its hostname and the original room IDs. A rollback from the initial dual/legacy-read phase already has a legacy read path. From either phase reading **OWN**, first broaden reads and keep OWN mandatory for new writes using the first command below. From the initial phase reading **OLD**, start at the second phase command, which keeps legacy acknowledgement mandatory. The bridge lets every Machine finish serving a read set containing OWN and OLD before changing publishers. Do not freeze the relay while a running release still needs its ACK.
+Keep the owned volume, its hostname and the original room IDs. A rollback from the initial dual/legacy-read phase already has a legacy read path. From either phase reading **OWN**, first broaden reads and keep OWN mandatory for new writes using the first command below. From the initial phase reading **OLD**, start at the second phase command, which keeps legacy acknowledgement mandatory. The bridge lets every Machine finish serving a read set containing OWN and OLD before changing publishers. Keep both private transport settings, including `TASKNODE_HIVE_OWN_RELAY`, through the final explicit legacy phase. Removing the owned URL early can make a custom staging legacy relay look like an owned destination. Remove both settings together with both route overrides in `phase "" ""`. Freeze only after the last publisher has moved.
 
 ```bash
 phase "$OWN" "$DUAL"     # owned-only starting phase

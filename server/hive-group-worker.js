@@ -29,18 +29,22 @@ async function publishAndRecord(event, relays, readRelays = relays) {
   });
 }
 
-export async function deliverHiveGroupMessage(row, channel, { publish = publishAndRecord } = {}) {
+export async function deliverHiveGroupMessage(row, channel, { publish = publishAndRecord, env = process.env } = {}) {
   try {
     const relay = await publish(row.event_json, channel.publishRelays ?? channel.relays, channel.relays);
     return await markHiveGroupDelivered(row.id, relay);
   } catch (error) {
     const permanent = error.permanent === true;
+    // A new database approval can precede the next five-minute gateway refresh.
+    // Six attempts span at least 15+30+60+120+240 seconds on an owned route.
+    const refusalLimit = requiresHiveApproval(channel.publishRelays ?? channel.relays, env) ? 6 : 3;
     const result = await query(`UPDATE hive_group_messages SET publish_attempts=publish_attempts+1,
       permanent_rejections=CASE WHEN $2 THEN permanent_rejections+1 ELSE 0 END,
-      delivery_state=CASE WHEN $2 AND permanent_rejections>=2 THEN 'failed' ELSE 'pending' END,
+      delivery_state=CASE WHEN $2 AND permanent_rejections+1 >= $3 THEN 'failed' ELSE 'pending' END,
       next_publish_at=now()+interval '15 seconds' * (2 ^ least(publish_attempts,8))
-      WHERE id=$1 AND delivery_state='pending' RETURNING *`, [row.id, permanent]);
-    return result.rows[0] || row;
+      WHERE id=$1 AND delivery_state='pending' AND publish_attempts=$4 RETURNING *`,
+    [row.id, permanent, refusalLimit, row.publish_attempts]);
+    return result.rows[0] || (await query("SELECT * FROM hive_group_messages WHERE id=$1", [row.id])).rows[0] || row;
   }
 }
 
@@ -150,7 +154,7 @@ async function repairPrimaryCopies(channel, publish, profile) {
   });
 }
 
-async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, repairPrimary, profile }) {
+async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, repairPrimary, profile, env }) {
   if (!channel.published_at) {
     try {
       const targets = channel.publishRelays ?? channel.relays;
@@ -167,7 +171,7 @@ async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, r
       await query("UPDATE hive_group_messages SET delivery_state='failed' WHERE id=$1 AND delivery_state='pending'", [row.id]);
       return;
     }
-    await deliverHiveGroupMessage(row, channel, { publish });
+    await deliverHiveGroupMessage(row, channel, { publish, env });
   });
   if (repairPrimary) await repairPrimaryCopies(channel, publish, profile);
   if (channel.status === "closed") return 0;
@@ -182,7 +186,7 @@ async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, r
       const needsCopy = !targets.includes(relay) || targets.some(url => !channel.relays.includes(url));
       const row = await recordHiveGroupEvent({ event, channel, member, relay: needsCopy ? "" : relay, actor: member.bot ? "board" : "member" });
       if (needsCopy && row.delivery_state === "pending" && new Date(row.next_publish_at) <= new Date()) {
-        await deliverHiveGroupMessage(row, channel, { publish });
+        await deliverHiveGroupMessage(row, channel, { publish, env });
       }
     }
     catch (error) { if (!error.status) throw error; }
@@ -216,7 +220,7 @@ export async function runHiveGroupWorkerOnce({ env = process.env, deps = {}, wai
     if (!room.relays.length || !room.publishRelays.length) continue;
     if (room.status !== "active" && !(repairPrimary && room.status === "closed" &&
         Date.parse(room.closed_at || room.created_at) >= Date.now() - 7 * 86400000)) continue;
-    imported += await syncSingleHiveChannel({ channel: room, members:roomMembers, publish, fetchEvents, repairPrimary,
+    imported += await syncSingleHiveChannel({ channel: room, members:roomMembers, publish, fetchEvents, repairPrimary, env,
       profile: profiles.get(room.bot_pubkey) });
   }
   let bot = { processed: false };
