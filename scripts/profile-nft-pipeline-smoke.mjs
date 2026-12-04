@@ -77,7 +77,8 @@ try {
   assert.equal(saved.art_spec.version, "pft-operator-v1");
   assert.equal(saved.style_preference, "");
   await query("UPDATE profile_nft_render_jobs SET available_at=now() WHERE id=$1", [saved.id]);
-  deps.render = async ({ prompt: received }) => { assert.equal(received,prompt); return { data: [{ b64_json: (await sharp({ create: { width: 512, height: 512, channels: 3, background: "#537449" } }).png().toBuffer()).toString("base64") }] }; };
+  // The worker asks for a transparent background and mints the badge it composes from the render, so the fixture is a figure on transparency.
+  deps.render = async ({ prompt: received, background, outputFormat }) => { assert.equal(received,prompt); assert.equal(background, "transparent"); assert.equal(outputFormat, "png"); return { data: [{ b64_json: (await sharp({ create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: await sharp({ create: { width: 320, height: 360, channels: 4, background: "#537449" } }).png().toBuffer(), left: 96, top: 120 }]).png().toBuffer()).toString("base64") }] }; };
   assert.equal((await runProfileNftRenderWorkerOnce({ deps })).ok, true);
   assert.equal(preparations, 1, "Retry must reuse the approved spec");
   const nft = await getProfileNft({ accountId: withArt, nftId });

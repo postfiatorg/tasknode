@@ -2,7 +2,8 @@ import { inferenceChatCompletion } from "./inference.js";
 import { providerApiKey } from "./inference-policy.js";
 import { parseInferenceJson, hasPrivateLiterals, sensitiveSourceTokens } from "./inference-text.js";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
-import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PROFILE_NFT_MOMENTUM } from "../shared/profile-nft-art.js";
+import { createHash } from "node:crypto";
+import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PROFILE_NFT_MOMENTUM, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_FACES } from "../shared/profile-nft-art.js";
 
 export const PROFILE_NFT_SPEC_MODEL = "moonshotai/kimi-k3.1-pro";
 const references = JSON.parse(loadPrompt("profile/techno_mordor_reference_prompts.json"));
@@ -81,9 +82,17 @@ export function publicProfileNftArtSpec(spec) {
   };
 }
 
+// Deterministic from the approved public spec: the same spec always gets the same face.
+export function profileNftFace(publicSpec) {
+  const digest = createHash("sha256").update(JSON.stringify(publicSpec), "utf8").digest();
+  const pick = (list, at) => list[digest[at] % list.length];
+  const { who, age, skin, build, hair } = PROFILE_NFT_FACES;
+  return `${pick(who, 0)}, ${pick(age, 1)}, ${pick(skin, 2)} skin, ${pick(build, 3)}, with ${pick(hair, 4)}`;
+}
+
 export function renderProfileNftArtPrompt(spec) {
   const publicSpec = publicProfileNftArtSpec(spec);
-  return `${imagePrompt}\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
+  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nFACE (where skin shows): ${profileNftFace(publicSpec)}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
 }
 
 export async function createProfileNftArtSpec({ sourcePacket, env = process.env, fetchImpl = fetch, signal } = {}) {

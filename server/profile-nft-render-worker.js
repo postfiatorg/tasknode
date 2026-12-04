@@ -5,6 +5,7 @@ import { PROFILE_NFT_ART_VERSION } from "../shared/profile-nft-art.js";
 import { createProfileNftThumbnail } from "./profile-nft-thumbnails.js";
 import { pinIpfsFile } from "./context-ipfs.js";
 import { renderProfileNftImage } from "./profile-nft-image-provider.js";
+import { composeProfileNftBadge } from "./profile-nft-badge.js";
 import { reviewRenderedProfileNftImage } from "./profile-nft-image-review.js";
 import { generateProfileNftTitle, validateProfileNftTitle } from "./profile-nft-title.js";
 import { classifyProfileNftGenerationFailure } from "./profile-nft-failures.js";
@@ -20,12 +21,6 @@ export function profileNftRenderConcurrency(env = process.env) {
   return Number.isFinite(configured) ? Math.max(1, Math.min(6, Math.trunc(configured))) : 3;
 }
 
-function mimeTypeFor(format = "png") {
-  const value = String(format || "png").toLowerCase();
-  if (["jpg", "jpeg"].includes(value)) return "image/jpeg";
-  if (value === "webp") return "image/webp";
-  return "image/png";
-}
 
 export async function runProfileNftRenderWorkerOnce({ env = process.env, deps = {} } = {}) {
   const job = await claimProfileNftRenderJob({ staleMinutes: Number(env.PROFILE_NFT_RENDER_STALE_MINUTES || 15) });
@@ -45,16 +40,19 @@ export async function runProfileNftRenderWorkerOnce({ env = process.env, deps = 
     if (promptDigest(job.sanitizedPrompt) !== job.promptDigest) throw new Error("profile_nft_spec_digest_mismatch");
     let asset = job.renderAsset;
     if (!asset.cid) {
-      const rendered = await (deps.render || renderProfileNftImage)({ prompt: job.sanitizedPrompt, model: job.model, size: job.size, quality: job.quality, outputFormat: job.outputFormat, env, signal: controller.signal });
-      const imageBase64 = rendered?.data?.[0]?.b64_json || "";
-      if (!imageBase64) throw new Error("profile_nft_image_missing");
-      const mimeType = mimeTypeFor(job.outputFormat);
+      const rendered = await (deps.render || renderProfileNftImage)({ prompt: job.sanitizedPrompt, model: job.model, size: job.size, quality: job.quality, outputFormat: "png", background: "transparent", env, signal: controller.signal });
+      const renderedBase64 = rendered?.data?.[0]?.b64_json || "";
+      if (!renderedBase64) throw new Error("profile_nft_image_missing");
+      // The minted picture is the badge composed here, never the raw render: one grid, one palette, one frame.
+      const badge = await (deps.compose || composeProfileNftBadge)({ imageBytes: Buffer.from(renderedBase64, "base64"), artSpec: job.artSpec });
+      const imageBase64 = badge.bytes.toString("base64");
+      const mimeType = "image/png";
       const review = await (deps.review || reviewRenderedProfileNftImage)({ imageBase64, mimeType, sanitizedPrompt: job.sanitizedPrompt, env, signal: controller.signal });
       if (controller.signal.aborted) throw new Error("profile_nft_render_lease_lost");
-      const imageBytes = Buffer.from(imageBase64, "base64");
+      const imageBytes = badge.bytes;
       const thumbnail = await createProfileNftThumbnail(imageBytes);
       const pin = await (deps.pin || pinIpfsFile)({
-        bytes: imageBytes, name: `profile_nft_${job.profileNftId}.${job.outputFormat}`,
+        bytes: imageBytes, name: `profile_nft_${job.profileNftId}.png`,
         mimeType, keyvalues: { type: "profile_nft_image", profileNftId: job.profileNftId }, env,
       });
       asset = { cid: pin.cid, sizeBytes: pin.sizeBytes, sha256: pin.sha256, mimeType, thumbnail,

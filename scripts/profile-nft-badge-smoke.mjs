@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import sharp from "sharp";
+import { composeProfileNftBadge, profileNftBadgePalette } from "../server/profile-nft-badge.js";
+import { profileNftFace, renderProfileNftArtPrompt } from "../server/profile-nft-art-spec.js";
+import { PROFILE_NFT_BADGE, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_CREATURES } from "../shared/profile-nft-art.js";
+import { readFile } from "node:fs/promises";
+
+const spec = JSON.parse(await readFile(new URL("./profile-nft-art-fixture.json", import.meta.url)));
+const hex = (r, g, b) => "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+
+// A stand-in for a render: a noisy, many-colored figure on a transparent background, with a soft halo the model was told not to draw.
+async function fakeRender({ transparent = true, size = 1024 } = {}) {
+  const data = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const at = (y * size + x) * 4, inFigure = Math.hypot(x - size / 2, y - size * 0.55) < size * 0.36;
+    const halo = !inFigure && Math.hypot(x - size / 2, y - size * 0.55) < size * 0.4;
+    data[at] = (x * 7 + y * 3) % 256; data[at + 1] = (x * 5 + y * 11) % 256; data[at + 2] = (x * 13 + y) % 256;
+    data[at + 3] = !transparent ? 255 : inFigure ? 255 : halo ? 60 : 0;
+  }
+  return sharp(data, { raw: { width: size, height: size, channels: 4 } }).png().toBuffer();
+}
+
+const badge = await composeProfileNftBadge({ imageBytes: await fakeRender(), artSpec: spec });
+const meta = await sharp(badge.bytes).metadata();
+assert.equal(meta.width, PROFILE_NFT_BADGE.grid * PROFILE_NFT_BADGE.scale);
+assert.equal(meta.height, meta.width);
+assert.equal(meta.format, "png");
+
+// Every pixel is one of the fixed colors, and every 16x16 block is one color: a real grid, not a picture of one.
+const { data, info } = await sharp(badge.bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+const palette = profileNftBadgePalette(spec);
+const allowed = new Set([...palette.figure, palette.disc, palette.accent].map((c) => hex(...c)).concat([PROFILE_NFT_BADGE.frame, PROFILE_NFT_BADGE.outline, PROFILE_NFT_BADGE.dim]));
+const seen = new Set();
+for (let cy = 0; cy < PROFILE_NFT_BADGE.grid; cy++) for (let cx = 0; cx < PROFILE_NFT_BADGE.grid; cx++) {
+  const first = ((cy * PROFILE_NFT_BADGE.scale) * info.width + cx * PROFILE_NFT_BADGE.scale) * 3;
+  const color = hex(data[first], data[first + 1], data[first + 2]);
+  seen.add(color);
+  for (const [dx, dy] of [[PROFILE_NFT_BADGE.scale - 1, 0], [0, PROFILE_NFT_BADGE.scale - 1], [7, 9]]) {
+    const at = ((cy * PROFILE_NFT_BADGE.scale + dy) * info.width + cx * PROFILE_NFT_BADGE.scale + dx) * 3;
+    assert.equal(hex(data[at], data[at + 1], data[at + 2]), color, "a grid cell holds one color");
+  }
+}
+for (const color of seen) assert.ok(allowed.has(color), `color ${color} is outside the fixed palette`);
+assert.ok(seen.size <= 20, "a badge uses a small fixed palette");
+// The frame is drawn here: the disc is the first color, the ring is lit in the second up to the rank.
+assert.ok(seen.has(PROFILE_NFT_BADGE.colors[spec.colors[0]]) && seen.has(PROFILE_NFT_BADGE.colors[spec.colors[1]]));
+const ringLit = async (rank) => {
+  const out = await composeProfileNftBadge({ imageBytes: await fakeRender(), artSpec: { ...spec, creature_level: rank } });
+  const raw = await sharp(out.bytes).removeAlpha().raw().toBuffer();
+  let lit = 0;
+  for (let i = 0; i < raw.length; i += 3) if (hex(raw[i], raw[i + 1], raw[i + 2]) === PROFILE_NFT_BADGE.colors[spec.colors[1]]) lit++;
+  return lit;
+};
+const lit = [await ringLit(0), await ringLit(6), await ringLit(11)];
+assert.ok(lit[0] < lit[1] && lit[1] < lit[2], "a higher rank lights more of the ring");
+
+// A render with no transparent background, an empty one, or a missing spec is refused, not minted.
+await assert.rejects(composeProfileNftBadge({ imageBytes: await fakeRender({ transparent: false }), artSpec: spec }), { code: "profile_nft_badge_cutout_failed" });
+const empty = await sharp({ create: { width: 256, height: 256, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+await assert.rejects(composeProfileNftBadge({ imageBytes: empty, artSpec: spec }), { code: "profile_nft_badge_cutout_failed" });
+await assert.rejects(composeProfileNftBadge({ imageBytes: Buffer.alloc(0), artSpec: spec }), { code: "profile_nft_badge_image_missing" });
+await assert.rejects(composeProfileNftBadge({ imageBytes: await fakeRender(), artSpec: {} }), { code: "profile_nft_badge_spec_invalid" });
+
+// Gear is fixed per rank and the face comes only from the public spec, the same every time.
+assert.equal(PROFILE_NFT_RANK_GEAR.length, PROFILE_NFT_CREATURES.length);
+const prompt = renderProfileNftArtPrompt(spec);
+assert.ok(prompt.includes(`RANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[spec.creature_level]}.`));
+const { evidence_refs: _refs, ...publicFields } = spec;
+assert.equal(renderProfileNftArtPrompt(spec), prompt);
+assert.notEqual(renderProfileNftArtPrompt({ ...spec, details: spec.details + " One more rivet line." }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...spec, hyperstition: 3 }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...spec, colors: ["red", "black"] }).match(/FACE[^\n]*/)[0], prompt.match(/FACE[^\n]*/)[0].repeat(3), "different specs draw different faces");
+assert.equal(typeof profileNftFace(publicFields), "string");
+console.log(JSON.stringify({ ok: true, checks: ["fixed grid", "fixed palette", "frame drawn in code", "rank ring", "refuses opaque or empty render", "fixed rank gear", "deterministic face"] }));

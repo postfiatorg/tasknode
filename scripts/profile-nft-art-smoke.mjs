@@ -52,11 +52,12 @@ assert.equal(profileNftCompletionTimeoutMs({ PROFILE_NFT_COMPLETION_TIMEOUT_MS: 
 assert.equal(profileNftCompletionTimeoutMs({ PROFILE_NFT_COMPLETION_TIMEOUT_MS: "5000000" }), 900_000);
 assert.equal(profileNftCompletionTimeoutMs({ PROFILE_NFT_COMPLETION_TIMEOUT_MS: "nope" }), 600_000);
 let imageRequests = 0;
-await renderProfileNftImage({ prompt: prepared.prompt, size: "1024x1024", quality: "high", outputFormat: "png", env: { PROFILE_NFT_OPENAI_API_KEY: "fixture-image" }, fetchImpl: async (url, init) => {
+await renderProfileNftImage({ prompt: prepared.prompt, size: "1024x1024", quality: "high", outputFormat: "png", background: "transparent", env: { PROFILE_NFT_OPENAI_API_KEY: "fixture-image" }, fetchImpl: async (url, init) => {
   imageRequests++;
   assert.equal(url, "https://api.openai.com/v1/images/generations");
   const body = JSON.parse(init.body);
-  assert.deepEqual(Object.keys(body).sort(), ["model","n","output_format","prompt","quality","size"]);
+  assert.deepEqual(Object.keys(body).sort(), ["background","model","n","output_format","prompt","quality","size"]);
+  assert.equal(body.background, "transparent");
   assert.equal(body.prompt, renderProfileNftArtPrompt(spec));
   assert.equal(init.body.includes("SecretProject"), false);
   return new Response(JSON.stringify({ data: [{ b64_json: "fixture" }] }));
