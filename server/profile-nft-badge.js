@@ -84,10 +84,11 @@ function frameCell(cx, cy, palette, rank) {
   if (radius > outer - 3) {
     // Twelve ticks, clockwise from the top, with a gap between them.
     const turn = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1, slot = Math.floor(turn * 12), within = turn * 12 - slot;
+    // Black cannot glow, so a black second color inverts the ring: a pale band whose ticks up to the rank are cut out in black.
+    if (palette.second === "black") return within < 0.1 || within > 0.9 ? GREY[6] : slot < rank ? BLACK : GREY[5];
     if (within < 0.1 || within > 0.9) return rgb(FRAME);
     if (slot >= rank) return rgb(DIM);
-    // A black light cannot glow: its lit ticks are black cores inside pale edges.
-    return palette.second === "black" ? (radius > outer - 1 || radius <= outer - 2 ? GREY[5] : BLACK) : palette.accent;
+    return palette.accent;
   }
   if (radius > outer - 4) return rgb(FRAME);
   if (palette.rim && radius > outer - 5) return palette.rim;

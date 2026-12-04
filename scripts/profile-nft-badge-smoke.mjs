@@ -106,4 +106,6 @@ assert.deepEqual(profileNftColors({ red: 10, green: 80, black: 30, blue: 85, whi
 assert.deepEqual(profileNftColors({ red: 25, green: 80, black: 30, blue: 85, white: 20 }, { red: 5, green: 78, black: 8, blue: 80, white: 15 }), ["black", "red"], "what everyone has marks nobody");
 assert.deepEqual(profileNftColors({ red: 50, green: 50, black: 50, blue: 50, white: 50 }).length, 2);
 assert.ok(renderProfileNftArtPrompt(fixture).includes(`COLORS: first (added by software, do not draw it) ${spec.colors[0]}; second (the one light on the figure) ${spec.colors[1]}.`));
+// Black as the second color is drawn as a dead light, and the prompt says so.
+assert.ok(renderProfileNftArtPrompt({ ...fixture, color_scores: { red: 0, green: 0, black: 50, blue: 100, white: 0 } }).includes("black: the light is dead"));
 console.log(JSON.stringify({ ok: true, checks: ["frame drawn in code", "drawing kept as drawn", "ring never covered", "rank ring", "refuses opaque or empty render", "missing light refused", "all color pairs", "fixed rank gear", "assigned feature", "colors picked against the community average", "deterministic face"] }));

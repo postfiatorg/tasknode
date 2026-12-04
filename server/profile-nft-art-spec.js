@@ -94,7 +94,7 @@ export function profileNftFace(publicSpec, seed = "") {
 
 export function renderProfileNftArtPrompt(spec, seed = "") {
   const publicSpec = publicProfileNftArtSpec(spec);
-  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nCOLORS: first (added by software, do not draw it) ${publicSpec.colors[0]}; second (the one light on the figure) ${publicSpec.colors[1]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec, seed)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
+  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nCOLORS: first (added by software, do not draw it) ${publicSpec.colors[0]}; second (the one light on the figure) ${publicSpec.colors[1] === "black" ? "black: the light is dead, a lens or slit of pure flat black with a thin pale rim, not glowing" : publicSpec.colors[1]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec, seed)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
 }
 
 // Stable per member: the same account always gets the same feature family and side.
