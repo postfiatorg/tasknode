@@ -3,7 +3,7 @@ import { providerApiKey } from "./inference-policy.js";
 import { parseInferenceJson, hasPrivateLiterals, sensitiveSourceTokens } from "./inference-text.js";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
 import { createHash } from "node:crypto";
-import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PROFILE_NFT_MOMENTUM, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_FACES, PROFILE_NFT_FEATURES } from "../shared/profile-nft-art.js";
+import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PROFILE_NFT_MOMENTUM, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_FACES, PROFILE_NFT_FEATURES, profileNftColors } from "../shared/profile-nft-art.js";
 
 export const PROFILE_NFT_SPEC_MODEL = "moonshotai/kimi-k3.1-pro";
 const references = JSON.parse(loadPrompt("profile/techno_mordor_reference_prompts.json"));
@@ -19,7 +19,7 @@ export const profileNftArtSchema = object({
   hyperstition: score, bread_and_circuses: score, hostile_agi: score,
   creature_level: { type: "integer", minimum: 0, maximum: 11 },
   momentum: { type: "string", enum: PROFILE_NFT_MOMENTUM },
-  colors: { type: "array", minItems: 2, maxItems: 2, items: { type: "string", enum: PROFILE_NFT_COLORS } },
+  color_scores: object(Object.fromEntries(PROFILE_NFT_COLORS.map((color) => [color, score]))),
   ...Object.fromEntries(visualFields.map((key) => [key, { type: "string", minLength: 10, maxLength: 1000 }])),
   evidence_refs: { type: "array", maxItems: 20, items: { type: "string", maxLength: 32 } },
 });
@@ -55,7 +55,9 @@ export function validateProfileNftArtSpec(spec, sourcePacket) {
   for (const key of ["hyperstition", "bread_and_circuses", "hostile_agi", "creature_level"]) {
     if (!Number.isInteger(spec[key]) || spec[key] < 0 || spec[key] > (key === "creature_level" ? 11 : 100)) fail("profile_nft_spec_invalid");
   }
-  if (!PROFILE_NFT_MOMENTUM.includes(spec.momentum) || !Array.isArray(spec.colors) || spec.colors.length !== 2 || new Set(spec.colors).size !== 2 || spec.colors.some((color) => !PROFILE_NFT_COLORS.includes(color))) fail("profile_nft_spec_invalid");
+  const scores = spec.color_scores;
+  if (!PROFILE_NFT_MOMENTUM.includes(spec.momentum) || !scores || typeof scores !== "object" || Array.isArray(scores) || Object.keys(scores).length !== PROFILE_NFT_COLORS.length
+    || PROFILE_NFT_COLORS.some((color) => !Number.isInteger(scores[color]) || scores[color] < 0 || scores[color] > 100)) fail("profile_nft_spec_invalid");
   if (visualFields.some((key) => typeof spec[key] !== "string" || spec[key].trim().length < 10 || spec[key].length > 1000)) fail("profile_nft_spec_invalid");
   if (!Array.isArray(spec.evidence_refs) || spec.evidence_refs.length > 20 || spec.evidence_refs.some((ref) => typeof ref !== "string" || ref.length > 32)) fail("profile_nft_spec_invalid");
   const visual = visualFields.map((key) => spec[key]).join("\n");
@@ -77,7 +79,7 @@ export function publicProfileNftArtSpec(spec) {
     version: PROFILE_NFT_ART_VERSION, hyperstition: spec.hyperstition,
     bread_and_circuses: spec.bread_and_circuses, hostile_agi: spec.hostile_agi,
     creature_level: spec.creature_level, creature: PROFILE_NFT_CREATURES[spec.creature_level],
-    momentum: spec.momentum, colors: [...spec.colors],
+    momentum: spec.momentum, colors: profileNftColors(spec.color_scores), color_scores: { ...spec.color_scores },
     ...Object.fromEntries(visualFields.map((key) => [key, spec[key]])),
   };
 }
@@ -92,7 +94,7 @@ export function profileNftFace(publicSpec, seed = "") {
 
 export function renderProfileNftArtPrompt(spec, seed = "") {
   const publicSpec = publicProfileNftArtSpec(spec);
-  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec, seed)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
+  return `${imagePrompt}\n\nRANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[publicSpec.creature_level]}.\nCOLORS: first (added by software, do not draw it) ${publicSpec.colors[0]}; second (the one light on the figure) ${publicSpec.colors[1]}.\nFACE: ${publicSpec.creature_level === 11 || publicSpec.hyperstition >= 80 ? "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine" : `where skin shows, ${profileNftFace(publicSpec, seed)}`}.\n\nAPPROVED ANONYMOUS ART SPECIFICATION\n${JSON.stringify(publicSpec, null, 2)}`;
 }
 
 // Stable per member: the same account always gets the same feature family and side.

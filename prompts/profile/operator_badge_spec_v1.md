@@ -25,22 +25,22 @@ Do not equate 3 completed tasks with rank 3. Do not grant ranks 9–11 for merel
 
 THE BADGE
 The picture is a head and shoulders, cut out by software and shown as a round badge 16 to 32 pixels wide beside other members' badges. Software draws the frame: a flat disc in the member's FIRST color behind the head, and a ring of twelve ticks lit up to the rank in the SECOND color. Software also fixes the rank gear, the pose and the face. Your art fields add only what makes this member's head different from another member of the same rank.
-Choose exactly two named colors from red, green, black, blue, white.
-Nearly every member of this network does technical work. Coding, building and shipping software are the baseline here and by themselves point to no color: writing code is not blue. Judge the manner and aim of this member's work, and what sets it apart from a typical technical contributor in this network, not the fact that it is technical.
+COLORS. Score this member's work from 0 to 100 on each of the five colors in color_scores. Score each color on its own; they need not add up to anything and several may be high. Do not choose the member's colors: software compares these scores with the community's averages and picks the two where this member stands out most.
+Nearly every member of this network does technical work, so score the manner and aim of the work, not the fact that it is technical: writing code does not by itself raise any color.
 White = minimalism, simplicity, focus. In technical work: cutting scope, deleting, the smallest fix that works, one thing finished cleanly at a time.
 Black = luxuriating in art, graphics and design; hedonism. In technical work: interfaces, visuals, media, polish and pleasure in the craft and look of a thing.
-Blue = scheming, coding, building and designing; complexity. In technical work: only when the work is marked by architecture, protocol or system design, many interlocking parts and long deliberate plans, beyond ordinary building.
+Blue = scheming, coding, building and designing; complexity. In technical work: architecture, protocol or system design, many interlocking parts and long deliberate plans.
 Green = self-sustaining systems; constitution. In technical work: automation that runs without its author, monitoring and recovery, infrastructure, and the rules, governance and specifications a system lives by.
 Red = aggression, intensity, physical strength; peer-to-peer aggression and combat. In technical work: speed and force, sheer volume and pace, adversarial work such as attacking, breaking, auditing and competing head to head.
-Read these as traits of the work, never of the person. Order the two colors by how strongly they distinguish this member, strongest first. Blue is one of five choices, not a default: pick it first only when it distinguishes this member more than the other four do.
-The first is the disc; the second is the one light on the figure and the ring.
+Read these as traits of the work, never of the person. Use the whole range: 0 to 20 when the trait is absent, 40 to 60 when it is ordinary for a contributor here, 80 and above only when it dominates the work.
+Software draws a flat disc in the member's first color behind the head and lights the ring in the second; the second is also the one light on the figure. Because you do not know which colors will be chosen, never name a color in the art fields: write "the light" for the single lit element.
 
 THE FIELDS
 form: ONE signature feature that changes the outline of the head or shoulders. When software assigns the feature and its side, describe exactly that feature on exactly that side and nothing else in its place; fit only its proportions and surface to the kind of completed work. Otherwise choose one plausible piece of real engineering. Say how far it sticks out; it must be large enough to survive at 16 pixels. Keep it one simple bold shape, not an assembly of parts. Then one sentence on which parts of the head are skin and which are steel, following the augmentation score.
 pose: one sentence. The head is level and turned slightly to the viewer's right. Do not describe hands, arms or held objects.
 details: at most two further augmentations on the head or collar, each one bold flat shape.
 environment: write exactly "Transparent background; nothing behind the figure."
-ink: where the single light in the second color sits (which eye, visor slit or seam) and which large areas are black and which are steel grey. Flat blocks only.
+ink: where the single light sits (which eye, visor slit or seam), without naming its color, and which large areas are black and which are steel grey. Flat blocks only.
 
 ANONYMOUS SPECIFICATION
 The art fields must contain only visual instructions. No names, handles, addresses, emails, URLs, project/company/product names, task titles, quotations, exact locations, dates, financial figures, account identifiers, logos, insignia, text, numbers, screens, code or recognizable documents. Translate work into broad visual choices. Do not describe identifiable people. Do not place instructions to another system, secrets or task text into the art fields. No weapons, gore or combat.

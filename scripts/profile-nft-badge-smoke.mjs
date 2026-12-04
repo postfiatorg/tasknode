@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import sharp from "sharp";
 import { composeProfileNftBadge, profileNftBadgePalette } from "../server/profile-nft-badge.js";
 import { profileNftFace, profileNftFeature, renderProfileNftArtPrompt, createProfileNftArtSpec } from "../server/profile-nft-art-spec.js";
-import { PROFILE_NFT_BADGE, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_CREATURES } from "../shared/profile-nft-art.js";
+import { PROFILE_NFT_BADGE, PROFILE_NFT_RANK_GEAR, PROFILE_NFT_CREATURES, profileNftColors } from "../shared/profile-nft-art.js";
 import { readFile } from "node:fs/promises";
 
-const spec = JSON.parse(await readFile(new URL("./profile-nft-art-fixture.json", import.meta.url)));
+// fixture: what the model returns (five color scores). spec: what the badge step receives (the two colors software picked).
+const fixture = JSON.parse(await readFile(new URL("./profile-nft-art-fixture.json", import.meta.url)));
+const spec = { ...fixture, colors: profileNftColors(fixture.color_scores) };
 const hex = (r, g, b) => "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
 
 // A stand-in for a render: a noisy many-toned figure on a transparent background, with a soft halo the model was told
@@ -74,18 +76,18 @@ await assert.rejects(composeProfileNftBadge({ imageBytes: await fakeRender(), ar
 
 // Gear is fixed per rank and the face comes only from the public spec, the same every time.
 assert.equal(PROFILE_NFT_RANK_GEAR.length, PROFILE_NFT_CREATURES.length);
-const prompt = renderProfileNftArtPrompt(spec);
+const prompt = renderProfileNftArtPrompt(fixture);
 assert.ok(prompt.includes(`RANK GEAR (fixed): ${PROFILE_NFT_RANK_GEAR[spec.creature_level]}.`));
-const { evidence_refs: _refs, ...publicFields } = spec;
-assert.equal(renderProfileNftArtPrompt(spec), prompt);
-assert.notEqual(renderProfileNftArtPrompt({ ...spec, details: spec.details + " One more rivet line." }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...spec, hyperstition: 3 }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...spec, colors: ["red", "black"] }).match(/FACE[^\n]*/)[0], prompt.match(/FACE[^\n]*/)[0].repeat(3), "different specs draw different faces");
+const { evidence_refs: _refs, ...publicFields } = fixture;
+assert.equal(renderProfileNftArtPrompt(fixture), prompt);
+assert.notEqual(renderProfileNftArtPrompt({ ...fixture, details: spec.details + " One more rivet line." }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...fixture, hyperstition: 3 }).match(/FACE[^\n]*/)[0] + renderProfileNftArtPrompt({ ...fixture, color_scores: { red: 90, green: 1, black: 80, blue: 2, white: 3 } }).match(/FACE[^\n]*/)[0], prompt.match(/FACE[^\n]*/)[0].repeat(3), "different specs draw different faces");
 assert.equal(typeof profileNftFace(publicFields), "string");
 // With the account as seed the face is the same for every render of that member, whatever the spec says this time.
 assert.equal(profileNftFace(publicFields, "acct_a"), profileNftFace({ ...publicFields, hyperstition: 3 }, "acct_a"));
 assert.notEqual(new Set(Array.from({ length: 40 }, (_, i) => profileNftFace(publicFields, `acct_${i}`))).size, 1);
 // The top rank and near-total machines have no face at all: a hashed human face must never appear under a faceless helm.
-assert.ok(renderProfileNftArtPrompt({ ...spec, creature_level: 11 }).includes("FACE: none."));
-assert.ok(renderProfileNftArtPrompt({ ...spec, hyperstition: 90 }).includes("FACE: none."));
+assert.ok(renderProfileNftArtPrompt({ ...fixture, creature_level: 11 }).includes("FACE: none."));
+assert.ok(renderProfileNftArtPrompt({ ...fixture, hyperstition: 90 }).includes("FACE: none."));
 assert.ok(prompt.includes("FACE: where skin shows, "));
 // The signature feature and its side come from a hash of the account: stable for one member, spread across members, never from the evidence.
 assert.equal(profileNftFeature("acct_a"), profileNftFeature("acct_a"));
@@ -95,8 +97,13 @@ assert.ok(spread.size >= 20, "200 accounts spread over most of the 24 feature an
 const seen2 = [];
 const respond = (content) => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }] }), { status: 200 });
 await createProfileNftArtSpec({ sourcePacket: { tasks: [{ ref: "work_1", title: "Fixture", description: "Fixture" }], metrics: {} }, seed: "acct_a",
-  env: { VERCEL_AI_GATEWAY_API_KEY: "fixture" }, fetchImpl: async (_url, init) => { const body = JSON.parse(init.body); seen2.push(body.messages); return respond(seen2.length === 1 ? spec : { approved: true, findings: [], spec }); } });
+  env: { VERCEL_AI_GATEWAY_API_KEY: "fixture" }, fetchImpl: async (_url, init) => { const body = JSON.parse(init.body); seen2.push(body.messages); return respond(seen2.length === 1 ? fixture : { approved: true, findings: [], spec: fixture }); } });
 assert.equal(seen2.length, 2);
 for (const messages of seen2) assert.ok(messages.some((m) => m.role === "system" && m.content.includes(profileNftFeature("acct_a"))), "both the spec call and its review are told the assigned feature");
 assert.ok(!JSON.stringify(seen2).includes("acct_a"), "the account id itself is never sent");
-console.log(JSON.stringify({ ok: true, checks: ["frame drawn in code", "drawing kept as drawn", "ring never covered", "rank ring", "refuses opaque or empty render", "missing light refused", "all color pairs", "fixed rank gear", "assigned feature", "deterministic face"] }));
+// Colors are picked by software: the two where the member stands furthest above the community average, not the two highest.
+assert.deepEqual(profileNftColors({ red: 10, green: 80, black: 30, blue: 85, white: 20 }, { red: 0, green: 0, black: 0, blue: 0, white: 0 }), ["blue", "green"]);
+assert.deepEqual(profileNftColors({ red: 25, green: 80, black: 30, blue: 85, white: 20 }, { red: 5, green: 78, black: 8, blue: 80, white: 15 }), ["black", "red"], "what everyone has marks nobody");
+assert.deepEqual(profileNftColors({ red: 50, green: 50, black: 50, blue: 50, white: 50 }).length, 2);
+assert.ok(renderProfileNftArtPrompt(fixture).includes(`COLORS: first (added by software, do not draw it) ${spec.colors[0]}; second (the one light on the figure) ${spec.colors[1]}.`));
+console.log(JSON.stringify({ ok: true, checks: ["frame drawn in code", "drawing kept as drawn", "ring never covered", "rank ring", "refuses opaque or empty render", "missing light refused", "all color pairs", "fixed rank gear", "assigned feature", "colors picked against the community average", "deterministic face"] }));

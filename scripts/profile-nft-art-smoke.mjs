@@ -32,7 +32,7 @@ assert.ok(prepared.prompt.length > 2000);
 for (const [hyperstition, creature_level] of [[1,0],[95,2],[30,8],[100,11]]) {
   assert.equal(validateProfileNftArtSpec({ ...spec, hyperstition, creature_level }).creature_level, creature_level);
 }
-for (const patch of [{ hyperstition: 101 }, { creature_level: 12 }, { creature_level: "6" }, { colors: ["red","red"] }, { colors: ["cyan","green"] }, { evidence_refs: ["task_other_account"] }, { accountId: "private" }]) {
+for (const patch of [{ hyperstition: 101 }, { creature_level: 12 }, { creature_level: "6" }, { colors: ["red","green"] }, { color_scores: { red: 1, green: 2, black: 3, blue: 4 } }, { color_scores: { red: 1, green: 2, black: 3, blue: 4, white: 101 } }, { color_scores: { red: 1, green: 2, black: 3, blue: 4, white: 5, cyan: 6 } }, { color_scores: ["red","green"] }, { evidence_refs: ["task_other_account"] }, { accountId: "private" }]) {
   assert.throws(() => validateProfileNftArtSpec({ ...spec, ...patch }, sourcePacket));
 }
 for (const leak of ["SecretProjectZephyr9081726354", "https://private.example/document", "@private_handle", "work_1"]) {

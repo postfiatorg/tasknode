@@ -76,3 +76,16 @@ export const PROFILE_NFT_FEATURES = Object.freeze({
 // The reviewer judges the picture the model drew, before software reduces it and adds the frame:
 // that is the picture the prompt describes. The badge is made from it by fixed code and adds nothing a reviewer could object to.
 export const PROFILE_NFT_RENDER_REVIEW_NOTE = "\n\nThe picture was rendered on a transparent background on purpose; an empty or checkered background is correct. The first color named in the specification is added later by software and is correctly absent from this picture.";
+
+// The model scores a member on all five colors; code picks the two where the member stands
+// furthest above the community's average. A color that describes nearly everyone's work
+// (most Task Node work is building) therefore marks nobody, and colors show what is unusual.
+// PROVISIONAL: the mean of eight real members scored on 2026-12-04. Every public art spec stores its
+// color_scores, so the baseline should be recomputed from the stored population once enough exist.
+export const PROFILE_NFT_COLOR_BASELINE = Object.freeze({ red: 80, green: 89, black: 32, blue: 80, white: 78 });
+export function profileNftColors(scores, baseline = PROFILE_NFT_COLOR_BASELINE) {
+  return [...PROFILE_NFT_COLORS]
+    .map((color) => ({ color, above: scores[color] - (baseline[color] || 0), raw: scores[color] }))
+    .sort((a, b) => b.above - a.above || b.raw - a.raw || PROFILE_NFT_COLORS.indexOf(a.color) - PROFILE_NFT_COLORS.indexOf(b.color))
+    .slice(0, 2).map((entry) => entry.color);
+}
