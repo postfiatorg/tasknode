@@ -12,7 +12,7 @@ const spec = { ...fixture, colors: profileNftColors(fixture.color_scores) };
 const hex = (r, g, b) => "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
 
 // A stand-in for a render: a noisy many-toned figure on a transparent background, with a soft halo the model was told
-// not to draw, off-palette hues, and a light in the member's second color that is too small to survive at badge size.
+// not to draw and a small light in the member's second color.
 async function fakeRender({ transparent = true, size = 1024, light = [11, 92, 255], lightSize = 36, reach = 0.36 } = {}) {
   const data = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {

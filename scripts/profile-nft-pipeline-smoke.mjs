@@ -17,6 +17,7 @@ import { metadataForNft } from "../server/profile-nft-mint.js";
 import { PROFILE_NFT_BADGE } from "../shared/profile-nft-art.js";
 
 assert.ok(databaseEnabled(), "Run against an isolated fixture database");
+process.env.PROFILE_NFT_ART_SECRET = "fixture-art-secret-".padEnd(64, "x");
 assert.ok(new URL(process.env.DATABASE_URL).pathname.endsWith("_test"), "Use a disposable *_test database");
 const prefix = `nft_pipeline_${randomUUID()}`;
 const ids = ["zero","two","mixed","personal","network","rejected","with_art"].map((name) => `${prefix}_${name}`);
@@ -65,7 +66,7 @@ try {
   assert.equal((await query("SELECT profile_nft_id FROM profile_nft_daily_awards WHERE id=$1", [award.id])).rows[0].profile_nft_id, nftId);
   let preparations = 0;
   const deps = {
-    prepare: async ({ sourcePacket }) => { preparations++; assert.equal(sourcePacket.metrics.completed_tasks, 3); assert.equal(JSON.stringify(sourcePacket).includes("FORGED"), false); return prepared; },
+    prepare: async ({ sourcePacket, seed }) => { preparations++; assert.match(seed, /^[0-9a-f]{64}$/, "the worker passes the keyed seed, never the account id"); assert.equal(sourcePacket.metrics.completed_tasks, 3); assert.equal(JSON.stringify(sourcePacket).includes("FORGED"), false); return prepared; },
     render: async () => { throw Object.assign(new Error("temporary image outage"), { status: 503 }); },
     review: async () => ({ approved: true, title: "The Folded Circuit", model: "moonshotai/kimi-k3", titlePromptDigest: "title_fixture" }),
     name: async () => { throw new Error("New renders must be named in image review"); },

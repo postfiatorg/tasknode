@@ -35,7 +35,10 @@ export async function runProfileNftRenderWorkerOnce({ env = process.env, deps = 
     const respecced = job.artSpec.version !== PROFILE_NFT_ART_VERSION || !job.sanitizedPrompt;
     if (respecced) {
       const sourcePacket = await (deps.taskSource || profileNftTaskSource)({ accountId: job.accountId, style: job.stylePreference });
-      const prepared = await (deps.prepare || createProfileNftArtSpec)({ sourcePacket, seed: profileNftArtSeed(job.accountId, env), env, signal: controller.signal });
+      const seed = profileNftArtSeed(job.accountId, env);
+      // Without the secret the badge is still made, but the member gets no assigned feature and no stable face: say so loudly.
+      if (!seed) console.warn("profile_nft_art_secret_missing", { jobId: job.id });
+      const prepared = await (deps.prepare || createProfileNftArtSpec)({ sourcePacket, seed, env, signal: controller.signal });
       await saveProfileNftArtSpec(job, prepared);
       Object.assign(job, { artSpec: prepared.artSpec, sanitizedPrompt: prepared.prompt, promptDigest: prepared.promptDigest, templateDigest: prepared.templateDigest, renderAsset: {} });
     }
