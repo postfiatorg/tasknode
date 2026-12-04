@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { verifyEvent } from "nostr-tools/pure";
 
 export class RelaySession {
-  constructor(url) { this.url = url; this.lastWrite = 0; this.lastRead = 0; }
+  constructor(url) { this.url = url; this.lastWrite = 0; this.lastSubscriptionClose = 0; }
   close() { this.socket?.terminate(); this.socket = null; }
 
   async exchange(request, receive) {
@@ -47,8 +47,8 @@ export class RelaySession {
   }
 
   async read(filter) {
-    await delay(Math.max(0, 1050 - (Date.now() - this.lastRead)));
-    this.lastRead = Date.now();
+    // Each batch consumes two of the gateway's 60 control frames per minute.
+    await delay(Math.max(0, 2050 - (Date.now() - this.lastSubscriptionClose)));
     const sub = randomUUID();
     const events = new Map();
     await this.exchange(["REQ", sub, filter], (frame, finish) => {
@@ -59,6 +59,7 @@ export class RelaySession {
     });
     const socket = this.socket;
     socket.send(JSON.stringify(["CLOSE", sub]), error => { if (error) socket.terminate(); });
+    this.lastSubscriptionClose = Date.now();
     return events;
   }
 

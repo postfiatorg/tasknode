@@ -532,3 +532,21 @@ test("gateway forwards an ordinary unsubscribe and closes an invalid one locally
   await closed;
   assert.deepEqual(forwarded, [["CLOSE","room"]]);
 });
+
+test("successive inventory batches fit the combined subscription allowance", async t => {
+  const { RelaySession } = await import("./hive-relay-session.mjs");
+  const relay = new WebSocketServer({ host:"127.0.0.1", port:0 });
+  await once(relay,"listening");
+  const session = new RelaySession("ws://127.0.0.1:" + relay.address().port);
+  t.after(() => { session.close(); relay.close(); });
+  const control = [];
+  relay.on("connection", socket => socket.on("message", raw => {
+    const [type, id] = JSON.parse(raw);
+    control.push({type, time:performance.now()});
+    if (type === "REQ") socket.send(JSON.stringify(["EOSE",id]));
+  }));
+  await session.contains([signed(1)]);
+  await session.contains([signed(2)]);
+  assert.deepEqual(control.slice(0,3).map(item=>item.type), ["REQ","CLOSE","REQ"]);
+  assert.ok(control[2].time - control[1].time >= 2000);
+});
