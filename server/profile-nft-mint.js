@@ -1,3 +1,4 @@
+import { withoutProfileNftFace } from "./profile-nft-display.js";
 import { pinContextIpfsJson } from "./context-ipfs.js";
 import { PROFILE_NFT_IMAGE_MODEL, PROFILE_NFT_TITLE } from "../shared/profile-nft-art.js";
 import {
@@ -28,14 +29,14 @@ export function metadataForNft(nft = {}) {
       nft.description ||
       "Task Node profile artwork. Task history stays private.",
     image: `ipfs://${nft.imageCid}`,
-    ...(nft.metadataJson?.art ? { art: nft.metadataJson.art } : {}),
+    ...(nft.metadataJson?.art ? { art: withoutProfileNftFace(nft.metadataJson).art } : {}),
     attributes: [
       ...(nft.metadataJson?.art ? [
         { trait_type: "Collection", value: PROFILE_NFT_TITLE },
         // Operator badges have ranks; the earlier ink portraits had creatures. The stored field names are shared.
         { trait_type: nft.metadataJson.art.color_scores ? "Rank" : "Creature", value: nft.metadataJson.art.creature },
         { trait_type: nft.metadataJson.art.color_scores ? "Rank level" : "Creature level", value: nft.metadataJson.art.creature_level },
-        { trait_type: "Hyperstition", value: nft.metadataJson.art.hyperstition, max_value: 100 },
+        { trait_type: nft.metadataJson.art.color_scores ? "Augmentation" : "Hyperstition", value: nft.metadataJson.art.hyperstition, max_value: 100 },
         { trait_type: "Bread and Circuses", value: nft.metadataJson.art.bread_and_circuses, max_value: 100 },
         { trait_type: "Hostile AGI", value: nft.metadataJson.art.hostile_agi, max_value: 100 },
         { trait_type: "Momentum", value: nft.metadataJson.art.momentum },
@@ -83,7 +84,6 @@ async function prepareProfileNftMint({ nft, session, state, env }) {
     name: `profile_nft_metadata_${nft.id}`,
     keyvalues: {
       type: "profile_nft_metadata",
-      accountId: session.accountId,
       nftId: nft.id,
     },
     env,

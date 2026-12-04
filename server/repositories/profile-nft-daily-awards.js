@@ -577,6 +577,7 @@ export async function failDailyProfileNftAwardForRender({
   maxAttempts = 3,
   retryDelayMs = 5 * 60 * 1000,
 } = {}) {
+  if (errorCode === "profile_nft_badge_cutout_failed") retryable = false;
   const normalizedProfileNftId = safeText(profileNftId, 180);
   if (!normalizedProfileNftId) return null;
   if (!databaseEnabled()) {

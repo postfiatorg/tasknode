@@ -12,10 +12,10 @@ export async function profileNftGenerateStart({ method, payload = {}, session = 
   if (method !== "POST") return { status: 405, body: { ok: false, error: "profile_nft_method_not_allowed", message: "Profile NFT generation requires POST." } };
   if (!session?.accountId) return { status: 401, body: { ok: false, error: "profile_nft_login_required", message: "Sign in before generating a profile NFT." } };
   if (!databaseEnabled()) return { status: 503, body: { ok: false, error: "profile_nft_render_queue_database_required", message: "Profile artwork generation is temporarily unavailable." } };
-  const size = safeText(payload.size || env.PROFILE_NFT_IMAGE_SIZE || "1024x1024", 32);
-  const quality = safeText(payload.quality || env.PROFILE_NFT_IMAGE_QUALITY || "high", 32);
-  const outputFormat = safeText(payload.outputFormat || env.PROFILE_NFT_IMAGE_OUTPUT_FORMAT || "png", 32);
-  if (size !== "1024x1024" || !["low", "medium", "high", "auto"].includes(quality) || !["png", "jpeg", "webp"].includes(outputFormat)) return { status: 400, body: { ok: false, error: "profile_nft_image_options_invalid", message: "Choose square profile artwork with a supported image quality and format." } };
+  const size = "1024x1024";
+  const quality = safeText(env.PROFILE_NFT_IMAGE_QUALITY || "high", 32);
+  const outputFormat = "png";
+  if (!["low", "medium", "high", "auto"].includes(quality)) return { status: 503, body: { ok: false, error: "profile_nft_image_options_invalid", message: "Artwork generation is temporarily unavailable." } };
   try {
     const result = await transactionCommand(async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`profile_nft:${session.accountId}`]);
@@ -23,6 +23,9 @@ export async function profileNftGenerateStart({ method, payload = {}, session = 
         const ownedAward = await client.query("SELECT id FROM profile_nft_daily_awards WHERE id=$1 AND account_id=$2 AND status='running' FOR UPDATE", [awardId,session.accountId]);
         if (!ownedAward.rowCount) throw new Error("profile_nft_daily_award_not_owned");
       }
+      const face = payload.face === "random" ? "random" : profileNftFaceChoice(payload.face);
+      if (face) await client.query(`INSERT INTO profile_nft_face_preferences (account_id, face) VALUES ($1, $2)
+        ON CONFLICT (account_id) DO UPDATE SET face=EXCLUDED.face`, [session.accountId, face]);
       const receipt = async (nft, reused) => {
         if (awardId) await markDailyProfileNftAwardGenerated({ awardId, profileNftId: nft.id });
         return { nft, reused };
@@ -39,7 +42,7 @@ export async function profileNftGenerateStart({ method, payload = {}, session = 
       // Ignore client history, context documents, identity, claimed scores and free-text style. The only thing a
       // member chooses is how the face is drawn (man, woman, none), carried to the worker as a fixed token.
       // The worker reads account-owned canonical task evidence after claiming.
-      await enqueueProfileNftRenderJob({ profileNftId: nft.id, stylePreference: profileNftFaceChoice(payload.face) ? `face:${profileNftFaceChoice(payload.face)}` : "", model: nft.model, size, quality, outputFormat });
+      await enqueueProfileNftRenderJob({ profileNftId: nft.id, stylePreference: face ? `face:${face}` : "", model: nft.model, size, quality, outputFormat });
       return receipt(nft, false);
     });
     return { status: 202, body: { ok: true, action: "profile_nft_render_queued", ...result, model: result.nft.model, size: result.nft.size, quality: result.nft.quality, outputFormat: result.nft.outputFormat, promptSource: PROFILE_NFT_ART_VERSION } };

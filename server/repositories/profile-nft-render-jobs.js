@@ -1,3 +1,4 @@
+import { failDailyProfileNftAwardForRender } from "./profile-nft-daily-awards.js";
 import { randomUUID } from "node:crypto";
 import { databaseEnabled, query, transactionCommand } from "../db/pool.js";
 
@@ -25,10 +26,19 @@ export async function claimProfileNftRenderJob({ staleMinutes = 15 } = {}) {
   if (!databaseEnabled()) return null;
   const minutes = Math.max(5, Math.min(60, Number(staleMinutes) || 15));
   return transactionCommand(async (client) => {
+    const interrupted = "Artwork generation was interrupted. Generate again to retry.";
+    const exhausted = await client.query(`UPDATE profile_nft_render_jobs SET status='failed',worker_attempt_id='',
+      claimed_at=NULL,lease_expires_at=NULL,completed_at=now(),updated_at=now(),error=$1
+      WHERE attempt_count>=3 AND (status='queued' OR (status='rendering' AND
+        COALESCE(lease_expires_at,claimed_at+interval '15 minutes') < now())) RETURNING profile_nft_id`, [interrupted]);
+    for (const { profile_nft_id: profileNftId } of exhausted.rows) {
+      await client.query("UPDATE profile_nfts SET status='failed',error=$2,updated_at=now() WHERE id=$1 AND status='generating'", [profileNftId, interrupted]);
+      await failDailyProfileNftAwardForRender({ profileNftId, error: interrupted, errorCode: "profile_nft_render_lease_exhausted", retryable: false });
+    }
     await client.query(`UPDATE profile_nft_render_jobs SET status='queued',worker_attempt_id='',claimed_at=NULL,lease_expires_at=NULL,updated_at=now()
-      WHERE status='rendering' AND COALESCE(lease_expires_at,claimed_at+interval '15 minutes') < now()`);
+      WHERE status='rendering' AND attempt_count<3 AND COALESCE(lease_expires_at,claimed_at+interval '15 minutes') < now()`);
     const result = await client.query(`WITH candidate AS (
-      SELECT job.id FROM profile_nft_render_jobs job WHERE status='queued' AND available_at<=now()
+      SELECT job.id FROM profile_nft_render_jobs job WHERE status='queued' AND attempt_count<3 AND available_at<=now()
       ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1
     ) UPDATE profile_nft_render_jobs job SET status='rendering',attempt_count=attempt_count+1,
       worker_attempt_id=$1,lease_expires_at=now()+($2 * interval '1 minute'),claimed_at=now(),updated_at=now(),error=''

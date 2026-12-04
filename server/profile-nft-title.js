@@ -1,4 +1,5 @@
-import { hasPrivateLiterals, parseInferenceJson } from "./inference-text.js";
+import { hasProfileNftPrivateLiteral } from "./profile-nft-privacy.js";
+import { parseInferenceJson } from "./inference-text.js";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
 import { privateProfileNftCompletion } from "./profile-nft-art-spec.js";
 
@@ -11,7 +12,7 @@ export function validateProfileNftTitle(value) {
   if (typeof value !== "string") throw new Error("profile_nft_title_invalid");
   const title = value.trim();
   if (title.length < 3 || title.length > 80 || productTitles.has(title.toLowerCase()) ||
-      [...title].some((character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127) || hasPrivateLiterals(title)) {
+      [...title].some((character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127) || hasProfileNftPrivateLiteral(title)) {
     throw new Error("profile_nft_title_invalid");
   }
   return title;

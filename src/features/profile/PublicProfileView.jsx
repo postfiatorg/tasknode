@@ -32,7 +32,6 @@ const C = {
 
 const fmtN = (n, options = {}) => Number(n || 0).toLocaleString("en-US", options);
 const fmtPft = (n) => fmtN(n, { maximumFractionDigits: Number(n || 0) % 1 === 0 ? 0 : 2 });
-const fmtDate = d => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 const fmtDateTime = (value = "") => {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -353,7 +352,6 @@ function PublicNFTTile({ nft }) {
   const imageCandidates = useMemo(() => imageCandidatesForNft(nft), [nft]);
   const [imageIndex, setImageIndex] = useState(0);
   const imageSrc = imageCandidates[imageIndex] || "";
-  const selected = nft.selected === true;
 
   useEffect(() => {
     setImageIndex(0);
@@ -362,23 +360,6 @@ function PublicNFTTile({ nft }) {
   return (
     <div className="tn-lift">
       <ExpandableProfileImage nft={nft} disabled={!imageSrc} style={{ width: "100%", aspectRatio: "1 / 1", background: C.paper2, borderRadius: 12, marginBottom: 10, overflow: "hidden", position: "relative" }}>
-        {selected && (
-          <div style={{
-            background: "var(--tn-dark-inverse-surface, rgba(31, 27, 22, 0.78))",
-            borderRadius: 999,
-            color: C.paper3,
-            fontSize: 11,
-            fontWeight: 650,
-            left: 10,
-            lineHeight: 1,
-            padding: "7px 9px",
-            position: "absolute",
-            top: 10,
-            zIndex: 2,
-          }}>
-            Profile picture
-          </div>
-        )}
         {imageSrc ? (
           <img
             alt={nft.title || "Profile NFT"}
@@ -405,18 +386,13 @@ function PublicNFTTile({ nft }) {
       <div style={{ color: C.ink, fontSize: 13.5, fontWeight: 600, letterSpacing: "-0.005em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
         {nft.title || PROFILE_NFT_TITLE}
       </div>
-      <div style={{ color: C.ink4, display: "flex", fontSize: 11.5, gap: 8, marginTop: 3 }}>
-        <span>{nft.mintedAt ? fmtDate(new Date(nft.mintedAt)) : nft.generatedAt ? fmtDate(new Date(nft.generatedAt)) : "Generated"}</span>
-        <span style={{ color: C.ink5 }}>·</span>
-        <span>{nft.status || "generated"}</span>
-      </div>
+      <ProfileArtTraits nft={nft} />
     </div>
   );
 }
 
 function PublicNFTGallery({ nfts = [], total = null }) {
   const [page, setPage] = useState(0);
-  const mintedCount = nfts.filter((nft) => String(nft.status || "").toLowerCase() === "minted").length;
   const totalCount = Number.isFinite(Number(total)) ? Number(total) : nfts.length;
   const countLabel = totalCount > nfts.length ? `${nfts.length} of ${totalCount}` : `${totalCount}`;
   const pageCount = Math.max(1, Math.ceil(nfts.length / NFT_GALLERY_PAGE_SIZE));
@@ -438,12 +414,12 @@ function PublicNFTGallery({ nfts = [], total = null }) {
     <section style={{ paddingTop: 64 }}>
       <SectionHead
         eyebrow="NFT gallery"
-        sub={`${countLabel} profile NFTs · ${mintedCount} minted${nfts.length > NFT_GALLERY_PAGE_SIZE ? ` · showing ${showingStart}-${showingEnd}` : ""}`}
+        sub={`${countLabel} profile NFTs${nfts.length > NFT_GALLERY_PAGE_SIZE ? ` · showing ${showingStart}-${showingEnd}` : ""}`}
       />
       {nfts.length > 0 ? (
         <>
           <div style={{ display: "grid", gap: 32, gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}>
-            {visibleNfts.map((nft) => <PublicNFTTile key={nft.id} nft={nft} />)}
+            {visibleNfts.map((nft, index) => <PublicNFTTile key={`${nft.imageCid || nft.imageGatewayUrl}-${start + index}`} nft={nft} />)}
           </div>
           {pageCount > 1 && (
             <div style={{ alignItems: "center", display: "flex", gap: 18, justifyContent: "space-between", marginTop: 24 }}>
