@@ -1,7 +1,9 @@
 import { finalizedReadings } from '../gallery/model.js';
 import { atoms, integer, nonce, resultOf, safeInteger } from '../market/amounts.js';
+import { SCALE } from '../market/constants.js';
 import { balanceDeltas, lineBalance, snapshot } from '../market/model.js';
 import { accountLine, planOfferSetup, trustPreflight, verifyTrust } from '../market/offer-setup.js';
+import { effectiveVaultSafetyActivationHeight, redeemBaseAtoms, redeemBaseRounding, confirmedRedeemHeight, confirmedRedeemRounding, redeemMinimumRounding } from '../redeem/rounding.js';
 const ceil = (a, b) => (a + b - 1n) / b;
 const bindings = ['route_epoch', 'policy_epoch', 'policy_hash', 'pricing_nav_epoch', 'pricing_reserve_packet_hash'];
 export function primaryReady(config, state) {
@@ -75,9 +77,19 @@ export async function verifyPrimary(client, config, plan, step, before, after, r
   const q = plan.quote, delta = balanceDeltas(before, after, config, config.market_quote_asset_id);
   const d = key => integer(after.pool[key]) - integer(before.pool[key]);
   const custodyDelta = key => integer(sourceCustody(config, after)[key]) - integer(sourceCustody(config, before)[key]);
-  const amt = BigInt(q.amount), gross = BigInt(q.gross), fee = BigInt(q.fee), due = BigInt(q.due ?? 0);
+  let amt = BigInt(q.amount), gross = BigInt(q.gross), fee = BigInt(q.fee), holder = BigInt(q.holder ?? 0);
+  const due = BigInt(q.due ?? 0);
+  if (step.kind === 'redeem') {
+    const execHeight = confirmedRedeemHeight(committed.block?.header?.height, committed.receipt?.block_height, receipt.block_height);
+    const rounding = confirmedRedeemRounding(effectiveVaultSafetyActivationHeight(after.pool, before.pool), execHeight);
+    amt = integer(step.intent.operation.nav_amount_atoms);
+    gross = redeemBaseAtoms(amt, integer(before.nav.nav_per_unit), SCALE, rounding);
+    holder = gross * integer(before.pool.redeem_multiplier_bps) / 10000n;
+    fee = gross - holder;
+    if (holder < integer(step.intent.operation.min_settlement_value_atoms)) throw new Error('Redemption output is below the signed minimum settlement value');
+  }
   const expectedCoin = step.kind === 'subscribe' ? amt : step.kind === 'redeem' ? -amt : 0n;
-  const expectedCash = step.kind === 'reserve' ? -due : step.kind === 'cancel' ? due : step.kind === 'redeem' ? BigInt(q.holder) : 0n;
+  const expectedCash = step.kind === 'reserve' ? -due : step.kind === 'cancel' ? due : step.kind === 'redeem' ? holder : 0n;
   const expectedReserve = step.kind === 'subscribe' ? gross : step.kind === 'redeem' ? -gross : 0n;
   const expectedSpread = ['subscribe', 'redeem'].includes(step.kind) ? fee : 0n;
   if (BigInt(delta.NAVCoin) !== expectedCoin || BigInt(delta.PFUSDC) !== expectedCash || integer(after.supply) - integer(before.supply) !== expectedCoin || d('settlement_reserve_atoms') !== expectedReserve || d('non_nav_spread_atoms') !== expectedSpread || custodyDelta('principal_atoms') !== expectedReserve || custodyDelta('spread_atoms') !== expectedSpread || trackedBalance(after, client.address) - trackedBalance(before, client.address) !== expectedCoin) throw new Error('Subscription balances, supply, tracked inventory or source reserve do not match the accepted receipt');
@@ -90,16 +102,20 @@ export function subscriberQuote(config, state, quantity, address) {
   primaryReady(config, state);
   const amount = BigInt(atoms(quantity)), p = state.pool;
   if (amount > trackedBalance(state, address) || amount > lineBalance(state.balances.assets, config.nav_asset_id)) throw new Error('Only your tracked subscription holdings can be cashed in. Book purchases must be sold on the market.');
-  const gross = ceil(amount * integer(state.nav.nav_per_unit), 1000000n), bps = integer(p.redeem_multiplier_bps);
-  if (bps < 9500n || bps > 10000n) throw new Error('Invalid cash-in multiplier');
-  if (amount < integer(p.min_order_atoms) || amount > integer(p.max_order_atoms) || amount > integer(p.available_redeem_atoms) || gross > integer(sourceCustody(config, state).principal_atoms)) throw new Error('The matching PFUSDC reserve or route capacity cannot cover this cash-in');
-  const holder = gross * bps / 10000n, line = accountLine(state, config.market_quote_asset_id);
-  if (!line || line.frozen || integer(line.limit) < lineBalance(state.balances.assets, config.market_quote_asset_id) + holder) throw new Error('Increase the PFUSDC receiving limit before cashing in');
   const height = integer(state.proof.current_height), end = integer(p.policy_expires_at_height) - 1n;
-  return { amount: safeInteger(amount), gross: safeInteger(gross), holder: safeInteger(holder), fee: safeInteger(gross - holder), feeBps: Number(10000n - bps), expiry: safeInteger(height + 100n < end ? height + 100n : end) };
+  const baseRounding = redeemBaseRounding(p, height + 1n), minimumRounding = redeemMinimumRounding(p);
+  const nav = integer(state.nav.nav_per_unit), bps = integer(p.redeem_multiplier_bps);
+  if (bps < 9500n || bps > 10000n) throw new Error('Invalid cash-in multiplier');
+  const gross = redeemBaseAtoms(amount, nav, SCALE, baseRounding);
+  const minGross = redeemBaseAtoms(amount, nav, SCALE, minimumRounding);
+  if (amount < integer(p.min_order_atoms) || amount > integer(p.max_order_atoms) || amount > integer(p.available_redeem_atoms) || gross > integer(sourceCustody(config, state).principal_atoms)) throw new Error('The matching PFUSDC reserve or route capacity cannot cover this cash-in');
+  const holder = gross * bps / 10000n, minHolder = minGross * bps / 10000n, line = accountLine(state, config.market_quote_asset_id);
+  if (holder === 0n || minHolder === 0n) throw new Error('Cash-in amount is too small to settle');
+  if (!line || line.frozen || integer(line.limit) < lineBalance(state.balances.assets, config.market_quote_asset_id) + holder) throw new Error('Increase the PFUSDC receiving limit before cashing in');
+  return { amount: safeInteger(amount), gross: safeInteger(gross), holder: safeInteger(holder), minHolder: safeInteger(minHolder), baseRounding, fee: safeInteger(gross - holder), feeBps: Number(10000n - bps), expiry: safeInteger(height + 100n < end ? height + 100n : end) };
 }
 export function subscriberRedeem(config, state, quantity, address) {
   const quote = subscriberQuote(config, state, quantity, address), p = state.pool;
-  const intent = { kind: 'asset', operation: { operation: 'pftl_uniswap_primary_redeem', owner: address, settlement_recipient: address, route_id: config.route_id, redemption_nonce: nonce(), nav_amount_atoms: quote.amount, min_settlement_value_atoms: quote.holder, route_epoch: p.route_epoch, policy_epoch: p.policy_epoch, policy_hash: p.policy_hash, pricing_nav_epoch: p.pricing_nav_epoch, pricing_reserve_packet_hash: p.pricing_reserve_packet_hash, expires_at_height: quote.expiry, settlement_source_asset_id: config.market_quote_asset_id } };
+  const intent = { kind: 'asset', operation: { operation: 'pftl_uniswap_primary_redeem', owner: address, settlement_recipient: address, route_id: config.route_id, redemption_nonce: nonce(), nav_amount_atoms: quote.amount, min_settlement_value_atoms: quote.minHolder, route_epoch: p.route_epoch, policy_epoch: p.policy_epoch, policy_hash: p.policy_hash, pricing_nav_epoch: p.pricing_nav_epoch, pricing_reserve_packet_hash: p.pricing_reserve_packet_hash, expires_at_height: quote.expiry, settlement_source_asset_id: config.market_quote_asset_id } };
   return { quote, intent };
 }

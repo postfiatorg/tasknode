@@ -1,5 +1,6 @@
-import { validateConfig } from '../market/constants.js';
+import { SCALE, validateConfig } from '../market/constants.js';
 import { PUBLISHED_CONFIG } from '../market/legacy-fixture.mjs';
+import { redeemBaseAtoms, redeemBaseRounding } from '../redeem/rounding.js';
 export const address = 'pf' + '2'.repeat(40);
 export const config = validateConfig({ ...PUBLISHED_CONFIG, market_quote_asset_id: PUBLISHED_CONFIG.pfusdc_source_asset_ids[0], nav_asset_id: '5'.repeat(96), symbol: 'B24', slug: 'b24', g1_passed: true, redemption_mode: 'subscription', creation_enabled: true, issue_multiplier_bps: 10050, redeem_multiplier_bps: 9995, subscription_recipient: '0x' + '3'.repeat(40) });
 export function fixture() {
@@ -16,7 +17,10 @@ export function fixture() {
       if (method === 'asset_info') return { asset: asset(params.asset_id) };
       if (method === 'account_offers') return { offers: [] };
       if (method === 'book_offers') return { offers: params.taker_gets_asset_id === config.nav_asset_id ? [{ offer_id: '8'.repeat(96), taker_gets_asset_id: config.nav_asset_id, taker_pays_asset_id: config.market_quote_asset_id, taker_gets_amount_remaining: 2000000, taker_pays_amount_remaining: 2000000 }] : [] };
-      if (method === 'tx') return { tx_id: params.tx_id, confirmed: true, receipt: receipts.get(params.tx_id) };
+      if (method === 'tx') {
+        const receipt = receipts.get(params.tx_id);
+        return { tx_id: params.tx_id, confirmed: true, receipt, block: receipt ? { header: { height: receipt.block_height } } : undefined };
+      }
       throw Error(`Unexpected ${method}`);
     },
     quote: async intent => { history.push('quote:' + intent.operation.operation); return { minimum_fee: 23 }; },
@@ -27,15 +31,22 @@ export function fixture() {
       if (client.uncertain) throw Error('Synthetic uncertain transport; inspect Activity before retrying');
       if (op.operation === 'trust_set') state.balances.assets.lines.find(row => row.asset_id === op.asset_id).limit = op.limit;
       if (op.operation === 'pftl_uniswap_order_reserve') { cash.balance -= op.max_settlement_value_atoms; pool.active_reservation_count++; reservations.set(op.reservation_id, { ...op, subscribed: false }); }
+      const execHeight = state.proof.current_height + 1;
       if (op.operation === 'pftl_uniswap_primary_subscribe_v2') {
-        const r = reservations.get(op.reservation_id), gross = r.mint_amount_atoms, fee = op.settlement_value_atoms - gross; r.subscribed = true;
-        coin.balance += gross; state.supply += gross; pool.settlement_reserve_atoms += gross; pool.non_nav_spread_atoms += fee; bucket.principal_atoms += gross; bucket.spread_atoms += fee;
-        pool.native_spendable_balances = [{ wallet: address, amount_atoms: gross }]; pool.active_reservation_count--; pool.export_entitlement_count++;
+        const r = reservations.get(op.reservation_id), amount = r.mint_amount_atoms, gross = Number(redeemBaseAtoms(amount, state.nav.nav_per_unit, SCALE, 'ceil')), fee = op.settlement_value_atoms - gross; r.subscribed = true;
+        coin.balance += amount; state.supply += amount; pool.settlement_reserve_atoms += gross; pool.non_nav_spread_atoms += fee; bucket.principal_atoms += gross; bucket.spread_atoms += fee;
+        pool.native_spendable_balances = [{ wallet: address, amount_atoms: amount }]; pool.active_reservation_count--; pool.export_entitlement_count++;
       }
       if (op.operation === 'pftl_uniswap_order_release') { const r = reservations.get(op.reservation_id); if (r.subscribed) pool.export_entitlement_count--; else { cash.balance += r.max_settlement_value_atoms; pool.active_reservation_count--; } reservations.delete(op.reservation_id); }
-      if (op.operation === 'pftl_uniswap_primary_redeem') { const gross = op.nav_amount_atoms, holder = Math.floor(gross * 9995 / 10000), fee = gross - holder; coin.balance -= gross; cash.balance += holder; state.supply -= gross; pool.settlement_reserve_atoms -= gross; pool.non_nav_spread_atoms += fee; bucket.principal_atoms -= gross; bucket.spread_atoms += fee; pool.native_spendable_balances[0].amount_atoms -= gross; }
-      state.proof.current_height++;
-      const txId = String(state.proof.current_height).padStart(96, '0'), receipt = { tx_id: txId, accepted: true, code: 'accepted' }; receipts.set(txId, receipt);
+      if (op.operation === 'pftl_uniswap_primary_redeem') {
+        if (op.min_settlement_value_atoms <= 0) throw Error('pftl_uniswap_primary_redeem: min_settlement_value_atoms must be positive');
+        const amount = op.nav_amount_atoms, gross = Number(redeemBaseAtoms(amount, state.nav.nav_per_unit, SCALE, redeemBaseRounding(pool, execHeight)));
+        const holder = Number(BigInt(gross) * BigInt(pool.redeem_multiplier_bps) / 10000n), fee = gross - holder;
+        if (holder < op.min_settlement_value_atoms) throw Error('pftl_uniswap_redemption_unavailable: redemption output is below min_settlement_value_atoms');
+        coin.balance -= amount; cash.balance += holder; state.supply -= amount; pool.settlement_reserve_atoms -= gross; pool.non_nav_spread_atoms += fee; bucket.principal_atoms -= gross; bucket.spread_atoms += fee; pool.native_spendable_balances[0].amount_atoms -= amount;
+      }
+      state.proof.current_height = execHeight;
+      const txId = String(execHeight).padStart(96, '0'), receipt = { tx_id: txId, block_height: execHeight, accepted: true, code: 'accepted' }; receipts.set(txId, receipt);
       return { txId, receipt, finality: { confirmed: true } };
     },
   };

@@ -1,12 +1,14 @@
 import SubscriberRedeem from '../primary/SubscriberRedeem.jsx';
 import { useState } from "react";
 import { ChartCandlestick } from "lucide-react";
-import { resultOf, units } from "../market/amounts.js";
+import { integer, resultOf, units } from "../market/amounts.js";
+import { SCALE } from "../market/constants.js";
 import { lineBalance, snapshot } from "../market/model.js";
 import { ActionReview, PoolState, useNavcoin, WalletNotice } from "../market/ui.jsx";
 import { Amount, Card, CardHead, Notice, Skeleton } from "../ui.jsx";
 import { amount, percentFromBps, plainError } from "../format.js";
 import { buildRedeem, redeemPreflight, redemptionQuote, verifyRedeem } from "./model.js";
+import { confirmedRedeemHeight, effectiveVaultSafetyActivationHeight, redeemBaseAtoms, redeemBaseRounding } from "./rounding.js";
 const plain = atoms => units(atoms).replace(/\.?0+$/, "") || "0";
 export default function RedeemTab({ client, onNavigate, marketConfig }) {
   const { data, error, loading, refresh } = useNavcoin(client, false, marketConfig);
@@ -20,19 +22,21 @@ export default function RedeemTab({ client, onNavigate, marketConfig }) {
       setRequest({ id: crypto.randomUUID(), accountId: client.accountId, address: client.address, intent,
         title: "Cash in at NAV", symbol,
         successText: `${symbol} was retired at NAV and PFUSDC paid to this wallet from the reserve. Both credits and the reserve change match the receipt.`,
-        summary: [["You cash in", <Amount atoms={quote.amount} unit={symbol} />], ["Value at NAV", <Amount atoms={quote.gross} unit="PFUSDC" />], [`Cash-in fee (${percentFromBps(quote.feeBps)})`, <>−<Amount atoms={quote.management} unit="PFUSDC" /></>], ["You receive", <Amount atoms={quote.holder} unit="PFUSDC" />, true]],
+        summary: [["You cash in", <Amount atoms={quote.amount} unit={symbol} />], ["Value at NAV", <Amount atoms={quote.gross} unit="PFUSDC" />], [`Cash-in fee (${percentFromBps(quote.feeBps)})`, <>−<Amount atoms={quote.management} unit="PFUSDC" /></>], ["You receive", <Amount atoms={quote.holder} unit="PFUSDC" />, true], ...(quote.minHolder < quote.holder ? [["Signed minimum", <Amount atoms={quote.minHolder} unit="PFUSDC" />]] : [])],
         description: `${amount(quote.amount)} ${symbol} is retired. ${amount(quote.holder)} PFUSDC is paid to this wallet and the ${amount(quote.management)} PFUSDC fee to the ${symbol} manager, in one transaction.`,
         read: () => snapshot(client, data.config, { management: true }),
         preflight: (intent, current, prepared) => redeemPreflight(data.config, intent, current, prepared),
         verify: async (intent, before, after, receipt, txId) => {
           // The generic receipt carries no payout detail; the facility receipt read holds both credits.
           let settlement = receipt.redemption_settlement;
-          if (!settlement && txId) {
+          let blockHeight = receipt.block_height;
+          if (txId && (!settlement || (blockHeight == null && effectiveVaultSafetyActivationHeight(after.pool, before.pool) !== null))) {
             const facility = resultOf(await client.call("pftl_uniswap_receipt", { tx_id: txId }));
             if (facility?.tx_id !== txId || facility.accepted !== true || facility.owner !== client.address) throw new Error("Cash-in receipt does not match this transaction");
-            settlement = facility.consensus_receipt?.redemption_settlement;
+            settlement = facility.consensus_receipt?.redemption_settlement ?? settlement;
+            blockHeight = confirmedRedeemHeight(blockHeight, facility.block_height, facility.consensus_receipt?.block_height);
           }
-          return verifyRedeem(data.config, intent, before, after, { ...receipt, redemption_settlement: settlement });
+          return verifyRedeem(data.config, intent, before, after, { ...receipt, block_height: blockHeight, redemption_settlement: settlement });
         },
       });
     } catch (e) { setActionError(e.message); }
@@ -49,7 +53,17 @@ export default function RedeemTab({ client, onNavigate, marketConfig }) {
   // Display-only arithmetic so an over-reserve request still shows what it would be worth.
   if (overReserve && data.state?.nav) {
     const typed = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,6}))?$/.exec(quantity.trim());
-    if (typed) { const atoms = BigInt(typed[1]) * 1000000n + BigInt((typed[2] || "").padEnd(6, "0")); const gross = atoms * BigInt(data.state.nav.nav_per_unit) / 1000000n, holder = gross * BigInt(data.state.pool.redeem_multiplier_bps) / 10000n; preview = { gross, holder, management: gross - holder, estimateOnly: true }; }
+    if (typed) {
+      try {
+        const atoms = BigInt(typed[1]) * SCALE + BigInt((typed[2] || "").padEnd(6, "0"));
+        const nextHeight = data.state?.proof?.current_height != null ? integer(data.state.proof.current_height) + 1n : null;
+        const gross = redeemBaseAtoms(atoms, data.state.nav.nav_per_unit, SCALE, redeemBaseRounding(data.state.pool, nextHeight));
+        const holder = gross * BigInt(data.state.pool.redeem_multiplier_bps) / 10000n;
+        preview = { gross, holder, management: gross - holder, estimateOnly: true };
+      } catch {
+        preview = null;
+      }
+    }
   }
   const nav = data?.state?.nav?.nav_per_unit;
   const fee = pool && Number.isSafeInteger(pool.redeem_multiplier_bps) ? 10000 - pool.redeem_multiplier_bps : null;

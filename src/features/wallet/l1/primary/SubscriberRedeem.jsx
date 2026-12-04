@@ -16,14 +16,14 @@ export default function SubscriberRedeem({ client, data, refresh, onNavigate }) 
       const before = await snapshot(client, config), { intent, quote } = subscriberRedeem(config, before, quantity, client.address);
       const step = { kind: 'redeem', intent }, plan = { quote };
       setRequest({ id: crypto.randomUUID(), address: client.address, accountId: client.accountId, intent, symbol, title: `Cash in subscribed ${symbol}`,
-        summary: [['You cash in', <Amount atoms={quote.amount} unit={symbol} />], ['Value at NAV', <Amount atoms={quote.gross} unit="PFUSDC" />], [`Cash-in fee (${percentFromBps(quote.feeBps)})`, <>−<Amount atoms={quote.fee} unit="PFUSDC" /></>], ['You receive PFUSDC (S)', <Amount atoms={quote.holder} unit="PFUSDC" />, true]],
+        summary: [['You cash in', <Amount atoms={quote.amount} unit={symbol} />], ['Value at NAV', <Amount atoms={quote.gross} unit="PFUSDC" />], [`Cash-in fee (${percentFromBps(quote.feeBps)})`, <>−<Amount atoms={quote.fee} unit="PFUSDC" /></>], ['You receive PFUSDC (S)', <Amount atoms={quote.holder} unit="PFUSDC" />, true], ...(quote.minHolder < quote.holder ? [["Signed minimum", <Amount atoms={quote.minHolder} unit="PFUSDC" />]] : [])],
         description: `Retire your tracked subscription coins and receive market PFUSDC (S) from the matching reserve. The ${percentFromBps(quote.feeBps)} fee stays in route custody outside NAV. No withdrawal from the underlying custodian or Ethereum transfer occurs.`,
         successText: 'Cash-in verified: subscribed coins retired, PFUSDC (S) credited, and the fee retained outside NAV. Supply, tracked holdings and source reserve all match.',
         read: () => snapshot(client, config),
         preflight: (op, current) => {
           const fresh = subscriberQuote(config, current, units(quote.amount), client.address);
           for (const key of ['route_epoch', 'policy_epoch', 'policy_hash', 'pricing_nav_epoch', 'pricing_reserve_packet_hash']) if (current.pool[key] !== intent.operation[key]) throw new Error('Cash-in policy changed; review again');
-          if (fresh.holder !== quote.holder || current.proof.current_height >= quote.expiry) throw new Error('Cash-in quote changed or expired');
+          if (fresh.holder !== quote.holder || fresh.minHolder !== quote.minHolder || current.proof.current_height >= quote.expiry) throw new Error('Cash-in quote changed or expired');
         },
         verify: (op, prior, after, receipt, txId) => verifyPrimary(client, config, plan, step, prior, after, receipt, txId),
       });
