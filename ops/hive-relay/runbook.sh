@@ -20,7 +20,8 @@ env = config["env"]
 if (config["app"], env.get("TASKNODE_HIVE_PUBLISH_RELAYS"), env.get("TASKNODE_HIVE_READ_RELAYS")) != tuple(x or None for x in sys.argv[2:5]):
     sys.exit("release config must contain this app, write list and read list")
 own, app = sys.argv[5:]
-if own and sys.argv[3] and (env.get("TASKNODE_HIVE_OWN_RELAY"), env.get("TASKNODE_HIVE_RELAY_APP")) != (own, app):
+mapping = (env.get("TASKNODE_HIVE_OWN_RELAY"), env.get("TASKNODE_HIVE_RELAY_APP"))
+if sys.argv[3] and (not own or mapping != (own, app)):
     sys.exit("keep the private transport mapping through every nondefault phase")
 if not sys.argv[3] and any(k in env for k in ("TASKNODE_HIVE_OWN_RELAY","TASKNODE_HIVE_RELAY_APP")):
     sys.exit("remove the private transport mapping in the default phase")
