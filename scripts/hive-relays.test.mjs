@@ -102,6 +102,10 @@ esac
   } finally { holder.stdin.end("release\n"); await released; }
   run();
   assert.ok((await active())[alice]);
+  await writeFile(join(dir,"lease"),JSON.stringify({board,until:Math.floor(Date.now()/1000)+600,
+    authors:{[board]:Math.floor(Date.now()/1000)+600},roots:[]}));
+  run();
+  assert.deepEqual(JSON.parse(await readFile(join(dir,"live"),"utf8")).roots,[]);
   await writeFile(env.VETTED_ROSTER, '{"alice":"bad"}');
   assert.throws(() => execFileSync("bash", ["ops/hive-relay/install-approvals.sh"], {env, stdio:"pipe"}));
 });

@@ -14,6 +14,8 @@ Release the reviewed Task Node image on the original routes with routing and pri
 
 ## Inventory and private seed
 
+For staging, set `OLD` to the three controlled legacy fixtures recorded for that environment. Publish only disposable public test events there. The production default is `wss://relay.primal.net,wss://nos.lol,wss://relay.damus.io`. Compare every stored room list before using it. Fixture acceptance leaves real legacy acceptance open.
+
 Set `TN_CONFIG` to the environment’s canonical tracked Fly config, relative to the repo root. Set `TN_IMAGE` to the approved image containing migrations 177 and 178. Configure libpq for the intended Postgres database. The operator CLI also needs `DATABASE_URL` and `TASKNODE_DATABASE_ENABLED=true` to record verified copies or import during rollback. Scope the release credentials to the necessary tables and apps. Keep the operator’s reviewed account-ID-to-key JSON object outside the repository at `VETTED_ROSTER`. An empty object admits only the pinned board. Signups and directory discovery confer no admission.
 
 ```bash
@@ -28,7 +30,7 @@ export RELAY_APP VETTED_ROSTER ROSTER_STATE="$WORK/roster"
 source ops/hive-relay/runbook.sh
 RELAY_HOST=${RELAY_HOST:-$RELAY_APP.fly.dev}
 OWN="wss://$RELAY_HOST"
-OLD='wss://relay.primal.net,wss://nos.lol,wss://relay.damus.io'
+: "${OLD:?set the recorded legacy list for this environment}"
 DUAL="$OWN,$OLD"
 test "$(sql -c "SELECT to_regclass('hive_relay_publish_results') IS NOT NULL")" = t
 test "$(sql -c "SELECT to_regclass('hive_relay_writers') IS NOT NULL")" = t

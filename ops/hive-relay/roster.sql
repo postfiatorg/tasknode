@@ -9,7 +9,7 @@ WITH board AS (
 )
 SELECT jsonb_build_object('board',bot_pubkey,'until',extract(epoch FROM until)::bigint,
   'authors',(SELECT jsonb_object_agg(pubkey,extract(epoch FROM until)::bigint) FROM writers),
-  'roots',(SELECT jsonb_agg(root_event->>'id') FROM hive_group_channels WHERE status='active'),
+  'roots',(SELECT COALESCE(jsonb_agg(root_event->>'id'),'[]'::jsonb) FROM hive_group_channels WHERE status='active'),
   'repairRoots',(SELECT COALESCE(jsonb_agg(root_event->>'id'),'[]'::jsonb) FROM hive_group_channels
     WHERE status='closed' AND COALESCE(closed_at,created_at)>=now()-interval '7 days'))
 FROM board, lease;

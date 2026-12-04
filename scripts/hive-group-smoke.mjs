@@ -439,6 +439,8 @@ try {
     outbound.push(...urls); return urls[0];
   }}});
   assert.deepEqual(outbound,[],"rollback must not replay unreceipted archive rows into legacy");
+  await updateHiveGroupChannelStatus(channel.id,{status:"closed",closedAt:new Date()});
+  assert.deepEqual(roster(approved).roots,[],"closing the last room installs an empty public root set");
   console.log(JSON.stringify({ ok: true, relay: "local WebSocket Nostr fixture", database: "isolated Postgres", checks: ["signed shared feed", "wrong account and signature rejected", "relay ACK and durable retry", "late delivery cursor", "ten concurrent bot claims", "public-only context", "idle bot silence", "Flash/GLM model contracts", "outsider and forged relay events ignored", "Kimi scoped inbox", "atomic rollback and five reply retries", "duty completion proof", "public reply relay delivery", "revoked identity rejected"] }));
 } finally {
   await closePool();
