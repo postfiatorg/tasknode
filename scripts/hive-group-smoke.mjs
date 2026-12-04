@@ -444,6 +444,10 @@ try {
   assert.equal((await tick(false)).publish_attempts,5);
   assert.equal((await route(writer.accountId,"POST","/api/hive/group/messages",{event:refused})).status,409);
   assert.equal((await state()).publish_attempts,5);
+  const senderFeed = await route(writer.accountId,"GET","/api/hive/group");
+  const publicFeed = await route("","GET","/api/hive/group");
+  assert.equal(senderFeed.body.messages.find(message => message.id === refused.id)?.delivery, "failed");
+  assert.ok(!publicFeed.body.messages.some(message => message.id === refused.id));
   // Same database approval, stale gateway roster. Advance each scheduled retry without sleeping.
   process.env.TASKNODE_HIVE_PUBLISH_RELAYS = owned;
   process.env.TASKNODE_HIVE_READ_RELAYS = owned;
