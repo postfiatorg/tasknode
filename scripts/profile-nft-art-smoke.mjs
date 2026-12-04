@@ -24,8 +24,8 @@ const fetchImpl = async (url, init) => {
 };
 const prepared = await createProfileNftArtSpec({ sourcePacket, env, fetchImpl });
 assert.equal(calls, 2);
-assert.equal(prepared.artSpec.creature, "Wyvern");
-assert.equal(prepared.artSpec.version, "techno-mordor-v3");
+assert.equal(prepared.artSpec.creature, "Overwatch");
+assert.equal(prepared.artSpec.version, "pft-operator-v1");
 for (const value of ["SecretProject", "work_1", "Private completion evidence", "evidence_refs"]) assert.equal(prepared.prompt.includes(value), false);
 assert.equal(Object.hasOwn(prepared.artSpec, "evidence_refs"), false);
 assert.ok(prepared.prompt.length > 2000);
@@ -93,6 +93,6 @@ assert.equal(failure.retryable, true);
 assert.equal(classifyProfileNftGenerationFailure({ status: 401 }).retryable, false);
 const minted = metadataForNft({ title: reviewedImage.title, metadataJson: { art: prepared.artSpec }, imageCid: "fixture" });
 assert.equal(minted.name, reviewedImage.title);
-assert.equal(minted.attributes.find((trait) => trait.trait_type === "Creature").value, "Wyvern");
+assert.equal(minted.attributes.find((trait) => trait.trait_type === "Creature").value, "Overwatch");
 assert.equal(minted.art.hyperstition, 74);
 console.log(JSON.stringify({ ok: true, checks: ["Kimi K3 pinned", "ZDR request", "no Ambient fallback", "independent axes", "typed schema rejection", "privacy and injection rejection", "OpenAI allowlist", "vision review", "safe errors", "mint traits"] }));

@@ -6,9 +6,9 @@ import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PRO
 
 export const PROFILE_NFT_SPEC_MODEL = "moonshotai/kimi-k3.1-pro";
 const references = JSON.parse(loadPrompt("profile/techno_mordor_reference_prompts.json"));
-const specPrompt = loadPrompt("profile/techno_mordor_spec_v3.md");
-const reviewPrompt = loadPrompt("profile/techno_mordor_review_v3.md");
-const imagePrompt = loadPrompt("profile/techno_mordor_image_v3.md");
+const specPrompt = loadPrompt("profile/operator_badge_spec_v1.md");
+const reviewPrompt = loadPrompt("profile/operator_badge_review_v1.md");
+const imagePrompt = loadPrompt("profile/operator_badge_image_v1.md");
 const rubric = `${specPrompt}\n\nREFERENCE LENSES (adapt economic-company language to demonstrated user work; never perform stock selection):\nBread and Circuses:\n${references.bread_and_circuses}\n\nHostile AGI:\n${references.hostile_agi}`;
 const visualFields = ["form", "pose", "details", "environment", "ink"];
 const findings = ["private_information", "source_language", "instruction_injection", "unsupported_level", "axis_conflation", "art_contract"];
@@ -90,12 +90,12 @@ export async function createProfileNftArtSpec({ sourcePacket, env = process.env,
   const format = (name, schema) => ({ type: "json_schema", json_schema: { name, strict: true, schema } });
   const first = await privateProfileNftCompletion({ env, fetchImpl, signal, body: {
     messages: [{ role: "system", content: rubric }, { role: "user", content: JSON.stringify(sourcePacket) }],
-    response_format: format("techno_mordor_art_spec", profileNftArtSchema),
+    response_format: format("operator_badge_art_spec", profileNftArtSchema),
   } });
   const candidate = parseInferenceJson(first.text);
   const reviewed = await privateProfileNftCompletion({ env, fetchImpl, signal, body: {
     messages: [{ role: "system", content: `${reviewPrompt}\n\n${rubric}` }, { role: "user", content: JSON.stringify({ private_source: sourcePacket, candidate_spec: candidate }) }],
-    response_format: format("techno_mordor_art_review", reviewSchema),
+    response_format: format("operator_badge_art_review", reviewSchema),
   } });
   const result = parseInferenceJson(reviewed.text);
   if (!result || Object.keys(result).length !== 3 || result.approved !== true || !Array.isArray(result.findings) || result.findings.length) fail("profile_nft_privacy_not_approved");

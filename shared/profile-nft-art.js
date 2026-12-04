@@ -1,9 +1,9 @@
 export const PROFILE_NFT_TITLE = "Profile Pic NFT";
 export const PROFILE_NFT_CREATURES = Object.freeze([
-  "Office worker", "Goblin", "Orc", "Genetically modified Orc", "Ogre", "Troll",
-  "Wyvern", "Sorcerer", "Dragon", "Nazgul", "Balrog", "Sauron",
+  "Civilian", "Recruit", "Trooper", "Shock Trooper", "Heavy", "Endurance Unit",
+  "Overwatch", "Architect", "Commander", "Replicator", "Legion", "Sovereign",
 ]);
-export const PROFILE_NFT_ART_VERSION = "techno-mordor-v3";
+export const PROFILE_NFT_ART_VERSION = "pft-operator-v1";
 // OpenAI Images model for the isolated renderer. GPT Image 2.5 Sunburst
 // (2026-09-08) is the premium/edit-precision variant; Flare is the fast one.
 export const PROFILE_NFT_IMAGE_MODEL = "gpt-image-2.5-sunburst";

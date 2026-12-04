@@ -74,7 +74,7 @@ try {
   assert.equal(first.ok, false);
   const saved = (await query("SELECT * FROM profile_nft_render_jobs WHERE profile_nft_id=$1", [nftId])).rows[0];
   assert.equal(saved.status, "queued");
-  assert.equal(saved.art_spec.version, "techno-mordor-v3");
+  assert.equal(saved.art_spec.version, "pft-operator-v1");
   assert.equal(saved.style_preference, "");
   await query("UPDATE profile_nft_render_jobs SET available_at=now() WHERE id=$1", [saved.id]);
   deps.render = async ({ prompt: received }) => { assert.equal(received,prompt); return { data: [{ b64_json: (await sharp({ create: { width: 512, height: 512, channels: 3, background: "#537449" } }).png().toBuffer()).toString("base64") }] }; };
@@ -85,7 +85,7 @@ try {
   assert.equal(nft.title, "The Folded Circuit");
   assert.equal(metadataForNft(nft).name, nft.title);
   assert.equal(nft.metadataJson.naming.promptDigest, "title_fixture");
-  assert.equal(nft.metadataJson.art.creature, "Wyvern");
+  assert.equal(nft.metadataJson.art.creature, "Overwatch");
   const thumbnail = await readStoredProfileNftThumbnail({ cid: nft.imageCid, size: 96, format: "webp" });
   assert.equal(thumbnail.cache, "render_checkpoint");
   assert.equal((await sharp(thumbnail.bytes).metadata()).width, 96);
@@ -101,7 +101,7 @@ try {
   // A pre-naming image checkpoint can gain a model title without an image call.
   await query("UPDATE profile_nft_render_jobs SET status='queued',attempt_count=0,available_at=now(),render_asset=render_asset-'title' WHERE id=$1", [saved.id]);
   let legacyNames = 0;
-  deps.name = async ({ artSpec }) => { legacyNames++; assert.equal(artSpec.creature, "Wyvern"); return { title: "Keeper of the Bent Wing", model: "moonshotai/kimi-k3", titlePromptDigest: "title_fixture" }; };
+  deps.name = async ({ artSpec }) => { legacyNames++; assert.equal(artSpec.creature, "Overwatch"); return { title: "Keeper of the Bent Wing", model: "moonshotai/kimi-k3", titlePromptDigest: "title_fixture" }; };
   assert.equal((await runProfileNftRenderWorkerOnce({ deps })).ok, true);
   assert.equal(legacyNames, 1);
   const namedLegacy = await getProfileNft({ accountId: withArt, nftId });
