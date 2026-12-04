@@ -74,7 +74,7 @@ try {
   assert.equal(first.ok, false);
   const saved = (await query("SELECT * FROM profile_nft_render_jobs WHERE profile_nft_id=$1", [nftId])).rows[0];
   assert.equal(saved.status, "queued");
-  assert.equal(saved.art_spec.version, "techno-mordor-v2");
+  assert.equal(saved.art_spec.version, "techno-mordor-v3");
   assert.equal(saved.style_preference, "");
   await query("UPDATE profile_nft_render_jobs SET available_at=now() WHERE id=$1", [saved.id]);
   deps.render = async ({ prompt: received }) => { assert.equal(received,prompt); return { data: [{ b64_json: (await sharp({ create: { width: 512, height: 512, channels: 3, background: "#537449" } }).png().toBuffer()).toString("base64") }] }; };

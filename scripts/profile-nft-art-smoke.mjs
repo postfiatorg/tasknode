@@ -25,7 +25,7 @@ const fetchImpl = async (url, init) => {
 const prepared = await createProfileNftArtSpec({ sourcePacket, env, fetchImpl });
 assert.equal(calls, 2);
 assert.equal(prepared.artSpec.creature, "Wyvern");
-assert.equal(prepared.artSpec.version, "techno-mordor-v2");
+assert.equal(prepared.artSpec.version, "techno-mordor-v3");
 for (const value of ["SecretProject", "work_1", "Private completion evidence", "evidence_refs"]) assert.equal(prepared.prompt.includes(value), false);
 assert.equal(Object.hasOwn(prepared.artSpec, "evidence_refs"), false);
 assert.ok(prepared.prompt.length > 2000);

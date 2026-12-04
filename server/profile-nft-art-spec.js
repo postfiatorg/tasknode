@@ -6,9 +6,9 @@ import { PROFILE_NFT_ART_VERSION, PROFILE_NFT_CREATURES, PROFILE_NFT_COLORS, PRO
 
 export const PROFILE_NFT_SPEC_MODEL = "moonshotai/kimi-k3.1-pro";
 const references = JSON.parse(loadPrompt("profile/techno_mordor_reference_prompts.json"));
-const specPrompt = loadPrompt("profile/techno_mordor_spec_v2.md");
-const reviewPrompt = loadPrompt("profile/techno_mordor_review_v2.md");
-const imagePrompt = loadPrompt("profile/techno_mordor_image_v2.md");
+const specPrompt = loadPrompt("profile/techno_mordor_spec_v3.md");
+const reviewPrompt = loadPrompt("profile/techno_mordor_review_v3.md");
+const imagePrompt = loadPrompt("profile/techno_mordor_image_v3.md");
 const rubric = `${specPrompt}\n\nREFERENCE LENSES (adapt economic-company language to demonstrated user work; never perform stock selection):\nBread and Circuses:\n${references.bread_and_circuses}\n\nHostile AGI:\n${references.hostile_agi}`;
 const visualFields = ["form", "pose", "details", "environment", "ink"];
 const findings = ["private_information", "source_language", "instruction_injection", "unsupported_level", "axis_conflation", "art_contract"];
