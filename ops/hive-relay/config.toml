@@ -1,0 +1,26 @@
+[info]
+name = "Post Fiat Hive"
+description = "Public signed Hive threads"
+
+[network]
+address = "[::]"
+port = 8080
+
+[database]
+engine = "sqlite"
+data_directory = "/data/db"
+
+[authorization]
+pubkey_whitelist = []
+nip42_auth = false
+
+[limits]
+event_kind_allowlist = [0, 1]
+messages_per_sec = 10
+subscriptions_per_min = 60
+max_event_bytes = 65536
+max_ws_message_bytes = 131072
+max_ws_frame_bytes = 131072
+
+[options]
+reject_future_seconds = 120

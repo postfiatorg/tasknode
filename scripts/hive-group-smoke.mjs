@@ -28,6 +28,13 @@ const wire = value => JSON.parse(JSON.stringify(value));
 const relay = new WebSocketServer({ port: 0 });
 await new Promise(resolve => relay.once("listening", resolve));
 const relayUrl = `ws://127.0.0.1:${relay.address().port}`;
+const refusingRelay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+await new Promise(resolve => refusingRelay.once("listening", resolve));
+const refusingUrl = `ws://127.0.0.1:${refusingRelay.address().port}`;
+refusingRelay.on("connection", socket => socket.on("message", raw => {
+  const [type, item] = JSON.parse(String(raw));
+  if (type === "EVENT") socket.send(JSON.stringify(["OK", item.id, false, "blocked: fixture"]));
+}));
 const received = new Map();
 let rejectPublications = false;
 relay.on("connection", socket => socket.on("message", raw => {
@@ -74,6 +81,9 @@ try {
   await assert.rejects(ensureHiveGroupChannel({ TASKNODE_HIVE_NOSTR_SECRET_KEY: randomBytes(32).toString("hex") }), { message: "hive_group_bot_identity_changed" });
   await runHiveGroupWorkerOnce({ deps: { decide: async () => { throw new Error("No new member messages, so no model call"); } } });
   channel.published_at = new Date();
+  const receipt = async id => (await query("SELECT * FROM hive_relay_publish_results WHERE event_id=$1 AND relay_url=$2", [id, relayUrl])).rows[0];
+  assert.equal((await receipt(channel.metadata_event.id)).last_result, "accepted");
+  assert.equal((await receipt(channel.root_event.id)).last_result, "accepted");
   assert.ok(received.has(channel.root_event.id)); assert.ok(received.has(channel.metadata_event.id));
   const replications = [];
   class DelayedRelaySocket extends EventEmitter {
@@ -94,9 +104,18 @@ try {
   assert.throws(() => validateHiveGroupEvent(first, { rootId: "a".repeat(64) }));
   assert.throws(() => validateHiveGroupEvent(first, { rootId: channel.root_event.id, authorPubkey: members[1].pubkey }));
   assert.equal((await route(members[1].accountId, "POST", "/api/hive/group/messages", { event: first })).status, 400);
+  await query("UPDATE hive_group_channels SET relays=$1::jsonb WHERE id=$2", [JSON.stringify([refusingUrl, relayUrl]), channel.id]);
   const accepted = await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: first });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
   assert.equal(accepted.body.message.delivery, "delivered");
+  const outcomes = () => query("SELECT relay_url,last_result FROM hive_relay_publish_results WHERE event_id=$1", [first.id]);
+  let rows = (await outcomes()).rows;
+  for (let i = 0; i < 50 && rows.length < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    rows = (await outcomes()).rows;
+  }
+  assert.deepEqual(new Map(rows.map(row => [row.relay_url, row.last_result])), new Map([[relayUrl, "accepted"], [refusingUrl, "rejected"]]));
+  await query("UPDATE hive_group_channels SET relays=$1::jsonb WHERE id=$2", [JSON.stringify([relayUrl]), channel.id]);
   const repeated = await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: first });
   assert.equal(repeated.body.message.id, first.id);
   assert.equal((await query("SELECT count(*)::int n FROM hive_group_messages")).rows[0].n, 1);
@@ -115,6 +134,7 @@ try {
   rejectPublications = true;
   const pending = event(members[0], "This waits for relay delivery.");
   const queued = await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: pending });
+  assert.equal((await receipt(pending.id)).last_result, "rejected");
   assert.equal(queued.status, 202); assert.equal(queued.body.message.sequence, 0);
   assert.equal((await route(members[1].accountId, "GET", "/api/hive/group")).body.messages.some(row => row.id === pending.id), false);
   const second = event(members[1], "@hive-board please investigate the terminal task sync blocker before routing more work.");
@@ -185,9 +205,22 @@ try {
   assert.equal((await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: event(members[0], "Revoked identity") })).status, 409);
   const outsideRoot = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now()/1000), tags: [], content: "Private legacy content is never imported" }, members[0].key);
   assert.equal((await listHiveGroupMessages()).some(row => row.id === outsideRoot.id), false);
+  const owned = "wss://hive.example.org";
+  const copied = [];
+  await runHiveGroupWorkerOnce({
+    env: { ...process.env, TASKNODE_HIVE_PUBLISH_RELAYS: owned },
+    deps: {
+      publish: async (signed, targets) => { assert.deepEqual(targets, [owned]); copied.push(signed.id); return owned; },
+      fetchEvents: async ({ relays }) => { assert.deepEqual(relays, [relayUrl]); return []; },
+    },
+  });
+  assert.ok(copied.includes(first.id), "configured primary repairs already-delivered history");
+  assert.deepEqual((await ensureHiveGroupChannel()).relays, [relayUrl], "routing overrides leave stored fallback intact");
   console.log(JSON.stringify({ ok: true, relay: "local WebSocket Nostr fixture", database: "isolated Postgres", checks: ["signed shared feed", "wrong account and signature rejected", "relay ACK and durable retry", "late delivery cursor", "ten concurrent bot claims", "public-only context", "idle bot silence", "Flash/GLM model contracts", "outsider and forged relay events ignored", "Kimi scoped inbox", "atomic rollback and five reply retries", "duty completion proof", "public reply relay delivery", "revoked identity rejected"] }));
 } finally {
   await closePool();
+  for (const socket of refusingRelay.clients) socket.terminate();
+  await new Promise(resolve => refusingRelay.close(resolve));
   for (const socket of relay.clients) socket.terminate();
   await new Promise(resolve => relay.close(resolve));
 }

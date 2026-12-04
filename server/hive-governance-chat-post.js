@@ -41,7 +41,7 @@ export async function postGovernanceMessageToHiveChat({
   if (!databaseEnabled()) return { posted: false, reason: "database_disabled" };
   const targetId = normalizeHiveChannelId(channelId || HIVE_GROUP_ID);
   const channel =
-    (await getHiveGroupChannel(targetId)) ||
+    (await getHiveGroupChannel(targetId, env)) ||
     (targetId === HIVE_GROUP_ID ? await ensureHiveGroupChannel(env) : await ensureHiveGroupChannel(env));
   if (!channel?.root_event?.id) return { posted: false, reason: "channel_not_ready" };
 
@@ -70,7 +70,7 @@ export async function postGovernanceMessageToHiveChat({
     const event = createHiveGroupEvent({
       privateKey,
       rootId: channel.root_event.id,
-      relay: channel.relays?.[0] || "wss://relay.damus.io",
+      relay: channel.relays?.[0] || "",
       content: text,
       replyTo: currentReplyTo,
       mentions: [],

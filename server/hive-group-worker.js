@@ -11,9 +11,23 @@ let timer;
 let running = false;
 let botRunning = null;
 
-export async function deliverHiveGroupMessage(row, channel, { publish = publishHiveEvent } = {}) {
+async function publishAndRecord(event, relays) {
+  return publishHiveEvent(event, relays, {
+    onResult: (url, status) => query(
+      `INSERT INTO hive_relay_publish_results(event_id, relay_url, last_result, accepted_at)
+       VALUES ($1, $2, $3, CASE WHEN $3 = 'accepted' THEN now() END)
+       ON CONFLICT (event_id, relay_url) DO UPDATE SET
+         attempts = hive_relay_publish_results.attempts + 1,
+         last_attempt_at = now(), last_result = EXCLUDED.last_result,
+         accepted_at = COALESCE(hive_relay_publish_results.accepted_at, EXCLUDED.accepted_at)`,
+      [event.id, url, status]
+    ),
+  });
+}
+
+export async function deliverHiveGroupMessage(row, channel, { publish = publishAndRecord } = {}) {
   try {
-    const relay = await publish(row.event_json, channel.relays);
+    const relay = await publish(row.event_json, channel.publishRelays ?? channel.relays);
     return await markHiveGroupDelivered(row.id, relay);
   } catch {
     await query(`UPDATE hive_group_messages SET publish_attempts=publish_attempts+1,next_publish_at=now()+interval '15 seconds'
@@ -80,10 +94,25 @@ export function relaySyncSinceForChannel(channel, latestDeliveredUnixSec = 0) {
   return Math.max(rootCreated, Number(latestDeliveredUnixSec || 0) - 600);
 }
 
-async function syncSingleHiveChannel({ channel, members, publish, fetchEvents }) {
+async function repairPrimaryCopies(channel, publish) {
+  // Delivery to any relay releases the UI. Separately converge the configured
+  // primary, including imports, rows from before this release and lost callbacks.
+  const primary = channel.publishRelays[0];
+  const missing = await query(
+    `SELECT m.event_json FROM hive_group_messages m
+     LEFT JOIN hive_relay_publish_results r ON r.event_id=m.id AND r.relay_url=$2
+     WHERE m.channel_id=$1 AND m.delivery_state='delivered' AND r.accepted_at IS NULL
+       AND (r.last_attempt_at IS NULL OR r.last_attempt_at < now() - interval '5 minutes')
+     ORDER BY m.sequence LIMIT 5`,
+    [channel.id, primary]
+  );
+  await Promise.allSettled(missing.rows.map(row => publish(row.event_json, [primary])));
+}
+
+async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, repairPrimary }) {
   if (!channel.published_at) {
-    await publish(channel.root_event, channel.relays);
-    await publish(channel.metadata_event, channel.relays);
+    await publish(channel.root_event, channel.publishRelays ?? channel.relays);
+    await publish(channel.metadata_event, channel.publishRelays ?? channel.relays);
     await query("UPDATE hive_group_channels SET published_at=now() WHERE id=$1", [channel.id]);
   }
   const pending = await query("SELECT * FROM hive_group_messages WHERE channel_id=$1 AND delivery_state='pending' AND next_publish_at<=now() ORDER BY created_at LIMIT 20", [channel.id]);
@@ -97,19 +126,21 @@ async function syncSingleHiveChannel({ channel, members, publish, fetchEvents })
     try { await recordHiveGroupEvent({ event, channel, member, relay, actor: member.bot ? "board" : "member" }); }
     catch (error) { if (!error.status) throw error; }
   }
+  if (repairPrimary) await repairPrimaryCopies(channel, publish);
   return received.length;
 }
 
 export async function runHiveGroupWorkerOnce({ env = process.env, deps = {}, waitForBot = true } = {}) {
   const channel = await ensureHiveGroupChannel(env);
-  const publish = deps.publish || publishHiveEvent;
+  const publish = deps.publish || publishAndRecord;
   const fetchEvents = deps.fetchEvents || fetchHiveRelayEvents;
   const members = await hiveGroupMembers();
-  let imported = await syncSingleHiveChannel({ channel, members, publish, fetchEvents });
-  const extraChannels = (await listHiveGroupChannels({ includeArchived: false }))
+  const repairPrimary = env.TASKNODE_HIVE_PUBLISH_RELAYS !== undefined;
+  let imported = await syncSingleHiveChannel({ channel, members, publish, fetchEvents, repairPrimary });
+  const extraChannels = (await listHiveGroupChannels({ includeArchived: false, env }))
     .filter((item) => item.id !== channel.id && item.status === "active");
   for (const extra of extraChannels) {
-    imported += await syncSingleHiveChannel({ channel: extra, members, publish, fetchEvents });
+    imported += await syncSingleHiveChannel({ channel: extra, members, publish, fetchEvents, repairPrimary });
   }
   let bot = { processed: false };
   if (inferenceConfigured(env) || deps.decide) {

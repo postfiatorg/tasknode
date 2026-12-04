@@ -1,3 +1,4 @@
+import { DEFAULT_NOSTR_RELAYS, hiveRelayLists } from "./hive-relay-config.js";
 import { createReadStream, existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -48,6 +49,7 @@ const contentTypes = new Map([
 ]);
 
 export function securityHeaders() {
+  const relayOrigins = [...new Set([...DEFAULT_NOSTR_RELAYS, ...hiveRelayLists().read.map(url => new URL(url).origin)])];
   const pfdocsFrameOrigin = (() => {
     try {
       const origin = new URL(String(process.env.PFDOCS_PUBLIC_ORIGIN || "")).origin;
@@ -67,7 +69,7 @@ export function securityHeaders() {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https:",
       "font-src 'self' data:",
-      "connect-src 'self' https://traffic.postfiat.org https://us.posthog.com https://*.posthog.com wss://relay.primal.net wss://nos.lol wss://relay.damus.io",
+      `connect-src 'self' https://traffic.postfiat.org https://us.posthog.com https://*.posthog.com ${relayOrigins.join(" ")}`,
       `frame-src 'self'${pfdocsFrameOrigin ? ` ${pfdocsFrameOrigin}` : ""}`,
       "object-src 'none'",
       "base-uri 'self'",
