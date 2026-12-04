@@ -1,3 +1,6 @@
+import { getOrCreateEmailAccount, getOrCreateProviderAccount } from "../server/repositories/accounts.js";
+import { resolveOrCreateWalletLoginAccount } from "../server/repositories/wallet-accounts.js";
+import { setAccountHiveHandle, setAccountProfileVisibility } from "../server/repositories/account-profiles.js";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -5,7 +8,7 @@ import { spawn } from "node:child_process";
 import { WebSocketServer } from "ws";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import { npubEncode } from "nostr-tools/nip19";
-import { query, closePool } from "../server/db/pool.js";
+import { query, closePool, transactionCommand } from "../server/db/pool.js";
 import { migrateDatabase } from "../server/db/migrate.js";
 import { createHiveGroupEvent, validateHiveGroupEvent, hiveMentions, mergeHiveGroupMessages } from "../shared/hive-group.js";
 import { publishHiveEvent, fetchHiveRelayEvents } from "../server/hive-group-relay.js";
@@ -76,8 +79,11 @@ try {
   await query("UPDATE hive_group_channels SET relays=$1::jsonb", [JSON.stringify([relayUrl])]);
   channel.relays = [relayUrl];
   for (const member of members) {
-    const account = { id: member.accountId, status: "active", hiveHandle: member.handle, publicDisplayName: member.handle, profileVisibility: "public", profileDiscoverable: true, contextDocument: "PRIVATE_CONTEXT_CANARY" };
-    await query("INSERT INTO app_accounts(account_id,account_json,hive_handle) VALUES($1,$2::jsonb,$3)", [member.accountId, JSON.stringify(account), member.handle]);
+    const account = member === members[0]
+      ? (await resolveOrCreateWalletLoginAccount({ address: "rFixtureelm" })).account
+      : await getOrCreateEmailAccount({ email: "private_context_canary@example.invalid", canonicalEmail: "private_context_canary@example.invalid" });
+    member.accountId = account.id;
+    assert.ok((await setAccountHiveHandle({ accountId: account.id, handle: member.handle })).ok);
     await query("INSERT INTO account_linked_wallets(account_id,wallet_address) VALUES($1,$2)", [member.accountId, `rFixture${member.handle}`]);
     await query("INSERT INTO account_nostr_identities(account_id,nostr_pubkey_hex,npub,source_wallet_address,wallet_proof,visibility,expires_at) VALUES($1,$2,$3,$4,'{}'::jsonb,'public',now()+interval '1 day')",
       [member.accountId, member.pubkey, npubEncode(member.pubkey), `rFixture${member.handle}`]);
@@ -158,7 +164,7 @@ try {
   const result = await runHiveGroupWorkerOnce({ deps: {
     decide: async ({ context }) => {
       classified++;
-      assert.equal(JSON.stringify(context).includes("PRIVATE_CONTEXT_CANARY"), false);
+      assert.equal(JSON.stringify(context).includes("private_context_canary"), false);
       assert.equal(context.messages.some(item => item.id === outsider.id || item.id === forged.id), false);
       assert.ok(context.messages.find(item => item.id === pending.id)?.new);
       return { model: INFERENCE_MODELS.instantText, decision: validateHiveGroupDecision({ respond: true, escalate: true, board_id: board, source_event_id: second.id, escalation_summary: "Investigate a reported terminal task synchronization blocker.", reply_brief: "Acknowledge escalation without claiming a fix." }, context) };
@@ -240,6 +246,21 @@ try {
   assert.equal(stored.relay_url, old, "repeat import keeps the original receipt");
   process.env.TASKNODE_HIVE_PUBLISH_RELAYS = [owned, old].join(",");
   process.env.TASKNODE_HIVE_READ_RELAYS = old;
+  const denied = event(members[1], "Approval required");
+  const deniedPost = () => route(members[1].accountId, "POST", "/api/hive/group/messages", {event:denied});
+  assert.equal((await deniedPost()).status,403,"unvetted account cannot enqueue");
+  received.set(denied.id, denied);
+  await runHiveGroupWorkerOnce();
+  assert.equal((await query("SELECT 1 FROM hive_group_messages WHERE id=$1",[denied.id])).rowCount,0,"direct import uses same policy");
+  received.delete(denied.id);
+  await query("INSERT INTO hive_relay_approvals(account_id,pubkey) VALUES($1,$2)",[members[1].accountId,members[1].pubkey]);
+  for (const [account,wallets] of [[members[1].accountId,[]],["other",["rFixturelichen"]]]) {
+    await assert.rejects(transactionCommand(async () => {
+      await query("INSERT INTO account_blacklist(id,account_id,wallet_addresses,reason_code) VALUES(gen_random_uuid()::text,$1,$2,'fixture')",[account,wallets]);
+      assert.equal((await deniedPost()).status,403,"blacklist supersedes approval");
+      throw new Error("rollback test blacklist");
+    }), /rollback test blacklist/);
+  }
   await runHiveGroupWorkerOnce();
   for (const id of [closed.root_event.id, channel.root_event.id, closed.metadata_event.id, last.id, newest.id]) {
     assert.ok(acceptedIds.has(id), "new post, recently closed reply, root and current profile reach primary");
@@ -248,7 +269,7 @@ try {
   assert.ok(missing);
   await runHiveGroupWorkerOnce();
   assert.equal((await query("SELECT attempts FROM hive_relay_publish_results WHERE event_id=$1 AND relay_url=$2", [missing.event_id, owned])).rows[0].attempts, missing.attempts);
-  await query("UPDATE hive_relay_publish_results SET attempts=3,last_attempt_at=now()-interval '1 hour' WHERE event_id=$1 AND relay_url=$2", [missing.event_id, owned]);
+  await query("UPDATE hive_relay_publish_results SET attempts=3,permanent_rejections=3,last_attempt_at=now()-interval '1 hour' WHERE event_id=$1 AND relay_url=$2", [missing.event_id, owned]);
   await runHiveGroupWorkerOnce();
   assert.equal(Number((await query("SELECT attempts FROM hive_relay_publish_results WHERE event_id=$1 AND relay_url=$2", [missing.event_id, owned])).rows[0].attempts), 3, "repeated historical policy rejections stop consuming writes");
   rejectPublications = true;
@@ -274,14 +295,63 @@ try {
     [process.env.DATABASE_URL, "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "board="+channel.bot_pubkey,
       "-v", "target="+writer.accountId, "-v", "vetted="+JSON.stringify(vetted)],
     { encoding: "utf8", input: ["BEGIN;", blacklist ? "INSERT INTO account_blacklist(id,account_id,reason_code) VALUES(gen_random_uuid()::text,:'target','fixture');" : "",
+      "DELETE FROM hive_relay_approvals; INSERT INTO hive_relay_approvals SELECT key,value FROM jsonb_each_text(:'vetted'::jsonb);",
       readFileSync("ops/hive-relay/roster.sql", "utf8"), "ROLLBACK;"].join("\n") }));
+  const oauth = await getOrCreateProviderAccount({ provider: "github", providerUserId: "relay-fixture-user" });
+  await setAccountHiveHandle({ accountId: oauth.id, handle: "cedar" });
+  const recovered = "recovered-fixture";
+  await query(`INSERT INTO recommended_connection_profiles(account_id,hive_handle,embedding_model,embedding)
+    VALUES($1,'alder','fixture',array_fill(0,ARRAY[1536])::vector)`, [recovered]);
+  await query(readFileSync("server/db/migrations/121_recover_profile_accounts.sql", "utf8"));
+  await query("UPDATE account_nostr_identities SET status='active' WHERE account_id=$1", [members[0].accountId]);
+  const accountPaths = [...members];
+  for (const id of [oauth.id, recovered]) {
+    const pubkey = getPublicKey(randomBytes(32)), wallet = "rFixture" + id;
+    await query("INSERT INTO account_linked_wallets(account_id,wallet_address) VALUES($1,$2)", [id,wallet]);
+    await query(`INSERT INTO account_nostr_identities(account_id,nostr_pubkey_hex,npub,source_wallet_address,wallet_proof,visibility,expires_at)
+      VALUES($1,$2,$3,$4,'{}','public',now()+interval '1 day')`, [id,pubkey,npubEncode(pubkey),wallet]);
+    accountPaths.push({ accountId:id, pubkey });
+  }
+  const allApproved = Object.fromEntries(accountPaths.map(m => [m.accountId,m.pubkey]));
+  const grants = roster(allApproved);
+  for (const {accountId,pubkey} of accountPaths) {
+    const {account_json} = (await query("SELECT account_json FROM app_accounts WHERE account_id=$1",[accountId])).rows[0];
+    assert.equal(account_json.profileDiscoverable, undefined);
+    assert.ok(grants.authors[pubkey], "production account writer grants " + accountId);
+  }
+  await setAccountProfileVisibility({ accountId:oauth.id, visibility:"private" });
+  assert.ok(!roster(allApproved).authors[allApproved[oauth.id]]);
+  await setAccountProfileVisibility({ accountId:oauth.id, visibility:"public" });
+  assert.ok(roster(allApproved).authors[allApproved[oauth.id]]);
+  assert.ok(grants.until - Date.now()/1000 > 19*60, "lease survives a missed refresh");
   assert.deepEqual(Object.keys(roster({}).authors), [channel.bot_pubkey], "open signup is insufficient");
   assert.ok(roster(approved).authors[writer.pubkey]);
   assert.ok(!roster({ [writer.accountId]: members[0].pubkey }).authors[writer.pubkey], "approval pins the key");
   assert.ok(!roster(approved, true).authors[writer.pubkey], "blacklist supersedes operator admission");
+  assert.ok(grants.roots.includes(channel.root_event.id));
+  assert.ok(!grants.roots.includes(closed.root_event.id));
+  assert.ok(grants.repairRoots.includes(closed.root_event.id));
   const fixtureDb = new URL(process.env.DATABASE_URL);
   const shellEnv = { ...process.env, PGHOST: fixtureDb.hostname, PGPORT: fixtureDb.port, PGUSER: decodeURIComponent(fixtureDb.username),
     PGPASSWORD: decodeURIComponent(fixtureDb.password), PGDATABASE: fixtureDb.pathname.slice(1), OWN: owned, OLD: old };
+  // Exercise the operator's COPY stream beyond the per-argument OS size limit.
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const work = mkdtempSync(tmpdir()+"/hive-approvals-");
+  try {
+    const install = () => execFileSync("bash", ["ops/hive-relay/install-approvals.sh"], {
+      env:{...shellEnv,VETTED_ROSTER:work+"/approvals.json"},stdio:"pipe"
+    });
+    const large = Object.fromEntries(Array.from({length:2000}, (_,i) => ["fixture_"+i,writer.pubkey]));
+    const save = data => writeFileSync(work+"/approvals.json", JSON.stringify(data));
+    save(large); install();
+    assert.equal((await query("SELECT count(*)::int AS n FROM hive_relay_approvals")).rows[0].n,2000);
+    save({fixture:"bad"}); assert.throws(install);
+    assert.equal((await query("SELECT count(*)::int AS n FROM hive_relay_approvals")).rows[0].n,2000);
+    save({}); install();
+    assert.equal((await query("SELECT count(*)::int AS n FROM hive_relay_approvals")).rows[0].n,0);
+    save(approved); install();
+  } finally { rmSync(work,{recursive:true,force:true}); }
   const gate = (id, mode) => execFileSync("bash", ["-ec", 'source ops/hive-relay/runbook.sh; check_post "$1" "$2"', "bash", id, mode], { env:shellEnv, stdio:"pipe" });
   gate(post.eventIds[0], "dual");
   assert.throws(() => gate(post.eventIds[0], "owned"));
@@ -308,6 +378,49 @@ try {
   delete process.env.TASKNODE_HIVE_READ_RELAYS;
   delete process.env.TASKNODE_HIVE_PUBLISH_RELAYS;
   assert.deepEqual((await ensureHiveGroupChannel()).relays, [old]);
+  // A bad archived route cannot disable the active room, including in the worker.
+  await updateHiveGroupChannelStatus(closed.id, {status:"archived"});
+  await query("UPDATE hive_group_channels SET relays=$2 WHERE id=$1",[closed.id,JSON.stringify(["wss://bad.internal"])]);
+  const archivedList = await route("", "GET", "/api/hive/group/channels?includeArchived=true");
+  assert.equal(archivedList.status,200);
+  assert.deepEqual(archivedList.body.channels.find(room => room.id===closed.id).relays,[]);
+  const checkStored = result => execFileSync(process.execPath, ["scripts/hive-relay-check-stored.mjs"], {input:result,stdio:"pipe"});
+  const audit = (await query("SELECT id,relays FROM hive_group_channels")).rows.map(r=>JSON.stringify(r)).join("\n");
+  assert.throws(() => checkStored(audit), error => error.status===1 && error.stderr.includes(closed.id) && !error.stderr.includes("bad.internal"));
+  assert.ok(checkStored(JSON.stringify({id:"approved",relays:["wss://relay.example.org"]})).includes('"invalid":0'));
+  await runHiveGroupWorkerOnce();
+  // Permanent relay rejection parks an existing row after three tries. Transient failures back off.
+  const refused = event(writer,"Test durable rejection");
+  await recordHiveGroupEvent({event:refused,channel,member:writer});
+  const state = async () => (await query("SELECT *, next_publish_at-now() AS delay FROM hive_group_messages WHERE id=$1",[refused.id])).rows[0];
+  const tick = async temporary => {
+    await query("UPDATE hive_group_messages SET next_publish_at=now() WHERE id=$1",[refused.id]);
+    await runHiveGroupWorkerOnce({deps:{fetchEvents:async()=>[],publish:async e=>{
+      if(e.id===refused.id) throw Object.assign(new Error("fixture refusal"), {permanent:!temporary});
+      return old;
+    }}});
+    return state();
+  };
+  assert.equal((await tick(true)).permanent_rejections,0);
+  assert.ok((await tick(true)).delay.seconds >= 29);
+  assert.equal((await tick(false)).permanent_rejections,1);
+  assert.equal((await tick(false)).permanent_rejections,2);
+  assert.equal((await tick(false)).delivery_state,"failed");
+  assert.equal((await tick(false)).publish_attempts,5);
+  assert.equal((await route(writer.accountId,"POST","/api/hive/group/messages",{event:refused})).status,409);
+  assert.equal((await state()).publish_attempts,5);
+  const fresh = event(writer,"Fresh eligible traffic");
+  for (let i=0;i<21;i++) {
+    const held = await recordHiveGroupEvent({event:event(writer,"Previous eligible attempt "+i),channel,member:writer});
+    await query("UPDATE hive_group_messages SET publish_attempts=2 WHERE id=$1",[held.id]);
+  }
+  await recordHiveGroupEvent({event:fresh,channel,member:writer});
+  let sends=0, active=0, peak=0;
+  await runHiveGroupWorkerOnce({deps:{fetchEvents:async()=>[],publish:async()=>{
+    sends++; peak=Math.max(peak,++active); await new Promise(resolve=>setImmediate(resolve)); active--; return old;
+  }}});
+  assert.equal(sends,20); assert.ok(peak<=4);
+  assert.equal((await query("SELECT delivery_state FROM hive_group_messages WHERE id=$1",[fresh.id])).rows[0].delivery_state,"delivered");
   console.log(JSON.stringify({ ok: true, relay: "local WebSocket Nostr fixture", database: "isolated Postgres", checks: ["signed shared feed", "wrong account and signature rejected", "relay ACK and durable retry", "late delivery cursor", "ten concurrent bot claims", "public-only context", "idle bot silence", "Flash/GLM model contracts", "outsider and forged relay events ignored", "Kimi scoped inbox", "atomic rollback and five reply retries", "duty completion proof", "public reply relay delivery", "revoked identity rejected"] }));
 } finally {
   await closePool();

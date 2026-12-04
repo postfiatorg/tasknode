@@ -78,7 +78,7 @@ export class RelaySession {
     this.lastWrite = Date.now();
     await this.exchange(["EVENT", event], (frame, finish) => {
       if (frame[0] !== "OK" || frame[1] !== event.id) return;
-      finish(frame[2] === true ? null : String(frame[3]).startsWith("rate-limited:") ? "rate_limited" : "rejected");
+      finish(frame[2] === true ? null : /^(rate-limited:|error: temporarily)/.test(String(frame[3])) ? "rate_limited" : "rejected");
     });
   }
 }

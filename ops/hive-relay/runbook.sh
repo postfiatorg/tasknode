@@ -12,13 +12,18 @@ phase() {
   # Refuse to roll an ephemeral phase or the wrong environment's configuration.
   : "${TN_CONFIG:?set the tracked release config path relative to the repository root}"
   git show "HEAD:$TN_CONFIG" | cmp -s - "$TN_CONFIG" || return 1
-  python3 - "$TN_CONFIG" "$TN_APP" "$1" "$2" <<'PY' || return 1
+  python3 - "$TN_CONFIG" "$TN_APP" "$1" "$2" "${OWN:-}" "$RELAY_APP" <<'PY' || return 1
 import sys, tomllib
 with open(sys.argv[1], "rb") as f:
     config = tomllib.load(f)
 env = config["env"]
-if (config["app"], env.get("TASKNODE_HIVE_PUBLISH_RELAYS"), env.get("TASKNODE_HIVE_READ_RELAYS")) != tuple(sys.argv[2:]):
+if (config["app"], env.get("TASKNODE_HIVE_PUBLISH_RELAYS"), env.get("TASKNODE_HIVE_READ_RELAYS")) != tuple(x or None for x in sys.argv[2:5]):
     sys.exit("release config must contain this app, write list and read list")
+own, app = sys.argv[5:]
+if own and own in sys.argv[3].split(",") and (env.get("TASKNODE_HIVE_OWN_RELAY"), env.get("TASKNODE_HIVE_RELAY_APP")) != (own, app):
+    sys.exit("owned publish phase requires the reviewed private transport mapping")
+if not sys.argv[3] and any(k in env for k in ("TASKNODE_HIVE_OWN_RELAY","TASKNODE_HIVE_RELAY_APP")):
+    sys.exit("remove the private transport mapping in the default phase")
 PY
   fly deploy -a "$TN_APP" -c "$TN_CONFIG" --image "$TN_IMAGE" --strategy rolling &&
     fly status -a "$TN_APP"
@@ -29,11 +34,13 @@ check_reads() {
     ($rooms|length)>0 and all($rooms[]; .relays == ($expected | split(","))) and
     (($before[0] - [$rooms[] | {id, root: .rootEvent.id}]) | length == 0)'
 }
-private_seed() {
+private_seed() (
+  cleanup_seed() { fly ssh console -a "$RELAY_APP" -C "rm -f /data/backup/seed.jsonl"; }
+  trap cleanup_seed EXIT
+  cleanup_seed &&
   fly ssh sftp put "$WORK/history.jsonl" /data/backup/seed.jsonl -a "$RELAY_APP" --mode 0644 &&
-    fly ssh console -a "$RELAY_APP" -u appuser -C "node /opt/hive/ops/hive-relay/private-seed.mjs" &&
-    fly ssh console -a "$RELAY_APP" -C "rm -f /data/backup/seed.jsonl"
-}
+    fly ssh console -a "$RELAY_APP" -u appuser -C "node /opt/hive/ops/hive-relay/private-seed.mjs"
+)
 catch_up() {
   snapshot && private_seed && HIVE_RECORD_VERIFIED=true ops verify "$OWN" < "$WORK/history.jsonl"
 }
@@ -62,6 +69,19 @@ backfill_legacy() {
   return "$failed"
 }
 pending() { sql -c "SELECT count(*) FROM hive_group_messages WHERE delivery_state='pending'"; }
+check_outbox() (
+  set -o pipefail
+  local failed reviewed
+  failed=$(mktemp) || exit 1
+  reviewed=$(mktemp) || { rm -f "$failed"; exit 1; }
+  trap 'rm -f "$failed" "$reviewed"' EXIT
+  test "$(pending)" = 0 || exit 1
+  sql -c "SELECT id FROM hive_group_messages WHERE delivery_state='failed'" | LC_ALL=C sort -u > "$failed" || exit 1
+  if [[ -f "$WORK/reviewed-failed.ids" ]]; then LC_ALL=C sort -u "$WORK/reviewed-failed.ids" > "$reviewed" || exit 1; fi
+  local unresolved
+  unresolved=$(LC_ALL=C comm -23 "$failed" "$reviewed") || exit 1
+  [[ -z "$unresolved" ]]
+)
 check_post() {
   local accepted
   accepted=$(sql -v id="$1" -v mode="$2" -v own="$OWN" -v old="$OLD" <<'SQL'

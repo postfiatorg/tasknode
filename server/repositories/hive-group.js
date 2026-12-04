@@ -1,4 +1,4 @@
-import { DEFAULT_NOSTR_RELAYS, hiveRelayLists } from "../hive-relay-config.js";
+import { DEFAULT_NOSTR_RELAYS, hiveRelayLists, validateStoredHiveRelays } from "../hive-relay-config.js";
 import { randomUUID } from "node:crypto";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import { query, transactionCommand } from "../db/pool.js";
@@ -48,7 +48,7 @@ export async function createHiveGroupChannel({
   env = process.env,
 } = {}) {
   const channelId = normalizeHiveChannelId(id);
-  const storedRelays = hiveRelayLists(relays, { NODE_ENV: env.NODE_ENV }).read;
+  const storedRelays = validateStoredHiveRelays(relays, env);
   const key = hiveBotPrivateKey(env);
   const pubkey = getPublicKey(key);
   return transactionCommand(async () => {
@@ -159,7 +159,7 @@ export function publicHiveGroupChannel(channel) {
     rootEvent: channel.root_event,
     relays: channel.relays,
     botPubkey: channel.bot_pubkey,
-    ready: Boolean(channel.published_at),
+    ready: Boolean(channel.published_at && channel.relays.length && channel.publishRelays.length),
   };
 }
 
@@ -177,12 +177,13 @@ export async function recordHiveGroupEvent({ event, channel, member, relay = "",
     ON CONFLICT(id) DO NOTHING RETURNING *`,
   [event.id, channel.id, member.accountId || "", event.pubkey, JSON.stringify(member), JSON.stringify(event), actor, reserveForDelivery ? 15 : 0]);
   if (relay) return markHiveGroupDelivered(event.id, relay);
-  return inserted.rows[0] || (await query("SELECT * FROM hive_group_messages WHERE id=$1", [event.id])).rows[0];
+  if (inserted.rowCount) return { ...inserted.rows[0], deliveryReserved: reserveForDelivery };
+  return (await query("SELECT * FROM hive_group_messages WHERE id=$1", [event.id])).rows[0];
 }
 
 export async function markHiveGroupDelivered(id, relay) {
   return (await query(`UPDATE hive_group_messages SET delivery_state='delivered',relay_url=$2,delivered_at=COALESCE(delivered_at,now()),
-    sequence=nextval('hive_group_message_sequence') WHERE id=$1 AND delivery_state='pending' RETURNING *`, [id,relay])).rows[0] ||
+    sequence=nextval('hive_group_message_sequence') WHERE id=$1 AND delivery_state IN ('pending','failed') RETURNING *`, [id,relay])).rows[0] ||
     (await query("SELECT * FROM hive_group_messages WHERE id=$1", [id])).rows[0];
 }
 

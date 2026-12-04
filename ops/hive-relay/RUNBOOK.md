@@ -2,11 +2,19 @@
 
 Use a reviewed checkout with Node 24, `npm ci`, Bash, flock, jq, curl, Python 3.11+, Fly CLI, psql and sqlite3. Rehearse in staging. Run one operator session per environment. Task Node and the relay have separate app names, images and volumes. The relay build context is the repository root.
 
-First release the reviewed Task Node image on the original routes, keeping both overrides unset. Confirm that migration 177 is present before writing receipts. The roster job needs only SELECT access. Use a separate role with the limited INSERT/UPDATE permissions for verified receipts and the rollback importer.
+Before deploying even the default configuration, run this from the reviewed source against the intended database with a **read-only** libpq role. It examines every room, including archived ones, and prints only affected room IDs and totals. Exit zero is the release gate. Investigate flagged rows separately. The runtime skips invalid stored URLs and logs a redacted warning. A room with no usable route waits for repair. Invalid environment overrides still fail startup.
+
+```bash
+set -eo pipefail
+psql -XAt -v ON_ERROR_STOP=1 -c "SELECT json_build_object('id',id,'relays',relays) FROM hive_group_channels ORDER BY id" |
+  node scripts/hive-relay-check-stored.mjs
+```
+
+Release the reviewed Task Node image on the original routes with routing and private transport overrides unset. Confirm migrations 177 and 178. Give the approver write access to `hive_relay_approvals`. The refresh job only needs SELECT. The evidence recorder and rollback importer need separate, limited write permissions.
 
 ## Inventory and private seed
 
-Set `TN_CONFIG` to the environment’s canonical tracked Fly config, relative to the repo root. Set `TN_IMAGE` to the approved image containing migration 177. Configure libpq for the intended Postgres database. The operator CLI also needs `DATABASE_URL` and `TASKNODE_DATABASE_ENABLED=true` to record verified copies or import during rollback. Scope the release credentials to the necessary tables and apps. Keep the operator’s reviewed account-ID-to-key JSON object outside the repository at `VETTED_ROSTER`. An empty object admits only the pinned board. Signups and directory discovery confer no admission.
+Set `TN_CONFIG` to the environment’s canonical tracked Fly config, relative to the repo root. Set `TN_IMAGE` to the approved image containing migrations 177 and 178. Configure libpq for the intended Postgres database. The operator CLI also needs `DATABASE_URL` and `TASKNODE_DATABASE_ENABLED=true` to record verified copies or import during rollback. Scope the release credentials to the necessary tables and apps. Keep the operator’s reviewed account-ID-to-key JSON object outside the repository at `VETTED_ROSTER`. An empty object admits only the pinned board. Signups and directory discovery confer no admission.
 
 ```bash
 set -euo pipefail
@@ -23,6 +31,7 @@ OWN="wss://$RELAY_HOST"
 OLD='wss://relay.primal.net,wss://nos.lol,wss://relay.damus.io'
 DUAL="$OWN,$OLD"
 test "$(sql -c "SELECT to_regclass('hive_relay_publish_results') IS NOT NULL")" = t
+test "$(sql -c "SELECT to_regclass('hive_relay_writers') IS NOT NULL")" = t
 sql -c 'SELECT id,status,relays FROM hive_group_channels ORDER BY id'
 channels | jq -e '[.channels[] | {id, root: .rootEvent.id}] | select(length>0)' > "$WORK/rooms.json"
 fly releases -a "$TN_APP" --image > "$WORK/releases.txt"
@@ -41,6 +50,8 @@ Proceed when every room has the recorded legacy route, both initial overrides ar
 
 ```bash
 private_seed
+# Run as the approval owner, then refresh under the read-only roster role.
+ops/hive-relay/install-approvals.sh
 ops/hive-relay/refresh-roster.sh
 fly ips allocate-v4 --shared -a "$RELAY_APP"
 fly ips allocate-v6 -a "$RELAY_APP"
@@ -55,7 +66,15 @@ ops health "$OWN"
 HIVE_RECORD_VERIFIED=true ops verify "$OWN" < "$WORK/history.jsonl"
 ```
 
-The private seed uses operator SSH and the storage listener on loopback. Repeating it leaves public admission intact. Public IP allocation is a first-install step. Schedule the same refresh command every five minutes from one release host, with the vetted file and pinned board key. Alert on any failed run. A complete lease replaces the last file by rename. The gateway also checks expiry on each EVENT. A failed refresh closes writes within ten minutes. Ask a vetted member to sign a test post, remove their approval, refresh, and verify rejection on the same connection. Restore their approval if appropriate. Record the elapsed time.
+The private seed uses operator SSH and the storage listener on loopback. Repeating it leaves public admission intact. Public IP allocation is a first-install step. Install this cron entry on one operator host. Supply a protected environment file with libpq settings, relay app, roster-state path and board pin. Replace the example paths and mailbox with the monitored on-call address. Confirm delivery of a failed-job alert and monitor the last successful refresh independently. Page when it is ten minutes old, including if cron itself has stopped. A full lease has fifteen minutes left at that threshold.
+
+```cron
+SHELL=/bin/bash
+MAILTO=relay-oncall@example.org
+*/5 * * * * set -a; source /etc/hive/roster.env && cd /opt/hive-release && ops/hive-relay/refresh-roster.sh && touch "$ROSTER_STATE/last-success" || { echo 'Hive roster refresh failed'; exit 1; }
+```
+
+Run the installer after each approved change. Verify a removed account is denied by the API immediately and by the gateway on an existing connection after refresh. Refresh on room open and close. Until the next refresh, a newly active room can wait up to five minutes and a just-closed room can still accept direct posts. Only the private writer can repair recently closed rooms through the gateway. If refresh stops, existing grants expire within 25 minutes, earlier for expiring identities. Install the previous reviewed map and refresh to undo an erroneous approval change.
 
 ## Online backup and independent restore
 
@@ -100,24 +119,24 @@ Kind 1 requires an exact ID. For a superseded kind 0 the CLI also accepts a vali
 
 ## Switch routing
 
-Before **each** phase, put its exact publish and read lists in the `[env]` section of the canonical release config as `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS`. Approve and land that config in the source used for routine releases. Ensure neither setting has a conflicting Fly secret. The helper verifies the local file against HEAD, its app name and both values before deploying the approved image. All ten process groups roll. Check release completion and per-Machine configuration; the single API response in `check_reads` only checks the served room list and original root IDs. `catch_up` separately verifies the relay contents.
+Before **each** phase, put its exact publish and read lists in the `[env]` section of the canonical release config as `TASKNODE_HIVE_PUBLISH_RELAYS` and `TASKNODE_HIVE_READ_RELAYS`. For every owned publish phase also set `TASKNODE_HIVE_OWN_RELAY` to the exact public OWN URL and `TASKNODE_HIVE_RELAY_APP` to the dedicated relay app name. Both apps must share a Fly private network. Task Node connects to the app’s private IPv6 port 8082 for EVENT only. Verify an API post there while the public test lane is at its connection ceiling. Readers and receipt keys use the public URL. Approve and land that config in the source used for routine releases. Ensure neither setting has a conflicting Fly secret. The helper verifies the local file against HEAD, its app name and both values before deploying the approved image. All ten process groups roll. Check release completion and per-Machine configuration; the single API response in `check_reads` only checks the served room list and original root IDs. `catch_up` separately verifies the relay contents.
 
 ```bash
 phase "$DUAL" "$OLD"
 check_reads "$OLD"
 catch_up
 check_post "${POST_ID:?new dual-write member post}" dual
-test "$(pending)" = 0
+check_outbox
 catch_up
 phase "$DUAL" "$OWN"
 check_reads "$OWN"
 catch_up
 ```
 
-Before moving reads, notify independent publishers and confirm both sides acknowledged the same new member post. Ask a second browser to open a previously loaded tab and read it. Keep both writers for at least 24 hours. Record the daily backup and restore and fetch the root and a reply from each governance room on the owned endpoint. A rejected historical author can be seeded privately by exact signed event. Pending rows retain their IDs. Investigate any pending row older than five minutes or two consecutive failed one-minute relay probes.
+Before moving reads, notify independent publishers and confirm both sides acknowledged the same new member post. Ask a second browser to open a previously loaded tab and read it. Keep both writers for at least 24 hours. Record the daily backup and restore and fetch the root and a reply from each governance room on the owned endpoint. A rejected historical author can be seeded privately by exact signed event. Pending rows retain their IDs. Inspect failed rows with `SELECT id, publish_attempts, next_publish_at FROM hive_group_messages WHERE delivery_state='failed'`. For a confirmed policy denial, record the reason in the release evidence and its exact ID on a separate line in `$WORK/reviewed-failed.ids`. For an eligible post, correct the cause and requeue that exact ID with an authorized database role, resetting `permanent_rejections` and `publish_attempts` to zero, `next_publish_at` to now and `delivery_state` to pending. The worker rechecks eligibility. The gate blocks on any pending or unreviewed failed ID. Investigate any pending row older than five minutes or two consecutive failed one-minute relay probes.
 
 ```bash
-test "$(pending)" = 0
+check_outbox
 catch_up
 phase "$OWN" "$OWN"
 check_reads "$OWN"
@@ -138,10 +157,13 @@ check_reads "$DUAL"
 drain_owned
 TASKNODE_HIVE_READ_RELAYS="$DUAL" node scripts/hive-relay-import.mjs "$OWN" < "$WORK/owned.jsonl"
 backfill_legacy
-test "$(pending)" = 0
+check_outbox
 phase "$OLD" "$OLD"
 check_reads "$OLD"
 backfill_legacy
+# Commit removal of both routing overrides and both private transport settings.
+phase "" ""
+check_reads "$OLD"
 ```
 
 The persistent write fence applies to existing connections. Restarting the single fenced Machine finishes the storage handoff before the database export. Keep reads on the union during this step. The export includes direct posts the polling worker missed. The importer verifies signatures, matches canonical roots, and idempotently records the posts in Postgres. Every recorded legacy target must return the signed IDs from the owned drain and a fresh Postgres snapshot. A refusing relay leaves rollback open. If OWN is unreachable, preserve the volume, restore and reconcile the missing interval before declaring the drain complete. Preserve the fenced relay until the rollback owner signs off. A future cutover must refresh the live lease and explicitly remove /data/policy/frozen after the inventory and recovery checks.

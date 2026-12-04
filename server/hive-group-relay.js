@@ -1,3 +1,4 @@
+import { ownedWriteTransport } from "./hive-relay-config.js";
 import WebSocket from "ws";
 import { lookup } from "node:dns";
 import { isPrivateIpAddress } from "./task-review-evidence.js";
@@ -13,8 +14,18 @@ function publicLookup(host, options, callback) {
   });
 }
 
+// Fly private DNS is allowed only for the operator-pinned EVENT transport.
+function privateFlyLookup(host, options, callback) {
+  lookup(host, { family: 6, all: true }, (error, records) => {
+    if (error || !records.length || records.some(record => !record.address.startsWith("fdaa:"))) {
+      callback(new Error("private_relay_unavailable"));
+    } else if (options.all) callback(null, records);
+    else callback(null, records[0].address, 6);
+  });
+}
+
 // Each exchange owns its socket and deadline, even after another relay accepts.
-function exchange(url, request, onFrame, { WebSocketImpl = WebSocket, timeoutMs }) {
+function exchange(url, request, onFrame, { WebSocketImpl = WebSocket, timeoutMs, socketLookup = publicLookup }) {
   return new Promise(resolve => {
     let socket;
     let timer;
@@ -30,7 +41,7 @@ function exchange(url, request, onFrame, { WebSocketImpl = WebSocket, timeoutMs 
       } catch { /* The exchange has already settled. */ }
     }
     try {
-      socket = new WebSocketImpl(url, { maxPayload: 2 * 1024 * 1024, handshakeTimeout: timeoutMs, lookup: publicLookup });
+      socket = new WebSocketImpl(url, { maxPayload: 2 * 1024 * 1024, handshakeTimeout: timeoutMs, lookup: socketLookup });
     } catch {
       finish("unavailable");
       return;
@@ -52,26 +63,30 @@ function exchange(url, request, onFrame, { WebSocketImpl = WebSocket, timeoutMs 
 }
 
 export async function publishHiveEvent(event, relays, { onResult, timeoutMs = 8000, WebSocketImpl, readRelays = relays } = {}) {
+  const transport = ownedWriteTransport();
   const attempts = relays.map(async url => {
-    const status = await exchange(url, ["EVENT", event], (frame, finish) => {
+    const privateWrite = transport?.origin === url;
+    const status = await exchange(privateWrite ? transport.socketUrl : url, ["EVENT", event], (frame, finish) => {
       if (frame[0] !== "OK" || frame[1] !== event.id) return;
       if (frame[2] === true) finish("accepted");
-      else finish(typeof frame[3] === "string" && frame[3].startsWith("rate-limited:") ? "unavailable" : "rejected");
-    }, { WebSocketImpl, timeoutMs });
+      else finish(typeof frame[3] === "string" && (frame[3].startsWith("rate-limited:") || frame[3].startsWith("error: temporarily")) ? "unavailable" : "rejected");
+    }, { WebSocketImpl, timeoutMs, socketLookup: privateWrite ? privateFlyLookup : publicLookup });
     await onResult?.(url, status);
     if (status !== "accepted") throw new Error(status);
     return url;
   });
-  try {
-    const readable = attempts.filter((_, index) => readRelays.includes(relays[index]));
-    const mirrors = attempts.filter((_, index) => !readRelays.includes(relays[index]));
-    // While staging the next read set, require a durable copy on each side
-    // of the rolling change. A single shared set retains first-ACK delivery.
-    const [read] = await Promise.all([Promise.any(readable), mirrors.length ? Promise.any(mirrors) : null]);
-    return read;
-  } catch {
-    throw Object.assign(new Error("hive_group_relay_unavailable"), { status: 503 });
+  const readable = attempts.filter((_, index) => readRelays.includes(relays[index]));
+  const mirrors = attempts.filter((_, index) => !readRelays.includes(relays[index]));
+  // A required side is permanently blocked only when every target on that side refused.
+  const groups = [Promise.any(readable)];
+  if (mirrors.length) groups.push(Promise.any(mirrors));
+  const results = await Promise.allSettled(groups);
+  const failures = results.filter(result => result.status === "rejected");
+  if (failures.length) {
+    const permanent = failures.some(({reason}) => reason.errors?.length && reason.errors.every(e => e.message === "rejected"));
+    throw Object.assign(new Error("hive_group_relay_unavailable"), { status: 503, permanent });
   }
+  return results[0].value;
 }
 
 export async function queryHiveRelay(url, filter, { WebSocketImpl, timeoutMs = 6000 } = {}) {

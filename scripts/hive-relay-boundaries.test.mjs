@@ -5,9 +5,9 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
-import { WebSocketServer } from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { validateHiveGroupEvent } from "../shared/hive-group.js";
-import { hiveRelayLists } from "../server/hive-relay-config.js";
+import { hiveRelayLists, validateStoredHiveRelays } from "../server/hive-relay-config.js";
 import { assertStartupSecurity, securityHeaders } from "../server/server-http-boundary.js";
 import { startHiveGroupWorker } from "../server/hive-group-worker.js";
 import { publishHiveEvent, queryHiveRelay } from "../server/hive-group-relay.js";
@@ -64,7 +64,7 @@ test("N1 tabs can reach the next read origin", () => {
 test("S8 and S9 stored and configured public targets share redacted validation", () => {
   for (const bad of [["wss://redis"], ["wss://example.flycast"], ["wss://example.internal."], [],
     Array.from({ length: 6 }, (_, i) => "wss://r" + i + ".example.org"), ["wss://user:fixture-secret@example.org"]]) {
-    for (const run of [() => hiveRelayLists(bad, { NODE_ENV: "production" }),
+    for (const run of [() => validateStoredHiveRelays(bad, { NODE_ENV: "production" }),
       () => hiveRelayLists(undefined, { TASKNODE_HIVE_READ_RELAYS: bad.join(",") })]) {
       assert.throws(run, error => /invalid_hive_relay_list/.test(error.message) && !error.message.includes("fixture-secret"));
     }
@@ -118,7 +118,7 @@ test("S5 routing must survive routine deploys using the environment's release fi
 test("B3 only vetted membership feeds admission and roster updates do not deploy", async () => {
   const refresh = await file("refresh-roster.sh");
   assert.doesNotMatch(refresh, /fly deploy|\.well-known|\.sha256/);
-  const roster = await file("roster.sql");
+  const roster = await file("roster.sql") + await readFile("server/db/migrations/178_hive_writer_policy.sql","utf8");
   for (const required of ["account_blacklist", "vetted", "expires_at", "nostr_pubkey_hex"]) assert.ok(roster.includes(required));
 });
 
@@ -231,6 +231,9 @@ test("S5/S9 room gate, environment binding and release provenance", async t => {
   await writeFile(dir+"/staging.toml",'# dirty\n');
   assert.throws(() => bash(fly+'phase writes reads'));
   assert.equal(await readFile(dir+"/fly-calls","utf8"), calls);
+  await writeFile(dir+"/staging.toml",'app="staging-fixture"\n[env]\n');
+  bash("git add staging.toml && git -c user.name=fixture -c user.email=fixture@example.org commit -qm rollback");
+  bash(fly+'phase "" ""');
 });
 
 test("S6 a transient disconnect retries the batch on a fresh connection", async t => {
@@ -251,4 +254,138 @@ test("S6 a transient disconnect retries the batch on a fresh connection", async 
   try { assert.equal((await session.contains([signed(1)])).size,0); }
   finally { session.close(); }
   assert.equal(sockets,2);
+});
+
+test("stored URL recovery skips bad entries and respects independent overrides", () => {
+  const good = "wss://relay.example.org", bad = "wss://bad.internal";
+  assert.deepEqual(hiveRelayLists([bad,good], {}).read, [good]);
+  assert.deepEqual(hiveRelayLists([bad], {}).publish, []);
+  assert.deepEqual(hiveRelayLists([bad], {TASKNODE_HIVE_READ_RELAYS:good,TASKNODE_HIVE_PUBLISH_RELAYS:good}).read, [good]);
+});
+
+test("expired lease and frozen relay signal temporary failure", async t => {
+  const {admission} = await import("../ops/hive-relay/gateway.mjs");
+  const {mkdtemp, writeFile, rm} = await import("node:fs/promises");
+  const dir = await mkdtemp("/tmp/hive-lease-");
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  await writeFile(dir+"/roster.json", JSON.stringify({until:1, authors:{}, roots:[]}));
+  assert.match(admission(dir)(signed(1)), /^error: temporarily/);
+  await writeFile(dir+"/frozen", "");
+  assert.match(admission(dir)(signed(1)), /^error: temporarily/);
+});
+
+test("shared rejection budget survives reconnect and expires", async () => {
+  const {rejectionBudget} = await import("../ops/hive-relay/gateway.mjs");
+  let time = 0;
+  const budget = rejectionBudget(() => time);
+  for (let i=0; i<5; i++) budget.reject("fixture");
+  assert.equal(budget.blocked("fixture"), true);
+  assert.equal(budget.blocked("another"), false);
+  time += 60001;
+  assert.equal(budget.blocked("fixture"), false);
+});
+
+test("worker caps concurrent work and rollback skips legacy repair", async () => {
+  const {publishBatch} = await import("../server/hive-group-worker.js");
+  const {repairsOwnedPrimary,DEFAULT_NOSTR_RELAYS} = await import("../server/hive-relay-config.js");
+  let peak=0, active=0, done=0;
+  await publishBatch(Array(20).fill(0), async () => {
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--; done++;
+  });
+  assert.equal(done,20); assert.ok(peak<=4);
+  assert.equal(repairsOwnedPrimary(DEFAULT_NOSTR_RELAYS,{TASKNODE_HIVE_PUBLISH_RELAYS:DEFAULT_NOSTR_RELAYS.join(",")}),false);
+});
+
+test("failed seed removes stale upload on entry and exit", async () => {
+  const {execFileSync} = await import("node:child_process");
+  const trace = execFileSync("bash", ["-c", `source ops/hive-relay/runbook.sh
+    fly() { echo "$*"; [[ "$*" != *private-seed.mjs* ]]; }
+    private_seed || exit 0; exit 9`], {env:{...process.env,WORK:"fixture",RELAY_APP:"fixture"},encoding:"utf8"});
+  assert.equal(trace.split("rm -f /data/backup/seed.jsonl").length-1,2);
+});
+
+test("private EVENT admission has capacity independent of the public listener", async t => {
+  const { publicGateway } = await import("../ops/hive-relay/gateway.mjs");
+  const backend = new WebSocketServer({host:"127.0.0.1", port:0});
+  await once(backend,"listening");
+  backend.on("connection", ws => ws.on("message", raw => {
+    const [,e] = JSON.parse(raw);
+    ws.send(JSON.stringify(["OK",e.id,true,""]));
+  }));
+  const upstream = "ws://127.0.0.1:"+backend.address().port;
+  const servers = [], clients = [];
+  t.after(async () => {
+    for (const ws of [...clients,...backend.clients]) ws.terminate();
+    await Promise.all([...servers,backend].map(server=>new Promise(resolve=>server.close(resolve))));
+  });
+  const endpoint = async (writeOnly,check) => {
+    const gateway = publicGateway({upstream, check, writeOnly, maxConnections:1});
+    servers.push(gateway);
+    gateway.listen(0,"127.0.0.1"); await once(gateway,"listening");
+    return "ws://127.0.0.1:"+gateway.address().port;
+  };
+  const publicUrl = await endpoint(false,()=> "invalid: signature");
+  const reserved = await endpoint(true,(event,repair)=> repair && event.id==="fixture" ? "" : "blocked: fixture");
+  const reader = new WebSocket(publicUrl); clients.push(reader); await once(reader,"open");
+  const extra = new WebSocket(publicUrl);
+  assert.match((await once(extra,"error"))[0].message,/429/);
+  assert.equal(await publishHiveEvent({id:"fixture"},[reserved]),reserved);
+  const closed = once(reader,"close",{signal:AbortSignal.timeout(2000)});
+  reader.send(JSON.stringify(["EVENT",{id:"fixture"}]));
+  await closed;
+});
+
+test("private socket mapping preserves public receipts and public query DNS policy", async () => {
+  const origin = "wss://owned.example.org";
+  const prior = [process.env.TASKNODE_HIVE_OWN_RELAY,process.env.TASKNODE_HIVE_RELAY_APP];
+  process.env.TASKNODE_HIVE_OWN_RELAY=origin;
+  process.env.TASKNODE_HIVE_RELAY_APP="relay-fixture";
+  const transports=[];
+  class Socket extends EventEmitter {
+    constructor(url) { super(); transports.push(url); queueMicrotask(()=>this.emit("open")); }
+    send(raw) {
+      const [op, item] = JSON.parse(raw);
+      this.emit("message",JSON.stringify(op==="EVENT" ? ["OK",item.id,true] : ["EOSE",item]));
+    }
+    close() {}
+  }
+  try {
+    let receipt;
+    await publishHiveEvent({id:"fixture"},[origin],{WebSocketImpl:Socket,onResult:url=>{receipt=url;}});
+    assert.equal(receipt,origin);
+    await queryHiveRelay(origin,{limit:1},{WebSocketImpl:Socket});
+    assert.deepEqual(transports,["ws://relay-fixture.internal:8082",origin]);
+    assert.equal((await queryHiveRelay("ws://localhost:8082",{limit:1})).status,"unavailable");
+  } finally {
+    for (const [i,k] of ["TASKNODE_HIVE_OWN_RELAY","TASKNODE_HIVE_RELAY_APP"].entries()) {
+      if (prior[i]===undefined) delete process.env[k]; else process.env[k]=prior[i];
+    }
+  }
+});
+
+test("a reader that misses two heartbeat replies releases its slot", async t => {
+  const { publicGateway } = await import("../ops/hive-relay/gateway.mjs");
+  const backend = new WebSocketServer({host:"127.0.0.1",port:0});
+  await once(backend,"listening");
+  const gateway = publicGateway({upstream:"ws://127.0.0.1:"+backend.address().port,check:()=>""});
+  gateway.listen(0,"127.0.0.1"); await once(gateway,"listening");
+  const upstream = once(backend,"connection");
+  const client = new WebSocket("ws://127.0.0.1:"+gateway.address().port,{autoPong:false});
+  t.after(async () => {
+    client.terminate();
+    for (const ws of backend.clients) ws.terminate();
+    await Promise.all([gateway,backend].map(s=>new Promise(resolve=>s.close(resolve))));
+  });
+  await once(client,"open");
+  const [peer] = await upstream;
+  const signal = AbortSignal.timeout(3000);
+  for (let i=0;i<2;i++) {
+    const ping = once(client,"ping",{signal});
+    peer.ping();
+    await ping;
+  }
+  const closed = once(client,"close",{signal});
+  peer.ping(); await closed;
 });

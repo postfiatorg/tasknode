@@ -1,4 +1,4 @@
-import { DEFAULT_NOSTR_RELAYS, hiveRelayLists } from "./hive-relay-config.js";
+import { DEFAULT_NOSTR_RELAYS, hiveRelayLists, ownedWriteTransport } from "./hive-relay-config.js";
 import { createReadStream, existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -361,6 +361,7 @@ function isPublicOrigin(value = "") {
 
 export function assertStartupSecurity() {
   hiveRelayLists();
+  ownedWriteTransport();
   const publicOrigin = configuredPublicOrigin();
   if (!isPublicOrigin(publicOrigin)) return;
 

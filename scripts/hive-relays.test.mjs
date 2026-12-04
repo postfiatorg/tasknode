@@ -74,7 +74,7 @@ test("roster refresh replaces live lease and fails closed on SQL, key or install
   await writeFile(join(dir, "fly"), `#!/bin/sh
 case "$1/$2" in
  ssh/sftp) [ "$3" = put ] && cp "$4" "$ROSTER_STATE/upload" ;;
- ssh/console) [ -z "$FAIL_INSTALL" ] && mv "$ROSTER_STATE/upload" "$ROSTER_STATE/live" ;;
+ ssh/console) case "$*" in *"rm -f"*) rm -f "$ROSTER_STATE/upload" ;; *) [ -z "$FAIL_INSTALL" ] && mv "$ROSTER_STATE/upload" "$ROSTER_STATE/live" ;; esac ;;
  *) exit 77 ;;
 esac
 `, { mode: 0o700 });
@@ -88,6 +88,7 @@ esac
   await lease(board, alice); run(); assert.ok((await active())[alice]);
   await lease(alice); assert.throws(run);
   await lease(board); env.FAIL_INSTALL="1"; assert.throws(run); delete env.FAIL_INSTALL;
+  await assert.rejects(readFile(join(dir,"upload")), {code:"ENOENT"});
   assert.ok((await active())[alice]);
   env.FAIL_SQL="1"; assert.throws(run); delete env.FAIL_SQL;
   run(); assert.ok(!(await active())[alice]);
@@ -101,5 +102,6 @@ esac
   } finally { holder.stdin.end("release\n"); await released; }
   run();
   assert.ok((await active())[alice]);
-  await writeFile(env.VETTED_ROSTER, '{"alice":"bad"}'); assert.throws(run);
+  await writeFile(env.VETTED_ROSTER, '{"alice":"bad"}');
+  assert.throws(() => execFileSync("bash", ["ops/hive-relay/install-approvals.sh"], {env, stdio:"pipe"}));
 });

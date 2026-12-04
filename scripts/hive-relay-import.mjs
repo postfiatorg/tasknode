@@ -25,7 +25,7 @@ try {
     if (event.tags.some(tag => tag[0] === "expiration")) {
       if ((await query("SELECT 1 FROM hive_group_messages WHERE id=$1 AND delivery_state='delivered'", [event.id])).rowCount) continue;
     }
-    const member = members.get(event.pubkey) || { pubkey: event.pubkey };
+    const member = members.get(event.pubkey) || { pubkey: event.pubkey, handle: event.pubkey.slice(0, 8) };
     await recordHiveGroupEvent({ event, channel, member, relay: source, actor: member.bot ? "board" : "member" });
     messages++;
   }
