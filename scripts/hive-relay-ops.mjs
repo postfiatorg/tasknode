@@ -1,14 +1,10 @@
-// Operator CLI. health and verify only read. copy sends the original signed event.
+// Operator CLI. Input is the signed public history manifest, one event per line.
 import { createInterface } from "node:readline";
 import { verifyEvent } from "nostr-tools/pure";
-import { checkHiveRelay, publishHiveEvent, queryHiveRelay } from "../server/hive-group-relay.js";
+import { checkHiveRelay } from "../server/hive-group-relay.js";
 import { hiveRelayLists } from "../server/hive-relay-config.js";
-
-async function containsEvent(url, event) {
-  const { events, status } = await queryHiveRelay(url, { ids: [event.id], limit: 1 });
-  if (status !== "eose") throw new Error(`read_${status}`);
-  return events.some(copy => copy?.id === event.id && verifyEvent(copy));
-}
+import { closePool, query } from "../server/db/pool.js";
+import { RelaySession } from "./hive-relay-session.mjs";
 
 async function main() {
   const [mode, ...targets] = process.argv.slice(2);
@@ -18,33 +14,45 @@ async function main() {
     console.log(JSON.stringify(results));
     return results.every(result => result.ok);
   }
-  if (!["verify", "copy"].includes(mode) || targets.length !== 1 || process.stdin.isTTY) {
-    throw new Error("usage: hive-relay-ops.mjs health [url ...] | verify|copy url < history.jsonl");
-  }
-  const [url] = targets;
+  if (!["verify", "copy"].includes(mode) || targets.length !== 1 || process.stdin.isTTY) throw new Error("expected verify|copy url < manifest");
+  const [url] = targets, session = new RelaySession(url);
   let checked = 0, copied = 0, failed = 0;
-  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-    const event = JSON.parse(line);
-    if (![0, 1].includes(event?.kind) || !verifyEvent(event)) throw new Error("invalid_signed_history");
-    checked++;
-    try {
-      if (await containsEvent(url, event)) continue;
-      if (mode !== "copy") throw new Error("missing");
-      await publishHiveEvent(event, [url]);
-      if (!await containsEvent(url, event)) throw new Error("missing_after_publish");
-      copied++;
-    } catch (error) {
-      failed++;
-      console.error(JSON.stringify({ id: event.id, error: error.message }));
+  async function processBatch(batch) {
+    const found = await session.contains(batch);
+    const missing = batch.filter(event => !found.has(event.id));
+    if (mode === "copy" && missing.length) {
+      for (const event of missing) await session.publish(event);
+      for (const id of await session.contains(missing)) { found.add(id); copied++; }
     }
+    for (const event of batch) {
+      if (!found.has(event.id)) { failed++; console.error(JSON.stringify({ id: event.id, error: "missing" })); }
+    }
+    // Record only exact kind-1 read-backs. A newer replaceable profile can satisfy a drill.
+    if (process.env.HIVE_RECORD_VERIFIED === "true") {
+      const ids = batch.filter(event => event.kind === 1 && found.has(event.id)).map(event => event.id);
+      await query(`INSERT INTO hive_relay_publish_results(event_id, relay_url, last_result, accepted_at)
+        SELECT id,$2,'accepted',now() FROM unnest($1::text[]) id
+        ON CONFLICT (event_id,relay_url) DO UPDATE SET accepted_at=COALESCE(hive_relay_publish_results.accepted_at,now()),
+        last_result='accepted',last_attempt_at=now()`, [ids, url]);
+    }
+    checked += batch.length;
   }
-  console.log(JSON.stringify({ checked, copied, failed }));
-  return checked > 0 && failed === 0;
+  try {
+    let batch = [];
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      const event = JSON.parse(line);
+      if (![0, 1].includes(event?.kind) || !verifyEvent(event)) throw new Error("invalid_signed_history");
+      batch.push(event);
+      if (batch.length === 64) { await processBatch(batch); batch = []; }
+    }
+    if (batch.length) await processBatch(batch);
+    console.log(JSON.stringify({ checked, copied, failed }));
+    return checked > 0 && failed === 0;
+  } finally { session.close(); await closePool(); }
 }
 
-try {
-  if (!await main()) process.exitCode = 1;
-} catch (error) {
-  console.error(error instanceof SyntaxError ? "invalid_history_json" : error.message);
+try { if (!await main()) process.exitCode = 1; }
+catch (error) {
+  console.error(["invalid_signed_history", "timeout", "unavailable", "closed", "rejected", "rate_limited"].includes(error.message) ? error.message : "relay_operation_failed");
   process.exitCode = 1;
 }

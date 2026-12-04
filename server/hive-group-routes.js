@@ -85,7 +85,7 @@ export async function handleHiveGroupRoute({ req, res, url, session, json, readJ
       return true;
     }
     validateHiveGroupEvent(payload.event, { rootId: targetChannel.root_event.id, authorPubkey: member.pubkey });
-    const stored = await recordHiveGroupEvent({ event: payload.event, channel: targetChannel, member });
+    const stored = await recordHiveGroupEvent({ event: payload.event, channel: targetChannel, member, reserveForDelivery: true });
     const row = stored.delivery_state === "delivered" ? stored : await deliverHiveGroupMessage(stored, targetChannel);
     json(res, row.delivery_state === "delivered" ? 200 : 202, { ok: true, message: publicHiveGroupMessage(row, members) });
     if (containsGovernanceMention(payload.event?.content)) {

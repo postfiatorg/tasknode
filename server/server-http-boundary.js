@@ -49,7 +49,8 @@ const contentTypes = new Map([
 ]);
 
 export function securityHeaders() {
-  const relayOrigins = [...new Set([...DEFAULT_NOSTR_RELAYS, ...hiveRelayLists().read.map(url => new URL(url).origin)])];
+  const { read, publish } = hiveRelayLists();
+  const relayOrigins = [...new Set([...DEFAULT_NOSTR_RELAYS, ...read, ...publish].map(url => new URL(url).origin))];
   const pfdocsFrameOrigin = (() => {
     try {
       const origin = new URL(String(process.env.PFDOCS_PUBLIC_ORIGIN || "")).origin;
@@ -359,6 +360,7 @@ function isPublicOrigin(value = "") {
 }
 
 export function assertStartupSecurity() {
+  hiveRelayLists();
   const publicOrigin = configuredPublicOrigin();
   if (!isPublicOrigin(publicOrigin)) return;
 

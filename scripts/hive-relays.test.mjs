@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,34 +63,43 @@ test("health requires EOSE for this subscription; a successful upgrade is insuff
   assert.equal((await checkHiveRelay(bad, { timeoutMs: 100 })).ok, false);
 });
 
-test("roster refresh skips unchanged membership and retries failed updates", { skip: process.platform !== "linux" }, async t => {
+test("roster refresh replaces live lease and fails closed on SQL, key or install errors", async t => {
   const dir = await mkdtemp(join(tmpdir(), "hive-roster-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const env = {
-    ...process.env, PATH: dir + ":" + process.env.PATH, ROSTER_STATE: dir,
-    TN_HTTP: "https://fixture.invalid", RELAY_APP: "fixture", HIVE_BOARD_PUBKEY: "a".repeat(64),
+  const board = "a".repeat(64), alice = "c".repeat(64);
+  const env = { ...process.env, PATH: dir + ":" + process.env.PATH, ROSTER_STATE: dir,
+    RELAY_APP: "fixture", HIVE_BOARD_PUBKEY: board, VETTED_ROSTER: join(dir, "approved") };
+  await writeFile(env.VETTED_ROSTER, JSON.stringify({ alice }));
+  await writeFile(join(dir, "psql"), '#!/bin/sh\n[ -z "$FAIL_SQL" ] && cat "$ROSTER_STATE/lease"\n', { mode: 0o700 });
+  await writeFile(join(dir, "fly"), `#!/bin/sh
+case "$1/$2" in
+ ssh/sftp) [ "$3" = put ] && cp "$4" "$ROSTER_STATE/upload" ;;
+ ssh/console) [ -z "$FAIL_INSTALL" ] && mv "$ROSTER_STATE/upload" "$ROSTER_STATE/live" ;;
+ *) exit 77 ;;
+esac
+`, { mode: 0o700 });
+  const lease = async (key, member) => {
+    const until = Math.floor(Date.now()/1000) + 600;
+    await writeFile(join(dir, "lease"), JSON.stringify({ board: key, until, roots: [board], authors: { [key]: until, ...(member && { [member]: until }) } }));
   };
-  await writeFile(join(dir, "curl"), '#!/bin/sh\ncat "$ROSTER_STATE/directory"\n', { mode: 0o700 });
-  await writeFile(join(dir, "fly"), '#!/bin/sh\n[ -z "$FAIL_DEPLOY" ] || exit 1\ncat config.toml >> "$ROSTER_STATE/deploys"\n', { mode: 0o700 });
-  const directory = names => writeFile(join(dir, "directory"), JSON.stringify({ names }));
   const run = () => execFileSync("bash", ["ops/hive-relay/refresh-roster.sh"], { env, stdio: "pipe" });
-  const log = () => readFile(join(dir, "deploys"), "utf8");
-  const members = { "hive-board": env.HIVE_BOARD_PUBKEY };
-  await directory(members);
+  const active = async () => JSON.parse(await readFile(join(dir, "live"), "utf8")).authors;
+  await writeFile(join(dir, "fixture.sha256"), "prior release");
+  await lease(board, alice); run(); assert.ok((await active())[alice]);
+  await lease(alice); assert.throws(run);
+  await lease(board); env.FAIL_INSTALL="1"; assert.throws(run); delete env.FAIL_INSTALL;
+  assert.ok((await active())[alice]);
+  env.FAIL_SQL="1"; assert.throws(run); delete env.FAIL_SQL;
+  run(); assert.ok(!(await active())[alice]);
+  const holder = spawn("flock", ["-x", join(dir, "refresh.lock"), "sh", "-c", "echo locked; read answer"], { stdio:["pipe","pipe","ignore"] });
+  await once(holder.stdout, "data");
+  await lease(board, alice);
+  const released = once(holder, "exit");
+  try {
+    assert.throws(run);
+    assert.ok(!(await active())[alice], "contending updater cannot publish a lease out of order");
+  } finally { holder.stdin.end("release\n"); await released; }
   run();
-  const initial = await log();
-  run();
-  assert.equal(await log(), initial);
-  await directory({ "hive-board": "b".repeat(64) });
-  assert.throws(run);
-  await directory({ ...members, alice: "c".repeat(64) });
-  env.FAIL_DEPLOY = "1";
-  assert.throws(run);
-  assert.equal(await log(), initial);
-  delete env.FAIL_DEPLOY;
-  run();
-  assert.ok((await log()).includes("c".repeat(64)));
-  await directory(members);
-  run();
-  assert.ok((await log()).endsWith(initial), "removing an author restores the narrower configuration");
+  assert.ok((await active())[alice]);
+  await writeFile(env.VETTED_ROSTER, '{"alice":"bad"}'); assert.throws(run);
 });

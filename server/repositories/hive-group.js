@@ -48,6 +48,7 @@ export async function createHiveGroupChannel({
   env = process.env,
 } = {}) {
   const channelId = normalizeHiveChannelId(id);
+  const storedRelays = hiveRelayLists(relays, { NODE_ENV: env.NODE_ENV }).read;
   const key = hiveBotPrivateKey(env);
   const pubkey = getPublicKey(key);
   return transactionCommand(async () => {
@@ -87,7 +88,7 @@ export async function createHiveGroupChannel({
         JSON.stringify(root),
         pubkey,
         JSON.stringify(metadata),
-        JSON.stringify(Array.isArray(relays) && relays.length ? relays : DEFAULT_NOSTR_RELAYS),
+        JSON.stringify(storedRelays),
         channelKind === HIVE_CHANNEL_KINDS.GOVERNANCE ? HIVE_CHANNEL_KINDS.GOVERNANCE : HIVE_CHANNEL_KINDS.GENERAL,
         roomTitle,
         roomDescription,
@@ -168,20 +169,21 @@ export function publicHiveGroupMessage(row, members = []) {
     actor: row.actor, delivery: row.delivery_state, escalation: row.escalation || null };
 }
 
-export async function recordHiveGroupEvent({ event, channel, member, relay = "", actor = "member" }) {
+export async function recordHiveGroupEvent({ event, channel, member, relay = "", actor = "member", reserveForDelivery = false }) {
   validateHiveGroupEvent(event, { rootId: channel.root_event.id, authorPubkey: member.pubkey });
-  const result = await query(`INSERT INTO hive_group_messages(id,channel_id,account_id,author_pubkey,author_json,event_json,actor,delivery_state,relay_url,delivered_at,sequence)
-    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9,CASE WHEN $8='delivered' THEN now() ELSE NULL END,CASE WHEN $8='delivered' THEN nextval('hive_group_message_sequence') ELSE NULL END)
-    ON CONFLICT(id) DO UPDATE SET delivery_state=CASE WHEN EXCLUDED.delivery_state='delivered' THEN 'delivered' ELSE hive_group_messages.delivery_state END,
-      sequence=COALESCE(hive_group_messages.sequence,EXCLUDED.sequence),delivered_at=COALESCE(hive_group_messages.delivered_at,EXCLUDED.delivered_at),
-      relay_url=CASE WHEN EXCLUDED.relay_url<>'' THEN EXCLUDED.relay_url ELSE hive_group_messages.relay_url END RETURNING *`,
-  [event.id,channel.id,member.accountId || "",event.pubkey,JSON.stringify(member),JSON.stringify(event),actor,relay ? "delivered" : "pending",relay]);
-  return result.rows[0];
+  const inserted = await query(`INSERT INTO hive_group_messages
+    (id,channel_id,account_id,author_pubkey,author_json,event_json,actor,next_publish_at)
+    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,now()+($8 * interval '1 second'))
+    ON CONFLICT(id) DO NOTHING RETURNING *`,
+  [event.id, channel.id, member.accountId || "", event.pubkey, JSON.stringify(member), JSON.stringify(event), actor, reserveForDelivery ? 15 : 0]);
+  if (relay) return markHiveGroupDelivered(event.id, relay);
+  return inserted.rows[0] || (await query("SELECT * FROM hive_group_messages WHERE id=$1", [event.id])).rows[0];
 }
 
 export async function markHiveGroupDelivered(id, relay) {
   return (await query(`UPDATE hive_group_messages SET delivery_state='delivered',relay_url=$2,delivered_at=COALESCE(delivered_at,now()),
-    sequence=COALESCE(sequence,nextval('hive_group_message_sequence')) WHERE id=$1 RETURNING *`, [id,relay])).rows[0];
+    sequence=nextval('hive_group_message_sequence') WHERE id=$1 AND delivery_state='pending' RETURNING *`, [id,relay])).rows[0] ||
+    (await query("SELECT * FROM hive_group_messages WHERE id=$1", [id])).rows[0];
 }
 
 export async function listHiveGroupMessages({ channelId = HIVE_GROUP_ID, accountId = "", limit = 120, through = Number.MAX_SAFE_INTEGER } = {}) {

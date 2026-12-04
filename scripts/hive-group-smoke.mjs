@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { spawn } from "node:child_process";
 import { WebSocketServer } from "ws";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import { npubEncode } from "nostr-tools/nip19";
@@ -21,6 +22,7 @@ import { computeBoardDuties } from "./bm/lib.mjs";
 import { dutyId, openAgentRound, recordDutyResult } from "../server/board-agent-rounds.js";
 
 assert.equal(new URL(process.env.DATABASE_URL).pathname, "/tasknode_hive_20260906", "Use only the disposable Hive fixture database");
+process.env.NODE_ENV = "test";
 process.env.TASKNODE_HIVE_NOSTR_SECRET_KEY = randomBytes(32).toString("hex");
 const board = "board_pf_terminal", otherBoard = "board_capital_markets";
 const waitDecision = { respond: false, escalate: false, board_id: "", source_event_id: "", escalation_summary: "", reply_brief: "" };
@@ -46,7 +48,11 @@ relay.on("connection", socket => socket.on("message", raw => {
   }
   if (type === "REQ") {
     socket.send("null"); socket.send("{}");
-    for (const event of received.values()) if (event.kind === 1 && event.tags.some(tag => tag[0] === "e" && filter["#e"].includes(tag[1]))) socket.send(JSON.stringify(["EVENT", item, event]));
+    for (const event of received.values()) {
+      if (filter.ids?.includes(event.id) || (event.kind === 1 && event.tags.some(tag => tag[0] === "e" && filter["#e"]?.includes(tag[1])))) {
+        socket.send(JSON.stringify(["EVENT", item, event]));
+      }
+    }
     socket.send(JSON.stringify(["EOSE", item]));
   }
 }));
@@ -78,7 +84,7 @@ try {
   }
   assert.equal((await hiveGroupMembers()).length, 3);
   assert.equal((await ensureHiveGroupChannel()).root_event.id, channel.root_event.id, "restarts keep the same public thread");
-  await assert.rejects(ensureHiveGroupChannel({ TASKNODE_HIVE_NOSTR_SECRET_KEY: randomBytes(32).toString("hex") }), { message: "hive_group_bot_identity_changed" });
+  await assert.rejects(ensureHiveGroupChannel({ ...process.env, TASKNODE_HIVE_NOSTR_SECRET_KEY: randomBytes(32).toString("hex") }), { message: "hive_group_bot_identity_changed" });
   await runHiveGroupWorkerOnce({ deps: { decide: async () => { throw new Error("No new member messages, so no model call"); } } });
   channel.published_at = new Date();
   const receipt = async id => (await query("SELECT * FROM hive_relay_publish_results WHERE event_id=$1 AND relay_url=$2", [id, relayUrl])).rows[0];
@@ -205,17 +211,103 @@ try {
   assert.equal((await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: event(members[0], "Revoked identity") })).status, 409);
   const outsideRoot = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now()/1000), tags: [], content: "Private legacy content is never imported" }, members[0].key);
   assert.equal((await listHiveGroupMessages()).some(row => row.id === outsideRoot.id), false);
-  const owned = "wss://hive.example.org";
-  const copied = [];
-  await runHiveGroupWorkerOnce({
-    env: { ...process.env, TASKNODE_HIVE_PUBLISH_RELAYS: owned },
-    deps: {
-      publish: async (signed, targets) => { assert.deepEqual(targets, [owned]); copied.push(signed.id); return owned; },
-      fetchEvents: async ({ relays }) => { assert.deepEqual(relays, [relayUrl]); return []; },
-    },
+  const { createHiveGroupChannel, updateHiveGroupChannelStatus, recordHiveGroupEvent } = await import("../server/repositories/hive-group.js");
+  const { getNostrWellKnownDirectory } = await import("../server/repositories/nostr-messages.js");
+  const { postGovernanceMessageToHiveChat } = await import("../server/hive-governance-chat-post.js");
+  const { execFileSync } = await import("node:child_process");
+  const { readFileSync } = await import("node:fs");
+  const old = relayUrl, owned = refusingUrl;
+  const acceptedIds = new Set();
+  refusingRelay.removeAllListeners("connection");
+  refusingRelay.on("connection", socket => socket.on("message", raw => {
+    const [type, item] = JSON.parse(raw);
+    if (type === "REQ") return socket.send(JSON.stringify(["EOSE", item]));
+    const ok = [channel.bot_pubkey, members[1].pubkey].includes(item.pubkey);
+    if (ok) acceptedIds.add(item.id);
+    socket.send(JSON.stringify(["OK", item.id, ok, ok ? "" : "blocked: roster"]));
+  }));
+  const closed = await createHiveGroupChannel({ id: "governance-repair", status: "active", relays: [old] });
+  const last = createHiveGroupEvent({ privateKey: members[1].key, rootId: closed.root_event.id, content: "Last before close" });
+  await recordHiveGroupEvent({ event: last, channel: closed, member: members[1], relay: old });
+  await query("UPDATE hive_group_channels SET published_at=now() WHERE id=$1", [closed.id]);
+  await updateHiveGroupChannelStatus(closed.id, { status: "closed", closedAt: new Date() });
+  for (let i = 0; i < 35; i++) {
+    await recordHiveGroupEvent({ event: event(members[0], "Historical " + i), channel, member: members[0], relay: old });
+  }
+  const newest = event(members[1], "Recent missed copy");
+  await recordHiveGroupEvent({ event: newest, channel, member: members[1], relay: old });
+  const stored = await recordHiveGroupEvent({ event: newest, channel, member: members[1], relay: owned });
+  assert.equal(stored.relay_url, old, "repeat import keeps the original receipt");
+  process.env.TASKNODE_HIVE_PUBLISH_RELAYS = [owned, old].join(",");
+  process.env.TASKNODE_HIVE_READ_RELAYS = old;
+  await runHiveGroupWorkerOnce();
+  for (const id of [closed.root_event.id, channel.root_event.id, closed.metadata_event.id, last.id, newest.id]) {
+    assert.ok(acceptedIds.has(id), "new post, recently closed reply, root and current profile reach primary");
+  }
+  const missing = (await query("SELECT * FROM hive_relay_publish_results WHERE relay_url=$1 AND last_result='rejected' AND event_id<>$2 LIMIT 1", [owned, first.id])).rows[0];
+  assert.ok(missing);
+  await runHiveGroupWorkerOnce();
+  assert.equal((await query("SELECT attempts FROM hive_relay_publish_results WHERE event_id=$1 AND relay_url=$2", [missing.event_id, owned])).rows[0].attempts, missing.attempts);
+  await query("UPDATE hive_relay_publish_results SET attempts=3,last_attempt_at=now()-interval '1 hour' WHERE event_id=$1 AND relay_url=$2", [missing.event_id, owned]);
+  await runHiveGroupWorkerOnce();
+  assert.equal(Number((await query("SELECT attempts FROM hive_relay_publish_results WHERE event_id=$1 AND relay_url=$2", [missing.event_id, owned])).rows[0].attempts), 3, "repeated historical policy rejections stop consuming writes");
+  rejectPublications = true;
+  const onlyOwned = event(members[1], "Owned ACK alone waits for readable copy");
+  const waiting = await route(members[1].accountId, "POST", "/api/hive/group/messages", { event: onlyOwned });
+  assert.equal(waiting.status, 202);
+  assert.ok(acceptedIds.has(onlyOwned.id));
+  rejectPublications = false;
+  await query("UPDATE hive_group_messages SET next_publish_at=now() WHERE id=$1", [onlyOwned.id]);
+  await runHiveGroupWorkerOnce();
+  assert.equal((await receipt(onlyOwned.id)).last_result, "accepted");
+  process.env.TASKNODE_HIVE_READ_RELAYS = owned;
+  assert.deepEqual((await getNostrWellKnownDirectory({ name: "hive-board" })).relays[channel.bot_pubkey], [owned]);
+  assert.equal((await postGovernanceMessageToHiveChat({ channelId:"missing-governance-room", content:"Must stay in its room" })).posted, false);
+  const post = await postGovernanceMessageToHiveChat({ content: "Routing fixture" });
+  assert.ok(acceptedIds.has(post.eventIds[0]) && received.has(post.eventIds[0]));
+  const expired = finalizeEvent({ kind:1, created_at:100, content:"Historic expiration", tags:[["expiration","101"]] }, members[1].key);
+  await query("INSERT INTO hive_group_messages(id,channel_id,author_pubkey,event_json,delivery_state) VALUES($1,$2,$3,$4,'delivered')", [expired.id, channel.id, expired.pubkey, JSON.stringify(expired)]);
+  const history = (await query(readFileSync("ops/hive-relay/history.sql", "utf8"))).rows.map(row => row.event.id);
+  assert.ok(history.includes(newest.id) && history.includes(closed.root_event.id) && !history.includes(expired.id));
+  const writer = members[1], approved = { [writer.accountId]: writer.pubkey };
+  const roster = (vetted, blacklist = false) => JSON.parse(execFileSync("psql",
+    [process.env.DATABASE_URL, "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "board="+channel.bot_pubkey,
+      "-v", "target="+writer.accountId, "-v", "vetted="+JSON.stringify(vetted)],
+    { encoding: "utf8", input: ["BEGIN;", blacklist ? "INSERT INTO account_blacklist(id,account_id,reason_code) VALUES(gen_random_uuid()::text,:'target','fixture');" : "",
+      readFileSync("ops/hive-relay/roster.sql", "utf8"), "ROLLBACK;"].join("\n") }));
+  assert.deepEqual(Object.keys(roster({}).authors), [channel.bot_pubkey], "open signup is insufficient");
+  assert.ok(roster(approved).authors[writer.pubkey]);
+  assert.ok(!roster({ [writer.accountId]: members[0].pubkey }).authors[writer.pubkey], "approval pins the key");
+  assert.ok(!roster(approved, true).authors[writer.pubkey], "blacklist supersedes operator admission");
+  const fixtureDb = new URL(process.env.DATABASE_URL);
+  const shellEnv = { ...process.env, PGHOST: fixtureDb.hostname, PGPORT: fixtureDb.port, PGUSER: decodeURIComponent(fixtureDb.username),
+    PGPASSWORD: decodeURIComponent(fixtureDb.password), PGDATABASE: fixtureDb.pathname.slice(1), OWN: owned, OLD: old };
+  const gate = (id, mode) => execFileSync("bash", ["-ec", 'source ops/hive-relay/runbook.sh; check_post "$1" "$2"', "bash", id, mode], { env:shellEnv, stdio:"pipe" });
+  gate(post.eventIds[0], "dual");
+  assert.throws(() => gate(post.eventIds[0], "owned"));
+  const lost = event(members[1], "Direct owned post before rollback fence");
+  process.env.TASKNODE_HIVE_READ_RELAYS = [old, owned].join(",");
+  const importDrain = () => execFileSync(process.execPath, ["scripts/hive-relay-import.mjs", owned], { env:process.env, input:JSON.stringify(lost), stdio:["pipe","pipe","pipe"] });
+  importDrain(); importDrain();
+  assert.equal((await query("SELECT channel_id FROM hive_group_messages WHERE id=$1", [lost.id])).rows[0].channel_id, channel.id);
+  const verified = event(members[1], "A seeded exact signed ID");
+  received.set(verified.id, verified);
+  const verify = spawn(process.execPath, ["scripts/hive-relay-ops.mjs", "verify", old], {
+    env: { ...process.env, HIVE_RECORD_VERIFIED: "true" }, stdio:["pipe","ignore","inherit"],
   });
-  assert.ok(copied.includes(first.id), "configured primary repairs already-delivered history");
-  assert.deepEqual((await ensureHiveGroupChannel()).relays, [relayUrl], "routing overrides leave stored fallback intact");
+  verify.stdin.end(JSON.stringify(verified));
+  assert.equal((await once(verify,"exit"))[0], 0);
+  assert.ok((await receipt(verified.id)).accepted_at, "operator read-back seeds the durable receipt");
+  assert.equal((await query("SELECT count(*)::int n FROM hive_group_messages WHERE id=$1", [lost.id])).rows[0].n,1);
+  process.env.TASKNODE_HIVE_READ_RELAYS = owned;
+  process.env.TASKNODE_HIVE_PUBLISH_RELAYS = owned;
+  const sole = await postGovernanceMessageToHiveChat({content:"Verified owned-only destination"});
+  gate(sole.eventIds[0],"owned");
+  assert.throws(() => gate(sole.eventIds[0],"dual"));
+  await assert.rejects(createHiveGroupChannel({ id:"bad-route", relays:["wss://fixture.flycast"] }), /invalid_hive_relay_list/);
+  delete process.env.TASKNODE_HIVE_READ_RELAYS;
+  delete process.env.TASKNODE_HIVE_PUBLISH_RELAYS;
+  assert.deepEqual((await ensureHiveGroupChannel()).relays, [old]);
   console.log(JSON.stringify({ ok: true, relay: "local WebSocket Nostr fixture", database: "isolated Postgres", checks: ["signed shared feed", "wrong account and signature rejected", "relay ACK and durable retry", "late delivery cursor", "ten concurrent bot claims", "public-only context", "idle bot silence", "Flash/GLM model contracts", "outsider and forged relay events ignored", "Kimi scoped inbox", "atomic rollback and five reply retries", "duty completion proof", "public reply relay delivery", "revoked identity rejected"] }));
 } finally {
   await closePool();

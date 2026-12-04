@@ -1,24 +1,18 @@
 #!/usr/bin/env bash
-# Run on the release host with access scoped to the relay app. Serialize refreshes.
 set -euo pipefail
-: "${RELAY_APP:?}" "${TN_HTTP:?}" "${ROSTER_STATE:?}" "${HIVE_BOARD_PUBKEY:?}"
-[[ "$TN_HTTP" == https://* && "$HIVE_BOARD_PUBKEY" =~ ^[a-f0-9]{64}$ ]]
+: "${RELAY_APP:?}" "${ROSTER_STATE:?}" "${HIVE_BOARD_PUBKEY:?}" "${VETTED_ROSTER:?}"
+[[ "$HIVE_BOARD_PUBKEY" =~ ^[a-f0-9]{64}$ ]]
 src=$(cd "$(dirname "$0")" && pwd)
 umask 077
 mkdir -p "$ROSTER_STATE"
 exec 9>"$ROSTER_STATE/refresh.lock"
-flock -n 9 || exit 1
-build=$(mktemp -d)
-trap 'rm -rf -- "$build"' EXIT
-curl -fsS --max-time 20 "${TN_HTTP%/}/.well-known/nostr.json" |
-  jq -ec --arg pinned "$HIVE_BOARD_PUBKEY" '
-    select(.names["hive-board"] == $pinned) | [.names[]] | unique
-  ' | python3 "$src/render-config.py" > "$build/config.toml"
-cp "$src/Dockerfile" "$src/fly.toml" "$build/"
-marker="$ROSTER_STATE/$RELAY_APP.sha256"
-digest=$(cd "$build" && sha256sum config.toml Dockerfile fly.toml)
-if [[ -f "$marker" && "$(cat "$marker")" == "$digest" ]]; then exit 0; fi
-(cd "$build" && fly deploy -a "$RELAY_APP" --ha=false --no-public-ips)
-# A failed deploy leaves the prior marker in place so the next run retries.
-printf '%s\n' "$digest" > "$marker.next"
-mv "$marker.next" "$marker"
+flock -n 9
+tmp=$(mktemp "$ROSTER_STATE/lease.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+approved=$(jq -ec 'select(type=="object" and all(.[]; type=="string" and test("^[0-9a-f]{64}$")))' "$VETTED_ROSTER")
+psql -XAt -v ON_ERROR_STOP=1 -v board="$HIVE_BOARD_PUBKEY" -v vetted="$approved" -f "$src/roster.sql" |
+  jq -esc --arg board "$HIVE_BOARD_PUBKEY" 'select(length==1) | .[0] |
+    select(.board==$board and .authors[$board]>now and .until>now and (.roots|length)>0)' > "$tmp"
+remote="/data/policy/$(basename "$tmp")"
+fly ssh sftp put "$tmp" "$remote" -a "$RELAY_APP" --mode 0644
+fly ssh console -a "$RELAY_APP" -C "mv $remote /data/policy/roster.json"

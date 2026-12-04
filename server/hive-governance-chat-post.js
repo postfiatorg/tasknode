@@ -42,7 +42,7 @@ export async function postGovernanceMessageToHiveChat({
   const targetId = normalizeHiveChannelId(channelId || HIVE_GROUP_ID);
   const channel =
     (await getHiveGroupChannel(targetId, env)) ||
-    (targetId === HIVE_GROUP_ID ? await ensureHiveGroupChannel(env) : await ensureHiveGroupChannel(env));
+    (targetId === HIVE_GROUP_ID ? await ensureHiveGroupChannel(env) : null);
   if (!channel?.root_event?.id) return { posted: false, reason: "channel_not_ready" };
 
   let privateKey;
@@ -81,6 +81,7 @@ export async function postGovernanceMessageToHiveChat({
       channel,
       member: botMember,
       actor: "board",
+      reserveForDelivery: true,
     });
     await deliverHiveGroupMessage(stored, channel).catch(() => null);
     postedIds.push(event.id);
