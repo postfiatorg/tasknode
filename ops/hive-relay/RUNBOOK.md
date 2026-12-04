@@ -93,6 +93,13 @@ MAILTO=relay-oncall@example.org
 */5 * * * * set -a; source /etc/hive/roster.env && cd /opt/hive-release && ops/hive-relay/refresh-roster.sh && touch "$ROSTER_STATE/last-success" || { echo 'Hive roster refresh failed'; exit 1; }
 ```
 
+On a separate monitoring host, expose the last-success timestamp read-only at the path below, or configure the equivalent freshness check in the existing monitor. A missing or unreadable heartbeat must alert. Test both an expired timestamp and a stopped scheduler during staging.
+
+```cron
+MAILTO=relay-oncall@example.org
+* * * * * test -n "$(find /monitor/hive/last-success -type f -mmin -10 -print -quit 2>/dev/null)" || { echo 'Hive roster heartbeat missing or over ten minutes old'; exit 1; }
+```
+
 Run the installer after each approved change. Verify a removed account is denied by the API immediately and by the gateway on an existing connection after refresh. Refresh on room open and close. Until the next refresh, a newly active room can wait up to five minutes and a just-closed room can still accept direct posts. Only the private writer can repair recently closed rooms through the gateway. If refresh stops, existing grants expire within 25 minutes, earlier for expiring identities. Install the previous reviewed map and refresh to undo an erroneous approval change.
 
 ## Online backup and independent restore
