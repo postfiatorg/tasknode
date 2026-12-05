@@ -171,6 +171,10 @@ Refreshing badges preserves your chosen default while that badge remains eligibl
 
 Network badge cards load current linked-provider proof alongside durable badge state, and refresh when the browser window regains focus. A verified, unexpired KOL badge displays Ready even if the original session snapshot predates linking X. Provider proof is scoped to the current account; stale links and badges from another account are ignored.
 
+### Moving a portrait to the new chain
+
+When new moves are open, Task Node checks the recipient and the minting wallet before submitting a burn. A batch waits for its first portrait to appear on the new chain. If the old chain takes longer to answer, reopen the portrait to check the saved transaction. A confirmed burn resumes minting. If the transaction expires without being included, the portrait can be moved again.
+
 ### Profile Pic NFT art and privacy
 
 The product and collection are **Profile Pic NFT**. Each newly generated artwork gets its own model-generated title during Kimi's existing image-review call, using the rendered portrait and approved anonymous specification. The naming prompt is `prompts/profile/profile_nft_title_v1.md`; no extra model call is needed for normal new renders, and naming does not change the OpenAI art prompt. Titles are public metadata, checked for format and private identifiers, then saved with the image checkpoint and published to the NFT row. Galleries and mint metadata use that saved title, and retries retain it. A job resuming an older checkpoint without a title obtains one from its anonymous art spec without regenerating the image. Previously completed artwork is not renamed by this change.

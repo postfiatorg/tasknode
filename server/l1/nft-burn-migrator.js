@@ -27,6 +27,7 @@ import {
   encodePinOnlyProvenance,
 } from "./nft-protocol.js";
 import { DEFAULT_L1_CHAIN_ID, DEFAULT_OFFICIAL_COLLECTION_ID, LEGACY_SOURCE_CHAIN } from "./nft-inventory.js";
+import { nftMigrationReason } from "../../shared/nft-migration-reasons.js";
 
 // Locked Pillar 4 official Task Node collection policy:
 //   - TRANSFERABLE = true (bit 0 = 1)
@@ -81,6 +82,8 @@ export class FileMigrationLedgerStore {
       used_nft_serials: {},
       items: {},
       provenance: {},
+      jobs: {},
+      funding: {},
       updatedAt: null,
     };
     if (this.filePath && existsSync(this.filePath)) {
@@ -90,6 +93,8 @@ export class FileMigrationLedgerStore {
         used_nft_serials: loaded.used_nft_serials || {},
         items: loaded.items || {},
         provenance: loaded.provenance || {},
+        jobs: loaded.jobs || {},
+        funding: loaded.funding || {},
         updatedAt: loaded.updatedAt || null,
       };
     }
@@ -163,6 +168,44 @@ export class FileMigrationLedgerStore {
   getProvenance(nftokenId) {
     const key = normalizeTokenId(nftokenId);
     return this.state.provenance[key] ? { ...this.state.provenance[key] } : null;
+  }
+
+  listItems() {
+    return Object.values(this.state.items).map((item) => ({ ...item }));
+  }
+
+  // What the relay needs to finish a move on its own later: the NFT's details and the new owner.
+  getJob(nftokenId) {
+    const job = this.state.jobs[normalizeTokenId(nftokenId)];
+    return job ? JSON.parse(JSON.stringify(job)) : null;
+  }
+
+  saveJob(nftokenId, job = {}) {
+    this.state.jobs[normalizeTokenId(nftokenId)] = { ...JSON.parse(JSON.stringify(job)), savedAt: new Date().toISOString() };
+    this.persist();
+  }
+
+  // New-chain accounts the relay created (or tried to), for the daily cap and for support.
+  getFunding(account) {
+    const record = this.state.funding[String(account || "")];
+    return record ? JSON.parse(JSON.stringify(record)) : null;
+  }
+
+  recordFunding(account, attempt = {}) {
+    const key = String(account || "");
+    const record = this.state.funding[key] || { account: key, attempts: [] };
+    record.attempts = [...record.attempts, { at: new Date().toISOString(), ...attempt }].slice(-20);
+    if (attempt.ok === true) record.fundedAt = record.attempts.at(-1).at;
+    this.state.funding[key] = record;
+    this.persist();
+    return this.getFunding(key);
+  }
+
+  // Accounts with at least one funding attempt on the UTC day `day` (YYYY-MM-DD).
+  fundingAccountsOnDay(day) {
+    return Object.values(this.state.funding)
+      .filter((record) => record.attempts.some((attempt) => String(attempt.at).slice(0, 10) === day))
+      .map((record) => record.account);
   }
 
   snapshot() {
@@ -242,6 +285,7 @@ export function createBurnFirstNftMigrator({
   queryL1NftInfo = null,
   queryL1UsedSerial = null,
   mintL1Nft,
+  ensureL1Account = null,
   anchorPinOnlyProvenance = null,
   resolveImageDigest = null,
   policyOverrides = {},
@@ -275,6 +319,17 @@ export function createBurnFirstNftMigrator({
     if (tokenId) allowlistEntries.set(tokenId, entry);
   }
   const cutoffLedgerIndex = Number(allowlist?.cutoffLedgerIndex || 0);
+
+  // The new chain refuses a mint to an account that does not exist (`missing_owner`). When a check
+  // is supplied it runs before any burn this migrator makes and again right before every mint; it
+  // may create the account. A "not ready" answer stops here with nothing burned or minted.
+  async function requireL1Account(owner) {
+    if (typeof ensureL1Account !== "function") return;
+    const answer = await ensureL1Account(owner);
+    if (answer?.ready !== true) {
+      throw new Error(`l1_owner_account_not_ready:${safeText(answer?.reason || answer?.state || "unknown", 80)}`);
+    }
+  }
 
   async function migrateOne(
     nftInput,
@@ -626,6 +681,7 @@ export function createBurnFirstNftMigrator({
         rawBurn = await findOldChainBurn(burnQuery);
         if (!rawBurn) {
           if (typeof burnOldChainNft !== "function") throw new Error("old_chain_burn_fn_required");
+          await requireL1Account(resolvedNewOwner);
           item = ledgerStore.saveItem(tokenId, {
             ...item,
             status: "burn_intent",
@@ -761,20 +817,25 @@ export function createBurnFirstNftMigrator({
       transferable: true,
       issuer_burnable: false,
     };
+    await requireL1Account(resolvedNewOwner);
     const minted = await mintL1Nft(mintTxPayload);
-    if (!minted || minted.ok === false || minted.accepted === false || minted.error) {
-      throw new Error(`l1_nft_mint_refused:${safeText(minted?.error || minted?.reason || "no_answer", 120)}`);
-    }
-    const mintTxHash = safeText(minted?.txHash || minted?.tx_hash, 128);
-    item = ledgerStore.saveItem(tokenId, { ...item, status: "mint_submitted", mintTxHash });
+    const refused = !minted || minted.ok === false || minted.accepted === false || Boolean(minted.error);
+    const mintTxHash = refused ? safeText(item.mintTxHash, 128) : safeText(minted?.txHash || minted?.tx_hash, 128);
+    if (!refused) item = ledgerStore.saveItem(tokenId, { ...item, status: "mint_submitted", mintTxHash });
 
-    // Record `minted` and the permanent tombstone only once the chain shows the expected NFT at a final height.
+    // Record `minted` and the permanent tombstone only once the chain shows the expected NFT at a final
+    // height. The chain is read even after a refusal: the NFT id is fixed by issuer, collection and
+    // serial and the chain refuses a second NFT with the same id, so a refusal can mean an earlier
+    // attempt already created it. That counts as minted, never as a failure.
     const mintedInfo = await queryL1NftInfo(targetNftId).catch(() => null);
     const mintMismatch = l1NftInfoMismatch(mintedInfo, {
       owner: resolvedNewOwner,
       issuer: migrationIssuerAccount,
       metadataHash: item.metadataHash,
     });
+    if (mintMismatch && refused) {
+      throw new Error(`l1_nft_mint_refused:${safeText(minted?.error || minted?.reason || "no_answer", 300)}`);
+    }
     if (mintMismatch) throw new Error(`l1_nft_mint_not_confirmed:${mintMismatch}`);
     const mintedHeight = l1NftInfoHeight(mintedInfo);
 
@@ -821,6 +882,7 @@ export function createBurnFirstNftMigrator({
     let skippedCount = 0;
     let failedCount = 0;
     let recordedCount = 0;
+    let stoppedBy = "";
 
     for (const entry of targets) {
       const tokenId = normalizeTokenId(entry?.nftokenId || entry?.nftTokenId || entry);
@@ -833,13 +895,19 @@ export function createBurnFirstNftMigrator({
         else migratedCount += 1;
       } catch (error) {
         failedCount += 1;
+        const reason = nftMigrationReason(error?.message || "migration_failed");
         results.push({
           ok: false,
           skipped: false,
           nftokenId: tokenId,
           error: error?.message || "migration_failed",
+          reason: reason.code,
         });
-        if (options.stopOnError) break;
+        // A failure that will not clear by itself stops the batch, so nothing more is burned.
+        if (options.stopOnError || !reason.transient) {
+          stoppedBy = reason.code;
+          break;
+        }
       }
     }
 
@@ -854,6 +922,7 @@ export function createBurnFirstNftMigrator({
         recordedCount,
         failedCount,
       },
+      stoppedBy,
       results,
     };
   }

@@ -35,11 +35,17 @@ export function createNftMigrationRelayServer(env = process.env, injected = null
   };
   const server = createServer((req, res) => {
     if (!authorized(req)) { json(res, 401, { error: 'relay_auth_required' }); return; }
-    if (req.url === '/nft/health' && req.method === 'GET') { json(res, 200, { ok: true, issuer: migration.issuerAccount }); return; }
-    if ((req.url === '/nft/migrate' || req.url === '/nft/status') && req.method === 'POST') {
+    if (req.url === '/nft/health' && req.method === 'GET') {
+      json(res, 200, { ok: true, issuer: migration.issuerAccount, ...(typeof migration.health === 'function' ? migration.health() : {}) });
+      return;
+    }
+    if (['/nft/migrate', '/nft/status', '/nft/account'].includes(req.url) && req.method === 'POST') {
       void (async () => {
         const body = await readJson(req);
-        const result = req.url === '/nft/migrate' ? migration.start(body) : migration.status(body);
+        // /nft/account: does the new owner's account exist (and is it being created)? Asked before any burn.
+        const result = req.url === '/nft/migrate' ? migration.start(body)
+          : req.url === '/nft/account' ? await migration.account(body)
+            : migration.status(body);
         json(res, req.url === '/nft/migrate' ? 202 : 200, { ok: true, ...result });
       })().catch(error => { if (!res.headersSent) json(res, 400, { error: 'relay_nft_request_invalid', reason: String(error?.message || '').slice(0, 80) }); else res.destroy(); });
       return;
@@ -48,11 +54,26 @@ export function createNftMigrationRelayServer(env = process.env, injected = null
   });
   server.requestTimeout = 20000;
   server.headersTimeout = 10000;
+  server.migration = migration;
   return server;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.NFT_MIGRATION_RELAY_PORT || 8872);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid NFT migration relay port');
-  createNftMigrationRelayServer().listen(port, '127.0.0.1', () => console.log('NFT migration relay listening on loopback'));
+  const server = createNftMigrationRelayServer();
+  server.listen(port, '127.0.0.1', () => console.log('NFT migration relay listening on loopback'));
+  // A restart never cuts a mint or an account creation in half: stop taking requests, let the
+  // task in progress finish, then exit. The unit gives it time (TimeoutStopSec) and signals only
+  // this process (KillMode=mixed), so the chain tool it is running is not killed under it.
+  let stopping = false;
+  const shutdown = signal => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`NFT migration relay stopping on ${signal}: finishing the task in progress`);
+    server.close();
+    void server.migration.stop().then(() => process.exit(0));
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }

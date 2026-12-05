@@ -1,6 +1,6 @@
 import { isAsciiDigit, isHex, splitWhitespace } from "./inference-text.js";
 import https from "node:https";
-import { Client, Wallet, decode, isValidClassicAddress, xrpToDrops } from "xrpl";
+import { Client, Wallet, decode, hashes, isValidClassicAddress, xrpToDrops } from "xrpl";
 import { pftlWssRejectUnauthorized } from "./pftl-wss-tls.js";
 
 const DEFAULT_PFTL_NETWORK_ID = 2025;
@@ -805,6 +805,8 @@ export async function submitSignedPftNftBurnTransaction({
   expectedAccount = "",
   expectedNftokenId = "",
   expectedMemoDataHex = "",
+  expectedMemoTypeHex = "",
+  beforeSubmit,
   env = process.env,
 } = {}) {
   const blob = String(signedTxBlob || "").trim();
@@ -829,12 +831,22 @@ export async function submitSignedPftNftBurnTransaction({
     throw fail("Signed transaction burns a different NFT than the one being migrated.");
   }
   const memoData = String(decoded?.Memos?.[0]?.Memo?.MemoData || "").toUpperCase();
+  if (expectedMemoTypeHex && String(decoded?.Memos?.[0]?.Memo?.MemoType || "").toUpperCase() !== expectedMemoTypeHex) throw fail("nft_burn_memo_type_invalid");
   if (!memoData || memoData !== String(expectedMemoDataHex || "").toUpperCase()) {
     throw fail("Signed transaction does not carry this migration's claim.");
   }
   const timeoutMs = Math.max(3000, Number(env.PFTL_SUBMIT_TIMEOUT_MS || DEFAULT_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS);
   const { client, endpoint } = await connectPftlClient({ env, timeoutMs });
   try {
+    const txHash = hashes.hashSignedTx(blob);
+    if (beforeSubmit) {
+      const fromLedger = await client.getLedgerIndex() + 1;
+      const throughLedger = decoded.LastLedgerSequence;
+      if (!Number.isSafeInteger(throughLedger) || throughLedger < fromLedger || throughLedger - fromLedger >= 1000) {
+        throw fail("nft_burn_ledger_window_invalid");
+      }
+      await beforeSubmit({ txHash, fromLedger, throughLedger });
+    }
     const result = await client.submitAndWait(blob);
     const engineResult = result?.result?.meta?.TransactionResult || result?.result?.engine_result || "";
     if (engineResult !== "tesSUCCESS") {
@@ -844,7 +856,7 @@ export async function submitSignedPftNftBurnTransaction({
     }
     return {
       ok: true,
-      txHash: result?.result?.hash || result?.result?.tx_json?.hash || null,
+      txHash,
       ledgerIndex: result?.result?.ledger_index || result?.result?.ledgerIndex || null,
       endpoint,
       networkId,
@@ -856,5 +868,45 @@ export async function submitSignedPftNftBurnTransaction({
     } catch {
       // Keep the submit result/error as the actionable outcome.
     }
+  }
+}
+
+// Recover a broadcast whose response was lost. A missing transaction is conclusive only
+// when the server searched the entire recorded submission window after it closed.
+export async function readNftBurnOutcome(row, env = process.env, connect = connectPftlClient) {
+  const from = Number(row?.burn_from_ledger);
+  const through = Number(row?.burn_through_ledger);
+  if (!row?.burn_tx_hash || !Number.isSafeInteger(from) || !Number.isSafeInteger(through) || from <= 0 || through < from) {
+    return null;
+  }
+  const { client } = await connect({ env, timeoutMs: DEFAULT_TIMEOUT_MS });
+  let expired = false;
+  try {
+    expired = await client.getLedgerIndex() >= through;
+    const { result } = await client.request({ command: "tx", transaction: row.burn_tx_hash, binary: false,
+      ...(expired ? { min_ledger: from, max_ledger: through } : {}) });
+    if (!result.validated || typeof result.meta?.TransactionResult !== "string") return null;
+    return result.meta.TransactionResult === "tesSUCCESS"
+      ? { status: "burn_submitted", burn_ledger_index: Number(result.ledger_index || result.ledgerIndex || 0) }
+      : {
+        status: "claim_signed",
+        burn_tx_hash: "",
+        burn_from_ledger: null,
+        burn_through_ledger: null,
+        last_error: `nft_burn_failed:${result.meta.TransactionResult}`,
+      };
+  } catch (error) {
+    if (expired && error.data?.error === "txnNotFound" && error.data?.searched_all === true) {
+      return {
+        status: "claim_signed",
+        burn_tx_hash: "",
+        burn_from_ledger: null,
+        burn_through_ledger: null,
+        last_error: "nft_burn_expired",
+      };
+    }
+    return null;
+  } finally {
+    if (client.isConnected()) await client.disconnect();
   }
 }

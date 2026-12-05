@@ -8,6 +8,15 @@
 #   NFT_MIGRATION_L1_TOOL           path to scripts/l1-nft-settle.py
 #   NFT_MIGRATION_OLD_CHAIN_WSS     old-chain websocket
 #   NFT_MIGRATION_PINATA_KEYS_FILE  "key:secret", 0600
+# Optional (defaults in brackets):
+#   NFT_MIGRATION_FUNDING_WALLET_DIR       wallet that creates missing new-chain accounts [the issuer wallet dir]
+#   NFT_MIGRATION_ACCOUNT_FUNDING_ATOMS    atoms sent to create one [0 = the account reserve the node reports]
+#   NFT_MIGRATION_ACCOUNT_FUNDING_DAILY_CAP  different accounts created per UTC day [50]
+#   NFT_MIGRATION_FUNDING_KEEP_ATOMS       the funding wallet never drops below this by creating accounts [1000]
+#   NFT_MIGRATION_ISSUER_MIN_ATOMS         new moves are refused (nothing burned) below this issuer balance [300]
+#   NFT_MIGRATION_ISSUER_LOW_BALANCE_ATOMS log a top-up warning below this issuer balance [2000]
+#   NFT_MIGRATION_RETRY_ENABLED            retry burned, not yet minted NFTs on its own [true]
+#   NFT_MIGRATION_RETRY_TICK_MS / _BASE_MS / _MAX_MS  retry check interval and pause range [30000 / 60000 / 600000]
 # Public entry: tailscale funnel --bg --https=10000 --set-path /nft http://127.0.0.1:8872/nft
 [Unit]
 Description=Task Node NFT migration relay (old chain -> postfiatl1v2)
@@ -19,6 +28,10 @@ EnvironmentFile=%h/.config/tasknode/nft-migration-relay.env
 ExecStart=%h/.nvm/versions/node/v24.22.1/bin/node server/l1/nft-migration-relay-server.js
 Restart=always
 RestartSec=3
+# On stop the relay finishes the mint or account creation in progress before it exits. Signal only
+# the relay itself (not the chain tool it is running) and give it time to finish.
+KillMode=mixed
+TimeoutStopSec=900
 
 [Install]
 WantedBy=default.target
