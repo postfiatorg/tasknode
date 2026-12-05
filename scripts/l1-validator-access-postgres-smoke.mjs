@@ -1,5 +1,5 @@
 // The uptime feed's enforcement against a real Postgres: migrations 171 and
-// 177, the refresh, suspension and restoration of a binding, the research
+// 181, the refresh, suspension and restoration of a binding, the research
 // keys, the dashboard, the block on new bindings, and a validator the latest
 // read gives no row.
 //
@@ -205,7 +205,7 @@ await assert.rejects(finishValidatorConnect({ token: again.token, network: "l1-d
   mlDsaPublicKey: proof.publicKey, signature: proof.sign(againChallenge) }, { registryOptions: proofOptions }),
 error => error.status === 503 && error.message === "l1_validator_observers_disagree");
 assert.equal((await listValidatorBindings(newcomer)).length, 0, "a revoked validator is not re-bound while the observers disagree");
-// A row written by code from before migration 177 gets the defaults, and is not current.
+// A row written by code from before migration 181 gets the defaults, and is not current.
 await query(`DELETE FROM l1_validator_access WHERE validator_id=$1`, [fixtureId]);
 await query(`INSERT INTO l1_validator_access(network,chain_id,validator_id,ml_dsa_public_key,access_state,access_state_reason,
   finance_hub_access,research_api_keys_active,reward_eligible,removal_proposal_eligible,observed_days,mean_daily_participation_bps,

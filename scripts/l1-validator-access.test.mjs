@@ -53,7 +53,7 @@ test("the credit follows a fresh row and nothing else", () => {
   for (const state of [decided("indeterminate"), decided("feed_rejected"), decided("feed_unavailable"), null]) {
     assert.deepEqual(creditFromFeedRow(current("validator-0"), now, state), { eligible: false, reason: "feed_indeterminate" });
   }
-  // A row written before migration 177 has no read time: not current until the next read.
+  // A row written before migration 181 has no read time: not current until the next read.
   assert.deepEqual(creditFromFeedRow(row("validator-0"), now, decided("applied")), { eligible: false, reason: "feed_row_not_current" });
 });
 

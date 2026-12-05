@@ -138,7 +138,7 @@ A read that is accepted but gives a validator no row (no agreement, or no
 longer in the feed) keeps that validator's stored row and its bindings exactly
 as they are. Nobody is revoked, suspended or restored by it. The row is marked
 instead (`l1_validator_access.has_current_row = false`, with the read's time in
-`current_read_at`; migration 177). Until a later read gives the validator a row
+`current_read_at`; migration 181). Until a later read gives the validator a row
 again:
 
 - there is no monthly credit for it (`observers_disagree`);
@@ -163,7 +163,7 @@ Deploy order:
    literals for `threshold` (2) and `total_observers` (3), and 3,904 lowercase
    hex digits for each key. A live setting with an extra field or non-integer
    number literal will stop the `validator_research` worker on startup.
-2. **Migration first:** migration 177 must run before the new code serves. On Fly the
+2. **Migration first:** migration 181 must run before the new code serves. On Fly the
    `release_command` (`node scripts/migrate-db.mjs`) does this before the new
    machines start. Code from before this change keeps working after the migration.
    A row it writes is not current for the new code until the new code's next read,

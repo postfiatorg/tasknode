@@ -25,7 +25,7 @@ function feedAccess(row, binding, state) {
     return { current: false, agreement: false, message: NO_AGREEMENT,
       lastAgreedAt: new Date(row.feed_observed_at).toISOString(), suspended: Boolean(binding.access_suspended_at) };
   }
-  // `current` is false when a later read has failed or the row predates migration 177.
+  // `current` is false when a later read has failed or the row predates migration 181.
   return { current: rowIsCurrent(row, state), agreement: true,
     state: row.access_state, reason: row.access_state_reason, financeHubAccess: row.finance_hub_access,
     rewardEligible: row.reward_eligible, observedDays: row.observed_days,

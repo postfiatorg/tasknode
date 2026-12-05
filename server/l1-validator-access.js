@@ -241,7 +241,7 @@ export async function requireFeedForNewBinding({ env = process.env, now = new Da
  * Whether a stored row is what the latest accepted read said: that read gave
  * the validator a row, and no later read has been applied since. `state` is
  * the latest decision of the feed. A row written by code from before
- * migration 177 has no read time and is not current until the next read.
+ * migration 181 has no read time and is not current until the next read.
  */
 export function rowIsCurrent(row, state) {
   if (!row || row.has_current_row !== true || !row.current_read_at || !state || state.status !== "applied") return false;

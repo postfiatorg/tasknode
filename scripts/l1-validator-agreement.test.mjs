@@ -1,7 +1,7 @@
 // A validator the latest accepted read gives no row (the observers do not
 // agree on it) keeps its stored row and its bindings, and nobody is revoked.
 // But the old row opens nothing new: no new credit and no new binding until a
-// later read gives it a row again. Migration 177 records this per validator.
+// later read gives it a row again. Migration 181 records this per validator.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -123,7 +123,7 @@ test("no new credit from an old row once the latest read gives the validator non
     { eligible: true, reason: "eligible" });
   assert.deepEqual(creditFromFeedRow({ ...stored(true), feed_observed_at: iso(T) }, new Date(T + 3601000), state()),
     { eligible: false, reason: "feed_indeterminate" });
-  // Marked by an older read than the latest applied one, or by code from before migration 177: not current.
+  // Marked by an older read than the latest applied one, or by code from before migration 181: not current.
   assert.deepEqual(creditFromFeedRow(stored(true, T - 300000), new Date(T + 1000), state()), { eligible: false, reason: "feed_row_not_current" });
   assert.deepEqual(creditFromFeedRow(stored(true, null), new Date(T + 1000), state()), { eligible: false, reason: "feed_row_not_current" });
   // A later read that came back indeterminate leaves the flag alone, and new credit waits for a good read.
@@ -164,7 +164,7 @@ test("no new binding for a validator the observers do not currently agree on", a
   await assert.rejects(requireAgreementForNewBinding(who, flagged.run, { env: enforced, now: new Date(T) }), disagree);
   // It waits for the lock a refresh takes, before it reads anything.
   assert.match(flagged.log[0], /pg_advisory_xact_lock/);
-  // A row from an older read, or from before migration 177, is not current either.
+  // A row from an older read, or from before migration 181, is not current either.
   await assert.rejects(requireAgreementForNewBinding(who, bindDb(stored(true, T - 1000)).run, { env: enforced, now: new Date(T) }), disagree);
   await assert.rejects(requireAgreementForNewBinding(who, bindDb(stored(true, null)).run, { env: enforced, now: new Date(T) }), disagree);
   // A current row binds, as before (a revoked one is then bound suspended by the existing rule).
