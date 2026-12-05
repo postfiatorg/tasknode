@@ -73,25 +73,27 @@ export function sourceBucket(address) {
 }
 
 export function subscriptionAllowance(now = Date.now) {
-  const recent = [];
-  return frame => {
+  const windows = { REQ: [], CLOSE: [] };
+  return (frame, bytes) => {
     const [type, id] = frame;
     if (type !== "REQ" && type !== "CLOSE") return false;
     // NIP-01 counts characters. A valid ID occupies at most 128 UTF-16 code units.
     if (typeof id !== "string" || !id.length || id.length > 128) return false;
     if (id.length > 64 && [...id].length > 64) return false;
-    if (type === "CLOSE" ? frame.length !== 2 : frame.length < 3) return false;
+    if (type === "CLOSE" && frame.length !== 2) return false;
+    if (type === "REQ" && (frame.length < 3 || frame.length > 10 || bytes > 8192 ||
+        frame.slice(2).some(filter => !filter || typeof filter !== "object" || Array.isArray(filter)))) return false;
+    const recent = windows[type];
     const time = now();
     while (recent.length && recent[0] <= time - 60000) recent.shift();
-    if (recent.length >= 60) return false;
+    if (recent.length >= (type === "REQ" ? 60 : 120)) return "limited";
     recent.push(time);
     return true;
   };
 }
 
-// Keep the rejected-EVENT allowance across reconnects. A full table fails closed
-// for new writers until a window expires. Reads and the private lane have independent capacity.
-export function rejectionBudget(now = Date.now) {
+// Fixed one-minute source windows survive reconnects. Bound the bookkeeping as well as the traffic.
+export function sourceBudget(now = Date.now, limit = 5) {
   const windows = new Map();
   let sweepAt = 0;
   function current(ip) {
@@ -106,9 +108,9 @@ export function rejectionBudget(now = Date.now) {
   return {
     blocked(ip) {
       const entry = current(ip);
-      return entry ? entry.count >= 5 : windows.size >= 4096;
+      return entry ? entry.count >= limit : windows.size >= 4096;
     },
-    reject(ip) {
+    charge(ip) {
       const entry = current(ip);
       if (entry) entry.count++;
       else if (windows.size < 4096) windows.set(ip, {count:1, until:now()+60000});
@@ -117,7 +119,9 @@ export function rejectionBudget(now = Date.now) {
 }
 
 export function publicGateway({ directory, upstream = backend, behindFly = false, writeOnly = false, check = admission(directory), maxConnections = writeOnly ? 32 : 384 }) {
-  const counts = new Map(), budget = rejectionBudget();
+  const counts = new Map(), signatures = sourceBudget();
+  const connections = sourceBudget(Date.now, 64);
+  const requests = sourceBudget(Date.now, 240);
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false });
   const http = createServer(async (req, res) => {
     if (req.method !== "GET" || req.url !== "/") { res.writeHead(404).end(); return; }
@@ -131,13 +135,16 @@ export function publicGateway({ directory, upstream = backend, behindFly = false
   });
   http.on("upgrade", (req, socket, head) => {
     const ip = sourceBucket((behindFly && req.headers["fly-client-ip"]) || req.socket.remoteAddress);
-    if (req.url !== "/" || !ip || (counts.get(ip) || 0) >= (writeOnly ? maxConnections : 16) || sockets.clients.size >= maxConnections) {
+    if (req.url !== "/" || !ip || (counts.get(ip) || 0) >= (writeOnly ? maxConnections : 16) || sockets.clients.size >= maxConnections || (!writeOnly && connections.blocked(ip))) {
       socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n"); return;
     }
     sockets.handleUpgrade(req, socket, head, client => {
+      if (!writeOnly) connections.charge(ip);
       counts.set(ip, (counts.get(ip) || 0) + 1);
       const peer = new WebSocket(upstream, { maxPayload: 131072, handshakeTimeout: 3000 });
       const allowSubscription = subscriptionAllowance();
+      const denials = sourceBudget();
+      const excessRequests = sourceBudget(Date.now, 3);
       let stopped = false, missedPongs = 0;
       const stop = () => { stopped = true; client.terminate(); peer.terminate(); };
       client.once("close", () => {
@@ -165,15 +172,29 @@ export function publicGateway({ directory, upstream = backend, behindFly = false
         try { if (!binary) frame = JSON.parse(raw); } catch { /* Invalid protocol frame. */ }
         if (!Array.isArray(frame)) return stop();
         if (frame[0] === "EVENT" && frame.length === 2) {
-          if (budget.blocked(ip)) return stop();
+          const id = typeof frame[1]?.id === "string" ? frame[1].id.slice(0, 64) : "";
+          if (signatures.blocked(ip) || denials.blocked(ip)) {
+            return send(client, JSON.stringify(["OK", id, false, "rate-limited: too many rejected events"]));
+          }
           const reason = check(frame[1], writeOnly);
           if (reason) {
-            if (!writeOnly || reason === "invalid: signature") budget.reject(ip);
-            if (reason === "invalid: signature" || budget.blocked(ip)) return stop();
-            const id = typeof frame[1]?.id === "string" ? frame[1].id.slice(0, 64) : "";
+            if (reason === "invalid: signature") { signatures.charge(ip); return stop(); }
+            if (!writeOnly && !reason.startsWith("error: temporarily")) denials.charge(ip);
             return send(client, JSON.stringify(["OK", id, false, reason]));
           }
-        } else if (writeOnly || !allowSubscription(frame)) return stop();
+        } else {
+          if (writeOnly) return stop();
+          const allowed = allowSubscription(frame, raw.length);
+          if (!allowed) return stop();
+          if (frame[0] === "REQ") {
+            if (allowed === "limited" || requests.blocked(ip)) {
+              if (excessRequests.blocked(ip)) return stop();
+              excessRequests.charge(ip);
+              return send(client, JSON.stringify(["CLOSED", frame[1], "rate-limited: subscriptions"]));
+            }
+            requests.charge(ip);
+          } else if (allowed === "limited") return stop();
+        }
         send(peer, JSON.stringify(frame));
       });
     });
@@ -184,7 +205,9 @@ export function publicGateway({ directory, upstream = backend, behindFly = false
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const relay = spawn("./nostr-rs-relay", ["--config", "/etc/hive-relay.toml", "--db", "/data/db"], { stdio: "inherit" });
   const check = admission("/data/policy");
-  const http = publicGateway({ check, behindFly: Boolean(process.env.FLY_APP_NAME) });
+  const maxConnections = Number(process.env.HIVE_GATEWAY_MAX_PUBLIC_CONNS ?? 384);
+  if (!Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 384) throw new Error("invalid_public_connection_limit");
+  const http = publicGateway({ check, maxConnections, behindFly: Boolean(process.env.FLY_APP_NAME) });
   const reserved = publicGateway({ check, writeOnly:true });
   // Port 8082 is absent from Fly services. Bind only to the private interface.
   reserved.listen(8082, process.env.FLY_PRIVATE_IP || "::1");

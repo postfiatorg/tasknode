@@ -38,14 +38,16 @@ const address = container => "ws://" + docker("port",container,"8080").split("\n
 async function restart(relay) {
   docker("restart",relay.container); relay.url = address(relay.container); await ready(relay.url);
 }
-async function boot(suffix, restoreFrom) {
+async function boot(suffix, restoreFrom, port = "") {
   const container = name + "-" + suffix, volume = container + "-data";
   docker("volume","create",volume); volumes.push(volume);
   if (restoreFrom) {
-    docker("run","--pull=never","--rm","--network=none","-v",volume+":/data","-v",restoreFrom+":/restore.db:ro",
-      "--entrypoint","sh",image,"-ec","install -d -o appuser -g appuser /data/db && install -o appuser -g appuser /restore.db /data/db/nostr.db");
+    docker("run","--pull=never","--rm","--network=none","-e","HIVE_RELAY_OFFLINE_RESTORE=true",
+      "-v",volume+":/data","-v",restoreFrom+":/restore.db:ro","--entrypoint","sh",image,"-ec",
+      "mkdir -p /data/backup && cp /restore.db /data/backup/restore.db && /opt/hive/database.sh restore");
   }
-  docker("run","--pull=never","-d","--name",container,"-p","127.0.0.1::8080","-v",volume+":/data",image);
+  docker("run","--pull=never","-d","--name",container,"-e","HIVE_RELAY_READ_ONLY="+Boolean(restoreFrom),
+    "-p","127.0.0.1:"+port+":8080","-v",volume+":/data",image);
   containers.push(container);
   const url = address(container);
   await ready(url);
@@ -108,10 +110,20 @@ try {
   assert.equal((await ack(afterRestart,sign(key,0,"{}",[["expiration","4000000000"]]))).accepted,false);
   afterRestart.terminate();
   const restoreStarted = performance.now();
-  const restored = await boot("restore",backup);
+  docker("stop",owned.container);
+  const restored = await boot("restore",backup,new URL(owned.url).port);
+  assert.equal(restored.url, owned.url);
+  lease(restored,[board,author]);
   docker("exec",restored.container,"/opt/hive/database.sh","integrity");
   assert.equal(ops("verify",restored.url,lines([...history,active])).checked,8);
+  const reader = await socketFor(restored.url);
+  assert.equal((await ack(reader,post(member,"Fenced during recovery"))).accepted,false);
+  reader.terminate();
   const restoreSeconds = Number(((performance.now() - restoreStarted) / 1000).toFixed(2));
+  docker("stop",restored.container);
+  docker("start",owned.container);
+  owned.url = address(owned.container);
+  await ready(owned.url);
   // No permission change or restart on the public relay is required to replay old signatures.
   lease(owned,[board,author]);
   const legacy = [await boot("legacy-a"),await boot("legacy-b")];

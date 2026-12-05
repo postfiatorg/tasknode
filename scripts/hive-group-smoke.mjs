@@ -74,26 +74,13 @@ async function route(accountId, method, path, body) {
 }
 try {
   await migrateDatabase();
-  // Upgrade populated pre-178 tables in an isolated schema on this disposable database.
-  await transactionCommand(async () => {
-    await query("CREATE SCHEMA migration_fixture");
-    await query("SET LOCAL search_path TO migration_fixture, public");
-    const apply = name => query(readFileSync("server/db/migrations/" + name, "utf8"));
-    await apply("139_hive_group_chat.sql");
-    await apply("177_hive_relay_results.sql");
-    await query("INSERT INTO hive_group_channels(id,root_event,bot_pubkey,metadata_event,relays) VALUES('room','{}','board','{}','[]')");
-    await query(`INSERT INTO hive_group_messages(id,channel_id,author_pubkey,event_json,delivery_state)
-      SELECT state,'room','writer',jsonb_build_object('content',state),state FROM unnest(ARRAY['pending','delivered']) state`);
-    await query("INSERT INTO hive_relay_publish_results(event_id,relay_url,last_result,attempts) VALUES('pending','fixture','timeout',9)");
-    await apply("178_hive_writer_policy.sql");
-    assert.equal((await query("SELECT count(*)::int n FROM hive_relay_approvals")).rows[0].n, 0);
-    assert.equal((await query("SELECT count(*)::int n FROM hive_group_messages WHERE event_json->>'content'=delivery_state AND permanent_rejections=0")).rows[0].n, 2);
-    assert.equal((await query("SELECT attempts::int FROM hive_relay_publish_results WHERE last_result='timeout' AND permanent_rejections=0")).rows[0].attempts, 9);
-    assert.ok((await query("SELECT to_regclass('migration_fixture.hive_group_messages_fair_outbox') IS NOT NULL AS present")).rows[0].present);
-    await query("DROP SCHEMA migration_fixture CASCADE");
-  });
+  // This explicitly named disposable integration DB retains identities across runs.
   await query("TRUNCATE hive_group_channels CASCADE");
-  for (const table of ["app_accounts", "account_linked_wallets", "account_nostr_identities"]) await query(`DELETE FROM ${table} WHERE account_id=ANY($1::text[])`, [members.map(member => member.accountId)]);
+  await query("TRUNCATE hive_relay_approvals, hive_relay_publish_results");
+  const fixtureAccounts = (await query("SELECT account_id FROM app_accounts WHERE hive_handle=ANY($1)", [["elm","lichen","cedar","alder"]])).rows.map(r => r.account_id);
+  await query("DELETE FROM account_nostr_identities WHERE account_id=ANY($1)", [fixtureAccounts]);
+  await query("DELETE FROM account_linked_wallets WHERE account_id=ANY($1)", [fixtureAccounts]);
+  await query("DELETE FROM recommended_connection_profiles WHERE account_id='recovered-fixture'");
   channel = await ensureHiveGroupChannel();
   await query("UPDATE hive_group_channels SET relays=$1::jsonb", [JSON.stringify([relayUrl])]);
   channel.relays = [relayUrl];
@@ -113,8 +100,8 @@ try {
   await runHiveGroupWorkerOnce({ deps: { decide: async () => { throw new Error("No new member messages, so no model call"); } } });
   channel.published_at = new Date();
   const receipt = async id => (await query("SELECT * FROM hive_relay_publish_results WHERE event_id=$1 AND relay_url=$2", [id, relayUrl])).rows[0];
-  assert.equal((await receipt(channel.metadata_event.id)).last_result, "accepted");
-  assert.equal((await receipt(channel.root_event.id)).last_result, "accepted");
+  assert.equal(await receipt(channel.metadata_event.id), undefined);
+  assert.equal(await receipt(channel.root_event.id), undefined);
   assert.ok(received.has(channel.root_event.id)); assert.ok(received.has(channel.metadata_event.id));
   const replications = [];
   class DelayedRelaySocket extends EventEmitter {
@@ -139,13 +126,7 @@ try {
   const accepted = await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: first });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
   assert.equal(accepted.body.message.delivery, "delivered");
-  const outcomes = () => query("SELECT relay_url,last_result FROM hive_relay_publish_results WHERE event_id=$1", [first.id]);
-  let rows = (await outcomes()).rows;
-  for (let i = 0; i < 50 && rows.length < 2; i++) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-    rows = (await outcomes()).rows;
-  }
-  assert.deepEqual(new Map(rows.map(row => [row.relay_url, row.last_result])), new Map([[relayUrl, "accepted"], [refusingUrl, "rejected"]]));
+  assert.equal((await query("SELECT count(*)::int n FROM hive_relay_publish_results")).rows[0].n, 0);
   await query("UPDATE hive_group_channels SET relays=$1::jsonb WHERE id=$2", [JSON.stringify([relayUrl]), channel.id]);
   const repeated = await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: first });
   assert.equal(repeated.body.message.id, first.id);
@@ -165,7 +146,7 @@ try {
   rejectPublications = true;
   const pending = event(members[0], "This waits for relay delivery.");
   const queued = await route(members[0].accountId, "POST", "/api/hive/group/messages", { event: pending });
-  assert.equal((await receipt(pending.id)).last_result, "rejected");
+  assert.equal(await receipt(pending.id), undefined);
   assert.equal(queued.status, 202); assert.equal(queued.body.message.sequence, 0);
   assert.equal((await route(members[1].accountId, "GET", "/api/hive/group")).body.messages.some(row => row.id === pending.id), false);
   const second = event(members[1], "@hive-board please investigate the terminal task sync blocker before routing more work.");
@@ -424,7 +405,7 @@ try {
   assert.throws(() => checkStored(audit), error => error.status===1 && error.stderr.includes(closed.id) && !error.stderr.includes("bad.internal"));
   assert.ok(checkStored(JSON.stringify({id:"approved",relays:["wss://relay.example.org"]})).includes('"invalid":0'));
   await runHiveGroupWorkerOnce();
-  // Permanent relay rejection parks an existing row after three tries. Transient failures back off.
+  // A refusal or an outage on the public mirrors keeps the ordinary 15-second retry.
   const refused = event(writer,"Test durable rejection");
   await recordHiveGroupEvent({event:refused,channel,member:writer});
   const state = async () => (await query("SELECT *, next_publish_at-now() AS delay FROM hive_group_messages WHERE id=$1",[refused.id])).rows[0];
@@ -436,14 +417,23 @@ try {
     }}});
     return state();
   };
-  assert.equal((await tick(true)).permanent_rejections,0);
-  assert.ok((await tick(true)).delay.seconds >= 29);
-  assert.equal((await tick(false)).permanent_rejections,1);
-  assert.equal((await tick(false)).permanent_rejections,2);
-  assert.equal((await tick(false)).delivery_state,"failed");
-  assert.equal((await tick(false)).publish_attempts,5);
+  for (const temporary of [true,true,false,false,false,false]) {
+    const row = await tick(temporary);
+    assert.equal(row.delivery_state, "pending");
+    assert.equal(row.permanent_rejections, 0);
+    assert.ok(row.delay.seconds >= 14 && row.delay.seconds <= 15);
+  }
+  assert.equal((await route(writer.accountId,"POST","/api/hive/group/messages",{event:refused})).status,202);
+  assert.equal((await state()).publish_attempts,6);
+  // On an owned route six new consecutive definitive refusals park the same signed ID.
+  process.env.TASKNODE_HIVE_PUBLISH_RELAYS = owned;
+  process.env.TASKNODE_HIVE_READ_RELAYS = owned;
+  for (let i = 1; i <= 6; i++) {
+    const row = await tick(false);
+    assert.equal(row.permanent_rejections, i);
+    assert.equal(row.delivery_state, i === 6 ? "failed" : "pending");
+  }
   assert.equal((await route(writer.accountId,"POST","/api/hive/group/messages",{event:refused})).status,409);
-  assert.equal((await state()).publish_attempts,5);
   const senderFeed = await route(writer.accountId,"GET","/api/hive/group");
   const publicFeed = await route("","GET","/api/hive/group");
   assert.equal(senderFeed.body.messages.find(message => message.id === refused.id)?.delivery, "failed");
@@ -495,6 +485,7 @@ try {
     writeFileSync(evidence+"/reviewed-failed.ids",refused.id+"\n");
     outboxGate();
   } finally { rmSync(evidence,{recursive:true,force:true}); }
+  const mixedEnv = {...process.env, TASKNODE_HIVE_OWN_RELAY: owned, TASKNODE_HIVE_PUBLISH_RELAYS: [old,owned].join(",")};
   const fresh = event(writer,"Fresh eligible traffic");
   for (let i=0;i<21;i++) {
     const held = await recordHiveGroupEvent({event:event(writer,"Previous eligible attempt "+i),channel,member:writer});
@@ -502,7 +493,7 @@ try {
   }
   await recordHiveGroupEvent({event:fresh,channel,member:writer});
   let sends=0, active=0, peak=0;
-  await runHiveGroupWorkerOnce({deps:{fetchEvents:async()=>[],publish:async()=>{
+  await runHiveGroupWorkerOnce({env:mixedEnv,deps:{fetchEvents:async()=>[],publish:async()=>{
     sends++; peak=Math.max(peak,++active); await new Promise(resolve=>setImmediate(resolve)); active--; return old;
   }}});
   assert.equal(sends,20); assert.ok(peak<=4);
@@ -510,6 +501,7 @@ try {
   // Finish the two ordinary sends, then use the exact release setting for legacy rollback.
   const localOnly = {fetchEvents:async()=>[],publish:async()=>old};
   await runHiveGroupWorkerOnce({deps:localOnly});
+  delete process.env.TASKNODE_HIVE_PUBLISH_RELAYS;
   const { DEFAULT_NOSTR_RELAYS } = await import("../server/hive-relay-config.js");
   const rollbackEnv = { ...process.env, TASKNODE_HIVE_PUBLISH_RELAYS:DEFAULT_NOSTR_RELAYS.join(","), TASKNODE_HIVE_READ_RELAYS:DEFAULT_NOSTR_RELAYS.join(",") };
   const outbound = [];

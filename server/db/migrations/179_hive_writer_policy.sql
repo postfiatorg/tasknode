@@ -1,3 +1,16 @@
+SET LOCAL lock_timeout = '2s';
+-- Signed payloads stay in hive_group_channels and hive_group_messages.
+CREATE TABLE hive_relay_publish_results (
+  event_id text NOT NULL,
+  relay_url text NOT NULL,
+  permanent_rejections integer NOT NULL DEFAULT 0,
+  attempts bigint NOT NULL DEFAULT 1,
+  last_result text NOT NULL CHECK (last_result IN ('accepted','rejected','timeout','unavailable')),
+  last_attempt_at timestamptz NOT NULL DEFAULT now(),
+  accepted_at timestamptz,
+  PRIMARY KEY (event_id, relay_url)
+);
+
 -- Approval pins both identities. Changing the Nostr key requires a new approval.
 CREATE TABLE hive_relay_approvals (
   account_id text PRIMARY KEY,
@@ -19,13 +32,10 @@ WHERE i.status='active' AND i.visibility='public' AND i.expires_at>now()
     AND (b.account_id=i.account_id OR EXISTS (SELECT FROM account_linked_wallets linked
       WHERE linked.account_id=i.account_id AND linked.wallet_address=ANY(b.wallet_addresses))));
 
+-- NOWAIT prevents even a short queue behind a busy reader. Retry the release later.
+LOCK TABLE hive_group_messages IN ACCESS EXCLUSIVE MODE NOWAIT;
 ALTER TABLE hive_group_messages
   DROP CONSTRAINT hive_group_messages_delivery_state_check,
-  ADD CHECK (delivery_state IN ('pending','delivered','failed')),
+  ADD CONSTRAINT hive_group_messages_delivery_state_check
+    CHECK (delivery_state IN ('pending','delivered','failed')) NOT VALID,
   ADD COLUMN permanent_rejections integer NOT NULL DEFAULT 0;
-
--- Earlier receipt counts include timeouts and unavailable leases. Start a fresh rejection streak.
-ALTER TABLE hive_relay_publish_results ADD COLUMN permanent_rejections integer NOT NULL DEFAULT 0;
-
-CREATE INDEX hive_group_messages_fair_outbox ON hive_group_messages(channel_id,publish_attempts,next_publish_at,id)
-  WHERE delivery_state='pending';

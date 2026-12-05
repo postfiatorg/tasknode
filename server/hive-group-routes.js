@@ -86,10 +86,13 @@ export async function handleHiveGroupRoute({ req, res, url, session, json, readJ
       json(res, 409, { ok: false, error: "hive_group_messages_setup_required", message: "Activate your messaging identity in Messages to join Hive." });
       return true;
     }
+    const needsApproval = requiresHiveApproval(targetChannel.publishRelays);
     const eligible = await query(`SELECT 1 FROM hive_relay_writers WHERE account_id=$1 AND pubkey=$2 AND ($3=false OR vetted)`,
-      [accountId, member.pubkey, requiresHiveApproval(targetChannel.publishRelays)]);
+      [accountId, member.pubkey, needsApproval]);
     if (!eligible.rowCount) {
-      json(res, 403, { ok:false, error:"hive_writer_ineligible", message:"This identity is not approved to post to Hive." });
+      json(res, 403, { ok:false, error:"hive_writer_ineligible", message:needsApproval
+        ? "Contact Hive support from your account with your handle and public Nostr key to check writer approval."
+        : "This signing identity is ineligible. Check your linked wallet or contact Hive support." });
       return true;
     }
     validateHiveGroupEvent(payload.event, { rootId: targetChannel.root_event.id, authorPubkey: member.pubkey });

@@ -12,7 +12,9 @@ trap 'rm -f -- "$tmp"' EXIT
 psql -XAt -v ON_ERROR_STOP=1 -v board="$HIVE_BOARD_PUBKEY" -f "$src/roster.sql" |
   jq -esc --arg board "$HIVE_BOARD_PUBKEY" 'select(length==1) | .[0] |
     select(.board==$board and .authors[$board]>now and .until>now and (.roots|type)=="array")' > "$tmp"
+target=(-a "$RELAY_APP")
+if [[ -n "${RELAY_MACHINE:-}" ]]; then target+=(--machine "$RELAY_MACHINE"); fi
 remote="/data/policy/$(basename "$tmp")"
-trap 'status=$?; rm -f -- "$tmp"; if (( status )); then fly ssh console -a "$RELAY_APP" -C "rm -f $remote" || true; fi; exit "$status"' EXIT
-fly ssh sftp put "$tmp" "$remote" -a "$RELAY_APP" --mode 0644
-fly ssh console -a "$RELAY_APP" -C "mv $remote /data/policy/roster.json"
+trap 'status=$?; rm -f -- "$tmp"; if (( status )); then fly ssh console "${target[@]}" -C "rm -f $remote" || true; fi; exit "$status"' EXIT
+fly ssh sftp put "$tmp" "$remote" "${target[@]}" --mode 0644
+fly ssh console "${target[@]}" -C "mv $remote /data/policy/roster.json"

@@ -118,7 +118,7 @@ test("S5 routing must survive routine deploys using the environment's release fi
 test("B3 only vetted membership feeds admission and roster updates do not deploy", async () => {
   const refresh = await file("refresh-roster.sh");
   assert.doesNotMatch(refresh, /fly deploy|\.well-known|\.sha256/);
-  const roster = await file("roster.sql") + await readFile("server/db/migrations/178_hive_writer_policy.sql","utf8");
+  const roster = await file("roster.sql") + await readFile("server/db/migrations/179_hive_writer_policy.sql","utf8");
   for (const required of ["account_blacklist", "vetted", "expires_at", "nostr_pubkey_hex"]) assert.ok(roster.includes(required));
 });
 
@@ -280,10 +280,10 @@ test("expired lease and frozen relay signal temporary failure", async t => {
 });
 
 test("shared rejection budget survives reconnect and expires", async () => {
-  const {rejectionBudget} = await import("../ops/hive-relay/gateway.mjs");
+  const {sourceBudget} = await import("../ops/hive-relay/gateway.mjs");
   let time = 0;
-  const budget = rejectionBudget(() => time);
-  for (let i=0; i<5; i++) budget.reject("fixture");
+  const budget = sourceBudget(() => time);
+  for (let i=0; i<5; i++) budget.charge("fixture");
   assert.equal(budget.blocked("fixture"), true);
   assert.equal(budget.blocked("another"), false);
   time += 60001;
@@ -407,7 +407,7 @@ test("public room refusals count as policy denials while private sends can wait 
   assert.match(check(reply, true), /^error: temporarily/);
 });
 
-test("subscription controls share a rolling minute and validate CLOSE before forwarding", async () => {
+test("subscription controls have independent rolling minutes and validate CLOSE before forwarding", async () => {
   const { subscriptionAllowance } = await import("../ops/hive-relay/gateway.mjs");
   const unicode = subscriptionAllowance();
   assert.ok(unicode(["CLOSE", "🌍".repeat(64)]));
@@ -418,13 +418,15 @@ test("subscription controls share a rolling minute and validate CLOSE before for
   for (const frame of [["CLOSE"], ["CLOSE", ""], ["CLOSE", 1], ["CLOSE", "x", {}], ["CLOSE", "x".repeat(65)]]) {
     assert.equal(allow(frame), false);
   }
-  assert.ok(allow(["CLOSE", "x".repeat(64)]));
-  time = 30000;
-  for (let i = 1; i < 60; i++) assert.ok(allow(["REQ", "room", { limit: 1 }]));
-  assert.equal(allow(["CLOSE", "room"]), false);
+  for (let i = 0; i < 60; i++) assert.equal(allow(["REQ", "room", {}], 8192), true);
+  assert.equal(allow(["REQ", "room", {}]), "limited");
+  for (let i = 0; i < 120; i++) assert.equal(allow(["CLOSE", "room"]), true);
+  assert.equal(allow(["CLOSE", "room"]), "limited");
   time = 60000;
-  assert.ok(allow(["CLOSE", "room"]));
-  assert.equal(allow(["REQ", "room", {}]), false);
+  assert.equal(allow(["REQ", "room", {}], 8193), false);
+  assert.equal(allow(["REQ", "room", ...Array(9).fill({})]), false);
+  assert.equal(allow(["REQ", "room", {}], 8192), true);
+  assert.equal(allow(["CLOSE", "room"]), true);
 });
 
 test("one network bucket covers a public IPv6 prefix and mapped IPv4 has its IPv4 allowance", async () => {
@@ -541,7 +543,7 @@ test("gateway forwards an ordinary unsubscribe and closes an invalid one locally
   assert.deepEqual(forwarded, [["CLOSE","room"]]);
 });
 
-test("successive inventory batches fit the combined subscription allowance", async t => {
+test("successive inventory batches fit the public REQ allowance", async t => {
   const { RelaySession } = await import("./hive-relay-session.mjs");
   const relay = new WebSocketServer({ host:"127.0.0.1", port:0 });
   await once(relay,"listening");
@@ -556,5 +558,89 @@ test("successive inventory batches fit the combined subscription allowance", asy
   await session.contains([signed(1)]);
   await session.contains([signed(2)]);
   assert.deepEqual(control.slice(0,3).map(item=>item.type), ["REQ","CLOSE","REQ"]);
-  assert.ok(control[2].time - control[1].time >= 2000);
+  assert.ok(control[2].time - control[1].time >= 1000);
+});
+
+async function flyGatewayFixture(t, check) {
+  const { publicGateway } = await import("../ops/hive-relay/gateway.mjs");
+  const backend = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(backend, "listening");
+  backend.on("connection", ws => ws.on("message", raw => {
+    const [type, value] = JSON.parse(raw);
+    if (type === "REQ") ws.send(JSON.stringify(["EOSE", value]));
+    if (type === "EVENT") ws.send(JSON.stringify(["OK", value.id, true, ""]));
+  }));
+  const server = publicGateway({ behindFly: true, check, upstream: "ws://127.0.0.1:" + backend.address().port });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const clients = [];
+  t.after(async () => {
+    for (const ws of [...clients, ...backend.clients]) if (ws.readyState === WebSocket.OPEN) ws.terminate();
+    await Promise.all([server, backend].map(s => new Promise(resolve => s.close(resolve))));
+  });
+  return async address => {
+    const ws = new WebSocket("ws://127.0.0.1:" + server.address().port, { headers: { "fly-client-ip": address } });
+    clients.push(ws);
+    await once(ws, "open");
+    return ws;
+  };
+}
+
+async function response(ws, frame) {
+  const result = once(ws, "message", { signal: AbortSignal.timeout(2000) });
+  ws.send(JSON.stringify(frame));
+  return JSON.parse((await result)[0]);
+}
+
+test("the Fly listener shares IPv6 prefix and mapped IPv4 connection limits", async t => {
+  const connect = await flyGatewayFixture(t, () => "");
+  for (let i = 1; i <= 16; i++) {
+    await connect("2001:db8:1:2::" + i);
+    await connect(i % 2 ? "203.0.113.5" : "::ffff:203.0.113.5");
+  }
+  await assert.rejects(connect("2001:db8:1:2::17"), /429/);
+  await assert.rejects(connect("::ffff:203.0.113.5"), /429/);
+  await connect("2001:db8:1:3::1");
+});
+
+test("policy denials stay with the socket and a restored lease works immediately", async t => {
+  let frozen = false;
+  const connect = await flyGatewayFixture(t, e => frozen ? "error: temporarily frozen" : e.id === "member" ? "" : "blocked: roster");
+  const member = await connect("2001:db8:1:2::1"), neighbor = await connect("2001:db8:1:2::2");
+  assert.deepEqual(await response(member, ["REQ","live",{}]), ["EOSE","live"]);
+  const write = (ws,id) => response(ws, ["EVENT",{id}]);
+  for (let i = 0; i < 5; i++) assert.equal((await write(neighbor,"other"))[3], "blocked: roster");
+  assert.match((await write(neighbor,"other"))[3], /^rate-limited:/);
+  assert.equal((await write(member,"member"))[2], true);
+  frozen = true;
+  for (let i = 0; i < 6; i++) assert.equal((await write(member,"member"))[3], "error: temporarily frozen");
+  frozen = false;
+  assert.equal((await write(member,"member"))[2], true);
+});
+
+test("the mapped IPv4 listener uses the same signature budget across reconnects", async t => {
+  const connect = await flyGatewayFixture(t, event => event.id === "refused" ? "invalid: signature" : "");
+  for (let i = 0; i < 5; i++) {
+    const ws = await connect("203.0.113.5");
+    const closed = once(ws, "close", { signal: AbortSignal.timeout(2000) });
+    ws.send(JSON.stringify(["EVENT",{id:"refused"}]));
+    await closed;
+  }
+  const alias = await connect("::ffff:203.0.113.5");
+  assert.match((await response(alias, ["EVENT",{id:"member"}]))[3], /^rate-limited:/);
+  assert.deepEqual(await response(alias, ["REQ","read",{}]), ["EOSE","read"]);
+  const separate = await connect("203.0.113.6");
+  assert.equal((await response(separate, ["EVENT",{id:"member"}]))[2], true);
+});
+
+test("sixty public queries can close independently and an excess query receives CLOSED", async t => {
+  const connect = await flyGatewayFixture(t, () => "");
+  const ws = await connect("192.0.2.9");
+  for (let i = 0; i < 60; i++) {
+    const id = String(i);
+    assert.deepEqual(await response(ws, ["REQ",id,{}]), ["EOSE",id]);
+    if (i) ws.send(JSON.stringify(["CLOSE",id]));
+  }
+  assert.deepEqual(await response(ws, ["REQ","extra",{}]), ["CLOSED","extra","rate-limited: subscriptions"]);
+  assert.equal((await response(ws, ["EVENT",{id:"member"}]))[2], true);
 });

@@ -1,6 +1,6 @@
 # Moving Hive Chat to a Post Fiat relay
 
-**Keep the public mirrors until an outside reader can recover a whole discussion at the same Post Fiat address after we lose the server.** A relay has two jobs in this move. It must preserve what people have already signed, and it must stop accepting new posts from a member whose access has been withdrawn. The staging rehearsal tests both. The service owner makes a separate production decision after seeing the return trip.
+**Keep the public mirrors until an outside reader can recover a whole discussion at the same Post Fiat address after we lose the server.** A relay has two jobs in this move. It must preserve what people have already signed, and it must stop accepting new posts from a member whose access has been withdrawn. Keep production on Primal, nos.lol and Damus while the release lead measures what those providers retain. Fund a staging rehearsal only if the owner wants a permanent address with enforceable writer admission. The owner decides on production after seeing the return trip and its cost.
 
 ## What moves
 
@@ -20,25 +20,33 @@ If the owner needs only protection against losing one provider, two verified cop
 
 ## Rehearse the change in staging
 
-The release lead and relay operator book two sessions a day apart. Name a membership approver and someone on call. Use test accounts, a staging hostname and three controlled stand-ins for the public services. Keep production on its current routes. Complete each row before making the next change.
+Confirm the two apps share a Fly private network. Verify the permanent DNS records and certificate before placing the hostname in a signed post. The release lead and relay operator book two sessions at least 24 hours apart. Name a membership approver and someone on call. Use test accounts, a staging hostname and three controlled stand-ins for the public services. Keep production on its current routes. Complete each row before making the next change.
 
 | Change | Who checks | Evidence required to continue |
 | --- | --- | --- |
-| Seed the owned store privately | Relay operator | Match the baseline event count and byte size. Replace the volume, restore the independent backup and read the full inventory through the original hostname with an outside client. |
-| Open the relay to writers | Membership approver | Remove an approved account/key pair. Hive must refuse its next post before saving it. Refresh the gateway and verify its next direct write fails on the same open connection. A second approved member must reach Hive’s private listener while public connections are occupied. |
+| Seed the owned store privately | Relay operator | Match the event count and bytes. Restore the independent SQLite backup on a fresh volume with the relay stopped. Install a fresh writer list, start read-only, and read the entire backup and website inventory through the original hostname from outside Fly. |
+| Open the relay to writers | Membership approver | Remove an approved account/key pair. Hive must refuse its next post before saving it. Refresh the gateway and verify its next direct write fails on the same open connection. Set the staging public ceiling to one. Hold its only connection open. A second approved member must post through Hive and see the same reply on both relays. Restore the usual ceiling. |
 | Add a publisher | Release lead | Keep readers on the mirrors. Require the owned relay and at least one mirror to acknowledge a fresh reply, then retrieve it from both. If one required side is down, Hive keeps the same signed reply pending. |
 | Move readers | Release lead | Announce the owned address to independent publishers. Point readers there and keep publishing to both sides for 24 hours. Complete a daily backup and restore, reconcile pending and failed posts and check the full inventory. |
 | Retire the staging mirrors | Relay operator | Publish to owned alone. Check its receipt and read the reply. Then complete the return below, including a post submitted directly to the relay. |
 
 **Writer removal has two clocks.** The website sees the database change immediately. The operator refreshes the gateway after every change, with a scheduled refresh every five minutes as a fallback. If renewals stop, the independent monitor pages ten minutes after the last success. At 25 minutes from issue the gateway’s list expires and all writes stop. Earlier individual expirations take effect sooner. Reads remain available. Stop renewal and verify all three outcomes in staging.
 
-**Recovery has two measurements.** Record when the first reply becomes readable and when the last expected signature is verified. The proposed acceptance limit is 30 minutes from requesting replacement storage through that last check. Record detection time separately. On one local CPU with 1 GB of memory, a fresh volume served all 1,024 signed events from a 1.72 MB backup in 35.5 seconds. This excluded remote transfer and Fly provisioning. The checker spent at least 30.75 seconds between its 16 batches. It checks 64 IDs at a time and spaces requests to fit the gateway’s 60 subscription-control messages per minute. Above 56,256 IDs its waits alone exceed the budget. Qualify a faster check before relying on owned-only at that size. [Recovery verifier](../../scripts/hive-relay-session.mjs)
+**Recovery has two measurements.** Record when the first reply becomes readable and when the last expected signature is verified. The proposed acceptance limit is 30 minutes from requesting replacement storage through that last check. Record detection time separately. On one local CPU with 1 GB of memory, private seeding took 22.9 seconds for 1,024 events, down from 156.7 seconds after removing the public-client pacing on loopback. Restoring a 1.72 MB backup and independently reading all 1,024 signed events took 19.2 seconds. This excluded internet transfer and Fly provisioning. At 64 IDs per read and 1.05 seconds between reads, 100,000 IDs consume over 27 minutes in waits alone. Above that size a 30-minute recovery promise leaves little time to replace the Machine. Measure it on the intended inventory. [Recovery verifier](../../scripts/hive-relay-session.mjs)
 
 ## Return without stranding a reply
 
 1. The lead first gives every Hive reader both routes. From owned-only, keep publishing to owned until every serving instance advertises both. Then switch all publishers to the mirrors.
 2. Once the last publisher moves, the operator stops owned writes and restarts the store to flush it. Export its final events and import direct replies into Hive. Take a fresh database export for website posts too.
-3. Each mirror must return every signed ID from **both** exports. Only then narrow reads, verify once more and remove the temporary settings. If a mirror refuses, retain the volume and both read routes. In the local drill, two stand-ins each returned all ten events, including a direct-only reply. [Operator commands and sign-off record](../../ops/hive-relay/RUNBOOK.md)
+3. Each mirror must return every signed ID from **both** exports. Only then narrow reads, verify once more and remove the temporary settings. If one provider refuses historical replies, retain both read routes. The owner can authorize an explicit list of two mirrors after each returns both complete exports and the outgoing queue is clear. Record which provider refused which IDs. Keep that list across releases until every saved default passes again. A single complete mirror leaves the owned volume and read route in service. In the local drill, two stand-ins each returned all ten events, including a direct-only reply. [Operator commands and sign-off record](../../ops/hive-relay/RUNBOOK.md)
+
+## Keeping the address open
+
+A member who signs up or rotates a key contacts Hive support from their account with their handle and public key. The approver checks the linked wallet, installs the reviewed pair and refreshes the gateway. The proposed commitment is to acknowledge a request within one business hour and complete it within four. Name the approver and backup before advertising those hours. A key removal takes priority over the signup queue.
+
+The operator schedules a daily encrypted backup to independently controlled storage. A separate monitor pages when the newest copy is more than 25 hours old or the roster heartbeat reaches ten minutes. Page on two missed outside reads, an OOM kill, sustained RAM above 85%, or less than half the volume free. SQLite needs room for a second copy. A single-Machine restart interrupts reads and writes. Keep a public mirror readable if that interruption exceeds the service owner's limit.
+
+The runbook gives exact database grants, an app-scoped Fly credential, cron paths and heartbeat transport. It also documents the public gateway limits: 16 connections per source, 60 subscription requests and 120 closes per socket per minute, and a separate private publisher lane. Temporary failures consume no rejection allowance. Five invalid signatures restrict writes from the same address for one minute. An ordinary policy refusal affects only the writer's connection. [Operator procedures](../../ops/hive-relay/RUNBOOK.md)
 
 ## Decide who operates the address
 
@@ -50,12 +58,14 @@ The owner must accept the measured interruption and the loss window. Hive polls 
 
 ## Shipping the web service before moving any room
 
-The release lead can ship this version on the original routes after a clean address audit and a populated migration rehearsal inside the maintenance window. Five defaults change. Their acceptance tests are in the [database smoke](../../scripts/hive-group-smoke.mjs) and [boundary suite](../../scripts/hive-relay-boundaries.test.mjs).
+The release lead can ship this version on the original routes after a clean address audit and a populated migration rehearsal inside the maintenance window. Members need no new approval and the website keeps using the three public relays. If all three are down or refuse an eligible reply, Hive keeps its signed ID and retries every 15 seconds indefinitely.
 
-| Default | Why it can ship |
+| What changes now | Why it applies to today's rooms |
 | --- | --- |
-| Database upgrade | The test preserved old posts and receipts, initialized refusal counts to zero and left approvals empty. An idle PostgreSQL 16 upgrade of 100,000 rows took 0.136 seconds. Check lock waits on the intended workload. |
-| Membership | An ordinary member posted without approval. API and import tests rejected active account and linked-wallet blacklists and a signing identity tied to a former wallet. |
-| Failed sends | Transient failures retried the same signed reply. Three consecutive definitive legacy refusals stopped retries, and loss of eligibility stopped them immediately. The sender saw the failure, others could not see the post and a duplicate returned 409. |
-| Bad room addresses | Other rooms kept working. Tests removed the last read or publish address in turn. Member, governance and board posts all stopped before a message was saved. |
-| Public transport | With both private settings absent, startup tests selected the three original destinations with owned approval and history repair off. |
+| Account and wallet eligibility | Hive refuses posts and imports from blacklisted accounts or a signing identity disconnected from its linked wallet. If an author loses eligibility while a reply waits, only its sender sees the stopped-delivery notice. |
+| Expiring posts | The website keeps a permanent feed, so it declines external posts that ask to disappear. Hive's composer already creates durable posts. |
+| Sending twice | The first sender reserves 15 seconds for delivery. A repeated submission returns the current status. A repeated import preserves the original sequence and delivery address. |
+| Room addresses | Hide unsafe addresses, check DNS before dialing and refuse posts when either required route is missing. A governance post cannot accidentally land in the main room. A broken room can retry without suspending the others. Blank routing overrides stop startup. |
+| Database | Migration 179 gives up immediately on a busy message table. Migration 180 validates old rows and builds the index concurrently. For reversal, stop writers and run the tested script that archives failed rows before the old worker starts. |
+
+Individual relay receipts, four-at-a-time retry batches, backoff up to 64 minutes and a stop after six definitive refusals start only when the owned publisher participates. The PR description lists the decisions for the default release. The service owner signs the measured copy counts, recovery time, potential loss of direct posts and staffed first-year cost before proposing production cutover.

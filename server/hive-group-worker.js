@@ -13,6 +13,10 @@ let timer;
 let running = false;
 let botRunning = null;
 
+function publishWithoutReceipts(event, relays, readRelays) {
+  return publishHiveEvent(event, relays, { readRelays });
+}
+
 async function publishAndRecord(event, relays, readRelays = relays) {
   return publishHiveEvent(event, relays, {
     readRelays,
@@ -29,21 +33,23 @@ async function publishAndRecord(event, relays, readRelays = relays) {
   });
 }
 
-export async function deliverHiveGroupMessage(row, channel, { publish = publishAndRecord, env = process.env } = {}) {
+export async function deliverHiveGroupMessage(row, channel, { publish, env = process.env } = {}) {
+  const targets = channel.publishRelays ?? channel.relays;
+  const owned = requiresHiveApproval(targets, env);
+  publish ??= owned ? publishAndRecord : publishWithoutReceipts;
   try {
-    const relay = await publish(row.event_json, channel.publishRelays ?? channel.relays, channel.relays);
+    const relay = await publish(row.event_json, targets, channel.relays);
     return await markHiveGroupDelivered(row.id, relay);
   } catch (error) {
-    const permanent = error.permanent === true;
+    const permanent = owned && error.permanent === true;
     // A new database approval can precede the next five-minute gateway refresh.
     // Six attempts span at least 15+30+60+120+240 seconds on an owned route.
-    const refusalLimit = requiresHiveApproval(channel.publishRelays ?? channel.relays, env) ? 6 : 3;
     const result = await query(`UPDATE hive_group_messages SET publish_attempts=publish_attempts+1,
       permanent_rejections=CASE WHEN $2 THEN permanent_rejections+1 ELSE 0 END,
-      delivery_state=CASE WHEN $2 AND permanent_rejections+1 >= $3 THEN 'failed' ELSE 'pending' END,
-      next_publish_at=now()+interval '15 seconds' * (2 ^ least(publish_attempts,8))
+      delivery_state=CASE WHEN $2 AND permanent_rejections+1 >= 6 THEN 'failed' ELSE 'pending' END,
+      next_publish_at=now()+interval '15 seconds' * CASE WHEN $3 THEN (2 ^ least(publish_attempts,8)) ELSE 1 END
       WHERE id=$1 AND delivery_state='pending' AND publish_attempts=$4 RETURNING *`,
-    [row.id, permanent, refusalLimit, row.publish_attempts]);
+    [row.id, permanent, owned, row.publish_attempts]);
     return result.rows[0] || (await query("SELECT * FROM hive_group_messages WHERE id=$1", [row.id])).rows[0] || row;
   }
 }
@@ -110,9 +116,9 @@ export function relaySyncSinceForChannel(channel, latestDeliveredUnixSec = 0) {
 // bounded pages even when every event in the first page is permanently refused.
 const repairCursor = new Map();
 const pageSize = 32;
-export async function publishBatch(items, send) {
-  for (let i = 0; i < items.length; i += 4) {
-    await Promise.all(items.slice(i, i + 4).map(send));
+export async function publishBatch(items, send, concurrency = 4) {
+  for (let i = 0; i < items.length; i += concurrency) {
+    await Promise.all(items.slice(i, i + concurrency).map(send));
   }
 }
 
@@ -154,7 +160,7 @@ async function repairPrimaryCopies(channel, publish, profile) {
   });
 }
 
-async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, repairPrimary, profile, env }) {
+async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, repairPrimary, profile, env, owned }) {
   if (!channel.published_at) {
     try {
       const targets = channel.publishRelays ?? channel.relays;
@@ -165,14 +171,15 @@ async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, r
       // Keep the root queued. A single room must not suspend every other room's retries.
     }
   }
-  const pending = await query("SELECT * FROM hive_group_messages WHERE channel_id=$1 AND delivery_state='pending' AND next_publish_at<=now() ORDER BY publish_attempts, next_publish_at, id LIMIT 20", [channel.id]);
+  const order = owned ? "publish_attempts, next_publish_at, id" : "created_at, id";
+  const pending = await query(`SELECT * FROM hive_group_messages WHERE channel_id=$1 AND delivery_state='pending' AND next_publish_at<=now() ORDER BY ${order} LIMIT 20`, [channel.id]);
   await publishBatch(pending.rows, async row => {
     if (!members.some(m => m.pubkey === row.author_pubkey && (m.bot ? m.pubkey === channel.bot_pubkey : m.accountId === row.account_id))) {
       await query("UPDATE hive_group_messages SET delivery_state='failed' WHERE id=$1 AND delivery_state='pending'", [row.id]);
       return;
     }
     await deliverHiveGroupMessage(row, channel, { publish, env });
-  });
+  }, owned ? 4 : 20);
   if (repairPrimary) await repairPrimaryCopies(channel, publish, profile);
   if (channel.status === "closed") return 0;
   const recent = Number((await query("SELECT COALESCE(max((event_json->>'created_at')::bigint),0) AS latest FROM hive_group_messages WHERE channel_id=$1 AND delivery_state='delivered'", [channel.id])).rows[0].latest);
@@ -196,7 +203,6 @@ async function syncSingleHiveChannel({ channel, members, publish, fetchEvents, r
 
 export async function runHiveGroupWorkerOnce({ env = process.env, deps = {}, waitForBot = true } = {}) {
   const channel = await ensureHiveGroupChannel(env);
-  const publish = deps.publish || publishAndRecord;
   const fetchEvents = deps.fetchEvents || fetchHiveRelayEvents;
   const members = await hiveGroupMembers();
   const writers = (await query("SELECT account_id, pubkey, vetted FROM hive_relay_writers")).rows;
@@ -220,8 +226,8 @@ export async function runHiveGroupWorkerOnce({ env = process.env, deps = {}, wai
     if (!room.relays.length || !room.publishRelays.length) continue;
     if (room.status !== "active" && !(repairPrimary && room.status === "closed" &&
         Date.parse(room.closed_at || room.created_at) >= Date.now() - 7 * 86400000)) continue;
-    imported += await syncSingleHiveChannel({ channel: room, members:roomMembers, publish, fetchEvents, repairPrimary, env,
-      profile: profiles.get(room.bot_pubkey) });
+    imported += await syncSingleHiveChannel({ channel: room, members:roomMembers, publish: deps.publish || (vettedOnly ? publishAndRecord : publishWithoutReceipts), fetchEvents, repairPrimary, env,
+      owned: vettedOnly, profile: vettedOnly ? profiles.get(room.bot_pubkey) : room.metadata_event });
   }
   let bot = { processed: false };
   if (channel.relays.length && channel.publishRelays.length && (inferenceConfigured(env) || deps.decide)) {
