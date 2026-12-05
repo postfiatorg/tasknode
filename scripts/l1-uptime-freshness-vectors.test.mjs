@@ -39,9 +39,10 @@ function overlay(entry) {
 function bundle(vector) {
   const pool = vectors.attestations;
   const feed = structuredClone(fixture);
+  const windowStartDay = Date.parse(feed.window_spec.window_start) / 86400000;
   feed.generated_at = Object.hasOwn(vector, "generated_at") ? vector.generated_at : vector.now;
   feed.observer_attestations = vector.attestations.map(name => overlay(pool[name]));
-  feed.validators = reconcile(vector.served_from.map(name => overlay(pool[name]))).rows;
+  feed.validators = reconcile(vector.served_from.map(name => overlay(pool[name])), undefined, windowStartDay).rows;
   return feed;
 }
 
@@ -63,7 +64,7 @@ test("the vectors file is the one copied from postfiatl1v2", () => {
   assert.equal(vectors.schema, "postfiat-validator-uptime-v1.freshness-vectors");
   assert.equal(vectors.fixture, "postfiat-validator-uptime-v1.fixture.json");
   assert.equal(vectors.keyset, "postfiat-observer-keyset-v1.fixture.json");
-  assert.equal(vectors.vectors.length, 39);
+  assert.equal(vectors.vectors.length, 42);
 });
 
 for (const vector of vectors.vectors) {
@@ -117,7 +118,11 @@ test("a stale observer that is also unsound is not let back in by the served arr
   feed.observer_attestations[0].signature_hex = "00".repeat(3309);
   assert.throws(() => verifyUptimeFeed(feed, { keyset, now: new Date(vector.now) }), FeedRejected);
   // Served without it, the two fresh observers carry the feed.
-  feed.validators = reconcile(feed.observer_attestations.slice(1)).rows;
+  feed.validators = reconcile(
+    feed.observer_attestations.slice(1),
+    undefined,
+    Date.parse(feed.window_spec.window_start) / 86400000,
+  ).rows;
   const result = verifyUptimeFeed(feed, { keyset, now: new Date(vector.now) });
   assert.equal(result.indeterminate, false);
   assert.match(result.rejectedObservers["observer-us-east-1"], /signature does not verify/);
