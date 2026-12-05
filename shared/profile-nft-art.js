@@ -1,8 +1,5 @@
-export const PROFILE_NFT_TITLE = "Profile Pic NFT";
-export const PROFILE_NFT_CREATURES = Object.freeze([
-  "Civilian", "Recruit", "Trooper", "Shock Trooper", "Heavy", "Endurance Unit",
-  "Overwatch", "Architect", "Commander", "Replicator", "Legion", "Sovereign",
-]);
+export { PROFILE_NFT_TITLE, PROFILE_NFT_CREATURES } from "./profile-nft-labels.js";
+
 export const PROFILE_NFT_ART_VERSION = "pft-operator-v2";
 // OpenAI Images model for the isolated renderer. GPT Image 2.5 Sunburst
 // (2026-09-08) is the premium/edit-precision variant; Flare is the fast one.

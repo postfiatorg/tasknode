@@ -1,6 +1,7 @@
 import { ExpandableProfileImage } from "./ExpandableProfileImage.jsx";
-import { ProfilePortrait, ProfileArtTraits } from "./ProfilePortrait.jsx";
-import { PROFILE_NFT_TITLE } from "../../../shared/profile-nft-art.js";
+import { ProfilePortrait } from "./ProfilePortrait.jsx";
+import { ProfileArtTraits } from "./ProfileArtTraits.jsx";
+import { PROFILE_NFT_TITLE } from "../../../shared/profile-nft-labels.js";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Bot,

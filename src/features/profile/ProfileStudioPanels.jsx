@@ -1,6 +1,6 @@
 import { ExpandableProfileImage } from "./ExpandableProfileImage.jsx";
-import { ProfileArtTraits } from "./ProfilePortrait.jsx";
-import { PROFILE_NFT_TITLE } from "../../../shared/profile-nft-art.js";
+import { ProfileArtTraits } from "./ProfileArtTraits.jsx";
+import { PROFILE_NFT_TITLE } from "../../../shared/profile-nft-labels.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { requestJson } from "../../api";
 import { profileNftImageCandidates } from "./profile-nft-images.js";
