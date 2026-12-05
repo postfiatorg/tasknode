@@ -1,6 +1,7 @@
-// The uptime feed's enforcement against a real Postgres: migration 171, the
-// refresh, suspension and restoration of a binding, the research keys, the
-// dashboard, and the block on new bindings.
+// The uptime feed's enforcement against a real Postgres: migrations 171 and
+// 181, the refresh, suspension and restoration of a binding, the research
+// keys, the dashboard, the block on new bindings, and a validator the latest
+// read gives no row.
 //
 //   DATABASE_URL=... TASKNODE_DATABASE_ENABLED=true node scripts/l1-validator-access-postgres-smoke.mjs
 import assert from "node:assert/strict";
@@ -8,11 +9,13 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { closePool, query } from "../server/db/pool.js";
 import { migrateDatabase } from "../server/db/migrate.js";
-import { l1FeedState, refreshL1ValidatorAccess, requireFeedForNewBinding } from "../server/l1-validator-access.js";
+import { creditFromFeedRow, l1AccessRow, l1FeedState, refreshL1ValidatorAccess, requireFeedForNewBinding,
+  rowIsCurrent } from "../server/l1-validator-access.js";
 import { grantL1ValidatorReward } from "../server/l1-validator-rewards.js";
+import { runValidatorRewards } from "../server/validator-rewards.js";
 import { finishValidatorConnect, issueValidatorConnect, validatorConnectChallenge } from "../server/repositories/validator-connect.js";
 import { l1Fixture } from "./fixtures/l1-validator-fixture.mjs";
-import { hasValidatorBinding, listValidatorBindings } from "../server/repositories/validator-bindings.js";
+import { hasValidatorBinding, listValidatorBindings, revokeValidatorBinding } from "../server/repositories/validator-bindings.js";
 import { authenticateResearchKey, createResearchKey } from "../server/repositories/research-gateway.js";
 import { accountMeetsTier } from "../server/index-viewer-routes.js";
 import { validatorDashboard } from "../server/validator-dashboard.js";
@@ -96,7 +99,7 @@ assert.equal(await hasValidatorBinding(healthy), true);
 // were accepted a minute ago. Existing access stays.
 const indeterminate = error => error.status === 503 && error.message === "l1_uptime_feed_indeterminate";
 const minute = new Date(now.getTime() + 60000), two = new Date(now.getTime() + 120000);
-Object.assign(process.env, env(true));
+Object.assign(process.env, env(true), { TASKNODE_VALIDATOR_REWARDS_ENABLED: "true" });
 const registry = l1Fixture(two).registry;
 registry.validators[0].validator_id = "validator-0"; registry.validators[0].ml_dsa_public_key = keyOf("validator-0");
 registry.source_heights[0].validator_id = "validator-0"; registry.latest_commit.precommit_signers[0] = "validator-0";
@@ -109,12 +112,17 @@ assert.equal(result.status, "feed_unavailable");
 assert.equal((await l1FeedState(keyset.keyset_id)).status, "feed_unavailable");
 await assert.rejects(requireFeedForNewBinding({ env: env(true), now: minute }), indeterminate);
 assert.equal(await grant(minute), false, "no credit after a failed read");
+const deferredRun = await runValidatorRewards({ accountId: healthy, month: "2026-11", dryRun: false, now: minute }, { registryOptions });
+assert.deepEqual([deferredRun.granted, deferredRun.report[0].deferred, deferredRun.report[0].eligibilityReason], [0, true, "feed_indeterminate"]);
 assert.deepEqual(await access(healthy), open);
 assert.deepEqual(await access(revoked), shut);
-// The next good read allows them again. The credit is granted once.
+// The next good read allows them again. The delayed credit is granted once.
 assert.equal((await refresh(true, two)).status, "applied");
 await requireFeedForNewBinding({ env: env(true), now: two });
-assert.equal(await grant(two), true, "credit on a current, verified feed");
+const retriedRun = await runValidatorRewards({ accountId: healthy, month: "2026-11", dryRun: false, now: two }, { registryOptions });
+assert.deepEqual([retriedRun.granted, retriedRun.report[0].deferred], [1, false]);
+const repeatRun = await runValidatorRewards({ accountId: healthy, month: "2026-11", dryRun: false, now: two }, { registryOptions });
+assert.deepEqual([repeatRun.granted, repeatRun.report[0].alreadyGranted, repeatRun.report[0].deferred], [0, true, false]);
 assert.equal(await grant(two), false, "once a month");
 // A suspended binding earns nothing, even with an eligible row in the table.
 await query(`DELETE FROM l1_validator_reward_grants WHERE account_id=$1`, [healthy]);
@@ -144,19 +152,81 @@ proof.registry.validators[0].validator_id = fixtureId; proof.registry.source_hei
 proof.registry.latest_commit.precommit_signers[0] = fixtureId;
 const proofOptions = { now: real, fetchImpl: async () => new Response(JSON.stringify(proof.registry)) };
 await forget();
-await query(`INSERT INTO l1_uptime_feed_state(keyset_id,status,decided_at) VALUES($1,'applied',now())`, [keyset.keyset_id]);
+// One read at the real time: the decision and the row it gave carry the same instant.
+await query(`INSERT INTO l1_uptime_feed_state(keyset_id,status,decided_at) VALUES($1,'applied',$2)`, [keyset.keyset_id, real.toISOString()]);
 await query(`UPDATE l1_uptime_feed_observers SET last_observed_at=$2 WHERE keyset_id=$1`, [keyset.keyset_id, real.toISOString()]);
-await query(`INSERT INTO l1_validator_access SELECT network,chain_id,$1,$2,access_state,access_state_reason,finance_hub_access,
+await query(`INSERT INTO l1_validator_access(network,chain_id,validator_id,ml_dsa_public_key,access_state,access_state_reason,
+  finance_hub_access,research_api_keys_active,reward_eligible,removal_proposal_eligible,observed_days,mean_daily_participation_bps,
+  consecutive_passing_days,grace_started_at,grace_expires_at,window_end,source_observer_id,agreeing_observer_ids,feed_observed_at,
+  has_current_row,current_read_at)
+  SELECT network,chain_id,$1,$2,access_state,access_state_reason,finance_hub_access,
   research_api_keys_active,reward_eligible,removal_proposal_eligible,observed_days,mean_daily_participation_bps,consecutive_passing_days,
-  grace_started_at,grace_expires_at,window_end,source_observer_id,agreeing_observer_ids,feed_observed_at
-  FROM l1_validator_access WHERE chain_id=$3 AND validator_id='validator-4'`, [fixtureId, proof.publicKey, keyset.chain.chain_id]);
+  grace_started_at,grace_expires_at,window_end,source_observer_id,agreeing_observer_ids,feed_observed_at,true,$4
+  FROM l1_validator_access WHERE chain_id=$3 AND validator_id='validator-4'`, [fixtureId, proof.publicKey, keyset.chain.chain_id, real.toISOString()]);
 const token = await issueValidatorConnect(newcomer);
 const { challenge: connectChallenge } = await validatorConnectChallenge(token.token);
 await finishValidatorConnect({ token: token.token, network: "l1-devnet", validatorId: fixtureId, mlDsaPublicKey: proof.publicKey,
   signature: proof.sign(connectChallenge) }, { registryOptions: proofOptions });
 assert.equal((await listValidatorBindings(newcomer)).length, 1);
 assert.equal(await hasValidatorBinding(newcomer), false, "bound, and suspended from the start");
+
+// 8. The next accepted read gives that revoked validator no row (it is not in
+// the feed). Its row is kept and marked, nobody is revoked or restored, and it
+// opens nothing new: no credit, and no new binding even after an unbind.
+await forget();
+await query(`DELETE FROM l1_uptime_feed_observers WHERE keyset_id=$1`, [keyset.keyset_id]);
+result = await refresh(true);
+assert.equal(result.status, "applied");
+assert.deepEqual(result.withoutCurrentRow, [fixtureId]);
+assert.deepEqual([result.suspended, result.restored], [[], []]);
+const flags = async () => Object.fromEntries((await query(`SELECT validator_id,has_current_row,current_read_at,access_state
+  FROM l1_validator_access WHERE chain_id=$1 AND validator_id = ANY($2::text[])`, [keyset.chain.chain_id, ["validator-0", fixtureId]]))
+  .rows.map(row => [row.validator_id, [row.has_current_row, row.current_read_at.toISOString(), row.access_state]]));
+assert.deepEqual(await flags(), { "validator-0": [true, now.toISOString(), "active"], [fixtureId]: [false, now.toISOString(), "revoked"] });
+const fixtureBinding = (await listValidatorBindings(newcomer))[0];
+assert.equal(await hasValidatorBinding(newcomer), false, "still suspended: not restored by a read without a row");
+const fixtureRow = await l1AccessRow(fixtureBinding);
+assert.deepEqual(creditFromFeedRow(fixtureRow, minute, await l1FeedState(keyset.keyset_id)), { eligible: false, reason: "observers_disagree" });
+assert.equal(rowIsCurrent(await l1AccessRow(healthyBinding), await l1FeedState(keyset.keyset_id)), true, "a current row read back from Postgres");
+const told = (await validatorDashboard(newcomer, { participation: async () => null, reports: async () => [] })).bindings[0].access;
+assert.deepEqual([told.current, told.agreement, told.suspended], [false, false, true]);
+assert.match(told.message, /do not currently agree/);
+// A later read that is indeterminate clears no flag.
+assert.equal((await refresh(true, later)).status, "indeterminate");
+assert.deepEqual(await flags(), { "validator-0": [true, now.toISOString(), "active"], [fixtureId]: [false, now.toISOString(), "revoked"] });
+// Moved to the real time, as one read: the global gate would pass, the validator's own does not.
+await query(`UPDATE l1_uptime_feed_state SET status='applied', decided_at=$2 WHERE keyset_id=$1`, [keyset.keyset_id, real.toISOString()]);
+await query(`UPDATE l1_uptime_feed_observers SET last_observed_at=$2 WHERE keyset_id=$1`, [keyset.keyset_id, real.toISOString()]);
+await query(`UPDATE l1_validator_access SET current_read_at=$2 WHERE chain_id=$1`, [keyset.chain.chain_id, real.toISOString()]);
+await revokeValidatorBinding(newcomer, fixtureBinding.id);
+const again = await issueValidatorConnect(newcomer);
+const { challenge: againChallenge } = await validatorConnectChallenge(again.token);
+await assert.rejects(finishValidatorConnect({ token: again.token, network: "l1-devnet", validatorId: fixtureId,
+  mlDsaPublicKey: proof.publicKey, signature: proof.sign(againChallenge) }, { registryOptions: proofOptions }),
+error => error.status === 503 && error.message === "l1_validator_observers_disagree");
+assert.equal((await listValidatorBindings(newcomer)).length, 0, "a revoked validator is not re-bound while the observers disagree");
+// A row written by code from before migration 181 gets the defaults, and is not current.
 await query(`DELETE FROM l1_validator_access WHERE validator_id=$1`, [fixtureId]);
+await query(`INSERT INTO l1_validator_access(network,chain_id,validator_id,ml_dsa_public_key,access_state,access_state_reason,
+  finance_hub_access,research_api_keys_active,reward_eligible,removal_proposal_eligible,observed_days,mean_daily_participation_bps,
+  consecutive_passing_days,grace_started_at,grace_expires_at,window_end,source_observer_id,agreeing_observer_ids,feed_observed_at)
+  SELECT network,chain_id,$1,$2,access_state,access_state_reason,finance_hub_access,
+  research_api_keys_active,reward_eligible,removal_proposal_eligible,observed_days,mean_daily_participation_bps,consecutive_passing_days,
+  grace_started_at,grace_expires_at,window_end,source_observer_id,agreeing_observer_ids,feed_observed_at
+  FROM l1_validator_access WHERE chain_id=$3 AND validator_id='validator-4'`, [fixtureId, proof.publicKey, keyset.chain.chain_id]);
+const legacy = (await query(`SELECT * FROM l1_validator_access WHERE validator_id=$1`, [fixtureId])).rows[0];
+assert.deepEqual([legacy.has_current_row, legacy.current_read_at], [true, null]);
+assert.equal(rowIsCurrent(legacy, await l1FeedState(keyset.keyset_id)), false);
+await query(`DELETE FROM l1_validator_access WHERE validator_id=$1`, [fixtureId]);
+
+// 9. A validator the feed has never named can still bind, and binds suspended
+// when there is no current row.
+const unseen = await issueValidatorConnect(newcomer);
+const { challenge: unseenChallenge } = await validatorConnectChallenge(unseen.token);
+await finishValidatorConnect({ token: unseen.token, network: "l1-devnet", validatorId: fixtureId,
+  mlDsaPublicKey: proof.publicKey, signature: proof.sign(unseenChallenge) }, { registryOptions: proofOptions });
+assert.equal((await listValidatorBindings(newcomer)).length, 1);
+assert.equal(await hasValidatorBinding(newcomer), false, "unseen validator binds suspended without a current row");
 
 await query(`UPDATE validator_bindings SET revoked_at=now() WHERE account_id = ANY($1::text[])`, [[healthy, lapsed, revoked, mixed, newcomer]]);
 for (const table of ["l1_validator_reward_grants", "billing_ledger_entries", "validator_connect_tokens"]) {
@@ -165,4 +235,4 @@ for (const table of ["l1_validator_reward_grants", "billing_ledger_entries", "va
 await query(`DELETE FROM l1_uptime_feed_observers WHERE keyset_id=$1`, [keyset.keyset_id]);
 await forget();
 await closePool();
-console.log("l1-validator-access-postgres-smoke ok: rows stored without enforcement, revoked suspended with its research keys, grace keeps access, restore, two bindings of one account settled before its keys, a failed read stops new bindings and credit at once, credit once and never for a suspended binding, overtaken read not applied, replay refused, a revoked validator bound suspended");
+console.log("l1-validator-access-postgres-smoke ok: rows stored without enforcement, revoked suspended with its research keys, grace keeps access, restore, two bindings of one account settled before its keys, a failed read stops new bindings and delays credit until recovery, credit once and never for a suspended binding, overtaken read not applied, replay refused, a revoked or unseen validator bound suspended, a validator without a row kept, marked, not re-bound and paid nothing");

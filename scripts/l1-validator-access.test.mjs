@@ -48,10 +48,13 @@ test("the credit follows a fresh row and nothing else", () => {
   assert.deepEqual(creditFromFeedRow(row("validator-0"), new Date(now.getTime() + 3700000)), { eligible: false, reason: "feed_stale" });
   // The latest read decides. A good row from before a failed read grants nothing.
   const decided = status => ({ status, decided_at: "2026-11-27T01:40:30Z" });
-  assert.deepEqual(creditFromFeedRow(row("validator-0"), now, decided("applied")), { eligible: true, reason: "eligible" });
+  const current = id => ({ ...row(id), has_current_row: true, current_read_at: "2026-11-27T01:40:30Z" });
+  assert.deepEqual(creditFromFeedRow(current("validator-0"), now, decided("applied")), { eligible: true, reason: "eligible" });
   for (const state of [decided("indeterminate"), decided("feed_rejected"), decided("feed_unavailable"), null]) {
-    assert.deepEqual(creditFromFeedRow(row("validator-0"), now, state), { eligible: false, reason: "feed_indeterminate" });
+    assert.deepEqual(creditFromFeedRow(current("validator-0"), now, state), { eligible: false, reason: "feed_indeterminate" });
   }
+  // A row written before migration 181 has no read time: not current until the next read.
+  assert.deepEqual(creditFromFeedRow(row("validator-0"), now, decided("applied")), { eligible: false, reason: "feed_row_not_current" });
 });
 
 test("the latest read decides whether a new action is allowed", () => {
