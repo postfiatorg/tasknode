@@ -1,0 +1,53 @@
+id = "documents-and-prompts"
+title = "Documents and prompts"
+kind = "feature"
+core = false
+visibility = "community"
+owner = "@goodalexander"
+summary = "Document folders, editor, prompt history, recovery and device access."
+depends_on = []
+tasks = []
+
+[spec]
+path = "docs/wiki/surfaces/docs.md"
+
+[assurance]
+required = []
+
+[code]
+paths = [
+  "docs/prompts-sprint",
+  "docs/public-help-manifest.json",
+  "docs/wiki/operations/prompts-sprint-phase0.md",
+  "docs/wiki/surfaces/docs.md",
+  "prompts/docs",
+  "scripts/docs-assistant-limits-smoke.mjs",
+  "scripts/docs-chat-history-smoke.mjs",
+  "scripts/docs-folders-smoke.mjs",
+  "scripts/prompt-assistant-smoke.mjs",
+  "scripts/prompt-boundary-check.mjs",
+  "scripts/prompt-deletion-smoke.mjs",
+  "scripts/prompt-device-smoke.mjs",
+  "scripts/prompt-history-smoke.mjs",
+  "scripts/prompt-pad-smoke.mjs",
+  "scripts/prompt-recovery-smoke.mjs",
+  "scripts/prompt-stats-smoke.mjs",
+  "scripts/prompts-local-acceptance.mjs",
+  "scripts/prompts-review-browser.mjs",
+  "server/db/migrations/133_docs_library_folders.sql",
+  "server/db/migrations/160_prompt_documents.sql",
+  "server/db/migrations/161_prompt_devices.sql",
+  "server/db/migrations/162_prompt_history_erasure.sql",
+  "server/docs-odv.js",
+  "server/prompt-routes.js",
+  "server/repositories/docs-library.js",
+  "server/repositories/prompt-devices.js",
+  "server/repositories/prompt-documents.js",
+  "server/repositories/prompt-history.js",
+  "src/features/docs",
+  "src/features/docs-library",
+]
+
+[[verification]]
+path = "scripts/prompt-history-smoke.mjs"
+kind = "test"

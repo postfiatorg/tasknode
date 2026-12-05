@@ -18,6 +18,10 @@
   },
   "prefixes": [
     {
+      "prefix": "scripts/test-check-superstructure.py",
+      "maxLines": 4113
+    },
+    {
       "prefix": "src/",
       "maxLines": 1500
     },
