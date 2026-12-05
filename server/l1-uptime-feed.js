@@ -16,6 +16,8 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 export const FEED_SCHEMA = "postfiat-validator-uptime-v1";
 export const KEYSET_SCHEMA = "postfiat.observer_keyset.v1";
 export const SIGNING_CONTEXT = "postfiat-l1-v2/validator-uptime-feed/v1";
+export const METRIC_VERSION_V1 = "accepted-votes-observer-brackets-v1";
+export const METRIC_VERSION_V2 = "accepted-votes-observer-brackets-v2";
 const HORIZON_DAYS = 30;
 const MIN_OBSERVED_DAYS = 25;
 const THRESHOLD_BPS = 9500;
@@ -32,17 +34,21 @@ const QUORUM_POLICY = Object.freeze({
   indeterminate_behavior: "block_new_bindings_and_credits_preserve_existing_access",
 });
 const WINDOW_SPEC = Object.freeze({
-  metric_version: "accepted-votes-observer-brackets-v1", time_basis: "observer_brackets",
+  time_basis: "observer_brackets",
   max_observation_gap_seconds: 900, evaluation_horizon_days: HORIZON_DAYS, min_observed_days: MIN_OBSERVED_DAYS,
   liveness_threshold_bps: THRESHOLD_BPS, grace_period_days: GRACE_DAYS, recovery_consecutive_days: 3,
 });
-const CREDIT_SOURCES = ["precommit_certificate", "prepare_certificate", "proposer_vote_record"];
+const CREDIT_SOURCES_BY_METRIC = Object.freeze({
+  [METRIC_VERSION_V1]: Object.freeze(["precommit_certificate", "prepare_certificate", "proposer_vote_record"]),
+  [METRIC_VERSION_V2]: Object.freeze(["precommit_certificate", "prepare_certificate", "block_certificate", "late_vote_on_chain"]),
+});
 const CLAIM_KEYS = ["validator_id", "ml_dsa_public_key", "registry_active", "access_state", "access_state_reason",
   "first_active_date", "ramp_in_active", "observed_days", "mean_daily_participation_bps", "consecutive_passing_days",
   "liveness_met", "grace_started_at", "grace_expires_at", "recovery_floor_date", "removal_proposal_eligible",
   "reward_eligible", "finance_hub_access", "research_api_keys_active", "days"];
 const ROW_KEYS = [...CLAIM_KEYS, "source_observer_id", "agreeing_observer_ids"];
-const DAY_KEYS = ["date", "complete", "from_height", "to_height", "committed_blocks", "signed_blocks", "participation_bps"];
+const DAY_KEYS_V1 = ["date", "complete", "from_height", "to_height", "committed_blocks", "signed_blocks", "participation_bps"];
+const DAY_KEYS_V2 = [...DAY_KEYS_V1, "on_time_blocks"];
 const ATTESTATION_KEYS = ["observer_id", "region", "operator_group", "observed_at", "committee_epoch", "finalized_height",
   "finalized_block_hash", "registry_root", "validator_claims", "claim_digest_sha256", "algorithm_id", "public_key_hex",
   "signature_hex"];
@@ -203,14 +209,20 @@ function checkRow(row, windowStartDay, windowEndDay) {
   let expectedDay = firstDay === null ? windowEndDay : Math.max(firstDay, windowStartDay);
   let lastTo = 0;
   for (const day of row.days) {
-    exactKeys(day, DAY_KEYS, "a day");
+    if (!isObject(day)) fail("malformed day");
+    const hasOnTime = Object.hasOwn(day, "on_time_blocks");
+    exactKeys(day, hasOnTime ? DAY_KEYS_V2 : DAY_KEYS_V1, "a day");
     if (parseDate(day.date) === null) throw new Error(notADate(day.date));
     if (parseDate(day.date) !== expectedDay || expectedDay >= windowEndDay) {
       fail("days must list every window day from first_active_date, once, in order");
     }
     expectedDay += 1;
-    if (typeof day.complete !== "boolean" || !count(day.committed_blocks) || !count(day.signed_blocks)) fail(`${day.date}: malformed day`);
+    if (typeof day.complete !== "boolean" || !count(day.committed_blocks) || !count(day.signed_blocks) ||
+        (hasOnTime && !count(day.on_time_blocks))) {
+      fail(`${day.date}: malformed day`);
+    }
     if (day.signed_blocks > day.committed_blocks) fail(`${day.date}: signed_blocks exceeds committed_blocks`);
+    if (hasOnTime && day.on_time_blocks > day.signed_blocks) fail(`${day.date}: on_time_blocks exceeds signed_blocks`);
     if ((day.from_height === null) !== (day.to_height === null)) fail(`${day.date}: from_height and to_height are set together`);
     if (day.from_height === null) {
       if (day.committed_blocks !== 0) fail(`${day.date}: blocks without a height range`);
@@ -267,6 +279,7 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
   if (!Array.isArray(claims) || !claims.length || !count(attestation.finalized_height) || attestation.finalized_height < 1) {
     fail("an attestation names a finalized height and at least one validator");
   }
+  const isV2 = feed.window_spec.metric_version === METRIC_VERSION_V2;
   const keys = new Set();
   claims.forEach((claim, index) => {
     if (!isObject(claim) || typeof claim.validator_id !== "string" ||
@@ -276,6 +289,9 @@ function checkAttestation(feed, attestation, pinned, windowStartDay, windowEndDa
     if (keys.has(claim.ml_dsa_public_key)) fail("two validators share one key");
     keys.add(claim.ml_dsa_public_key);
     checkRow(claim, windowStartDay, windowEndDay);
+    if (claim.days.some(day => Object.hasOwn(day, "on_time_blocks") !== isV2)) {
+      fail(`${claim.validator_id}: on_time_blocks is on every day under metric v2 and on none under v1`);
+    }
   });
 
   // An unreadable memory entry is no reason to let the attestation count, nor
@@ -376,18 +392,24 @@ function checkInt(value, min, max, what) {
   }
 }
 
-function validateDaySchema(day, path) {
-  exactKeys(day, DAY_KEYS, path);
+function validateDaySchema(day, path, requireOnTime = null) {
+  if (!isObject(day)) throw new FeedRejected(`schema: ${path} is not an object`);
+  const hasOnTime = Object.hasOwn(day, "on_time_blocks");
+  const expectedKeys = requireOnTime === null
+    ? (hasOnTime ? DAY_KEYS_V2 : DAY_KEYS_V1)
+    : (requireOnTime ? DAY_KEYS_V2 : DAY_KEYS_V1);
+  exactKeys(day, expectedKeys, path);
   checkRegex(day.date, UTC_DATE_RE, `${path}.date`);
   checkBool(day.complete, `${path}.complete`);
   if (day.from_height !== null) checkInt(day.from_height, 1, undefined, `${path}.from_height`);
   if (day.to_height !== null) checkInt(day.to_height, 1, undefined, `${path}.to_height`);
   checkInt(day.committed_blocks, 0, undefined, `${path}.committed_blocks`);
   checkInt(day.signed_blocks, 0, undefined, `${path}.signed_blocks`);
+  if (hasOnTime) checkInt(day.on_time_blocks, 0, undefined, `${path}.on_time_blocks`);
   if (day.participation_bps !== null) checkInt(day.participation_bps, 0, 10000, `${path}.participation_bps`);
 }
 
-function validateClaimFields(row, path) {
+function validateClaimFields(row, path, requireOnTime = null) {
   checkRegex(row.validator_id, VALIDATOR_ID_RE, `${path}.validator_id`);
   if (!hex(row.ml_dsa_public_key, 3904)) schemaFail(`${path}.ml_dsa_public_key`, "is not an ML-DSA-65 public key");
   checkBool(row.registry_active, `${path}.registry_active`);
@@ -409,17 +431,17 @@ function validateClaimFields(row, path) {
   checkBool(row.finance_hub_access, `${path}.finance_hub_access`);
   checkBool(row.research_api_keys_active, `${path}.research_api_keys_active`);
   if (!Array.isArray(row.days) || row.days.length > HORIZON_DAYS) schemaFail(`${path}.days`, "is not a list of at most 30 days");
-  row.days.forEach((day, index) => validateDaySchema(day, `${path}.days[${index}]`));
+  row.days.forEach((day, index) => validateDaySchema(day, `${path}.days[${index}]`, requireOnTime));
 }
 
 function validateClaimSchema(claim, path) {
   exactKeys(claim, CLAIM_KEYS, path);
-  validateClaimFields(claim, path);
+  validateClaimFields(claim, path, null);
 }
 
-function validateRowSchema(row, path) {
+function validateRowSchema(row, path, isV2) {
   exactKeys(row, ROW_KEYS, path);
-  validateClaimFields(row, path);
+  validateClaimFields(row, path, isV2);
   checkRegex(row.source_observer_id, OBSERVER_ID_RE, `${path}.source_observer_id`);
   const ids = row.agreeing_observer_ids;
   if (!Array.isArray(ids) || ids.length < QUORUM || ids.length > 3) {
@@ -470,17 +492,25 @@ export function validateFeedSchema(feed) {
   exactKeys(feed.quorum_policy, ["observer_keyset_id", ...Object.keys(QUORUM_POLICY)], "quorum_policy");
   checkRegex(feed.quorum_policy.observer_keyset_id, OBSERVER_ID_RE, "quorum_policy.observer_keyset_id");
   sameConstants(feed.quorum_policy, QUORUM_POLICY, "quorum_policy");
-  exactKeys(feed.window_spec, [...Object.keys(WINDOW_SPEC), "credit_sources", "window_start", "window_end"], "window_spec");
+  exactKeys(feed.window_spec, ["metric_version", "credit_sources", ...Object.keys(WINDOW_SPEC), "window_start", "window_end"], "window_spec");
   sameConstants(feed.window_spec, WINDOW_SPEC, "window_spec");
-  if (!Array.isArray(feed.window_spec.credit_sources) ||
-      feed.window_spec.credit_sources.length !== CREDIT_SOURCES.length ||
-      feed.window_spec.credit_sources.some((source, index) => source !== CREDIT_SOURCES[index])) {
-    throw new FeedRejected("schema: window_spec.credit_sources differs from the contract");
+  const expectedCreditSources = typeof feed.window_spec.metric_version === "string" &&
+    Object.hasOwn(CREDIT_SOURCES_BY_METRIC, feed.window_spec.metric_version)
+    ? CREDIT_SOURCES_BY_METRIC[feed.window_spec.metric_version]
+    : null;
+  if (!expectedCreditSources) {
+    throw new FeedRejected("schema: window_spec.metric_version differs from the contract");
   }
+  if (!Array.isArray(feed.window_spec.credit_sources) ||
+      feed.window_spec.credit_sources.length !== expectedCreditSources.length ||
+      feed.window_spec.credit_sources.some((source, index) => source !== expectedCreditSources[index])) {
+    throw new FeedRejected("schema: window_spec.credit_sources do not belong to its metric_version");
+  }
+  const isV2 = feed.window_spec.metric_version === METRIC_VERSION_V2;
   checkRegex(feed.window_spec.window_start, UTC_MIDNIGHT_RE, "window_spec.window_start");
   checkRegex(feed.window_spec.window_end, UTC_MIDNIGHT_RE, "window_spec.window_end");
   if (!Array.isArray(feed.validators)) schemaFail("validators", "is not a list");
-  feed.validators.forEach((row, index) => validateRowSchema(row, `validators[${index}]`));
+  feed.validators.forEach((row, index) => validateRowSchema(row, `validators[${index}]`, isV2));
   if (!Array.isArray(feed.observer_attestations) || !feed.observer_attestations.length ||
       feed.observer_attestations.length > 3) {
     throw new FeedRejected("schema: a feed carries one to three attestations");
