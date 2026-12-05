@@ -22,6 +22,6 @@ psql -XAt -v ON_ERROR_STOP=1 -f ops/hive-relay/history.sql > "$stage/website.jso
 test -s "$stage/relay.jsonl" && test -s "$stage/website.jsonl" || exit 1
 fly machine list -a "$RELAY_APP" --json | jq -e --arg id "$RELAY_MACHINE" '
   map(select(.id==$id)) | select(length==1) | .[0].config |
-  {image,services,checks,guest,metadata,restart} | with_entries(select(.value!=null))
+  {image,services,checks,guest,metadata,restart,stop_config} | with_entries(select(.value!=null))
   | select((.services|length)>0 and (.image|length)>0)' > "$stage/machine.json"
 (cd "$stage" && restic backup --tag "$RELAY_APP" .)

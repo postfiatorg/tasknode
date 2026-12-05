@@ -99,7 +99,7 @@ export async function handleHiveGroupRoute({ req, res, url, session, json, readJ
     const stored = await recordHiveGroupEvent({ event: payload.event, channel: targetChannel, member, reserveForDelivery: true });
     const row = stored.deliveryReserved ? await deliverHiveGroupMessage(stored, targetChannel) : stored;
     if (row.delivery_state === "failed") {
-      json(res, 409, {ok:false, error:"hive_delivery_failed", message:"The relay declined this post."});
+      json(res, 409, {ok:false, error:"hive_delivery_failed", message:"Delivery stopped. Contact the Hive operator about this post."});
       return true;
     }
     json(res, row.delivery_state === "delivered" ? 200 : 202, { ok: true, message: publicHiveGroupMessage(row, members) });

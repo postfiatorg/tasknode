@@ -118,7 +118,14 @@ export function sourceBudget(now = Date.now, limit = 5) {
   };
 }
 
-export function publicGateway({ directory, upstream = backend, behindFly = false, writeOnly = false, check = admission(directory), maxConnections = writeOnly ? 32 : 384 }) {
+function publicConnectionLimit(env) {
+  const limit = Number(env.HIVE_GATEWAY_MAX_PUBLIC_CONNS ?? 384);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 384) throw new Error("invalid_public_connection_limit");
+  return limit;
+}
+
+export function publicGateway({ directory, upstream = backend, behindFly = false, writeOnly = false, check = admission(directory),
+  env = process.env, maxConnections = writeOnly ? 32 : publicConnectionLimit(env) }) {
   const counts = new Map(), signatures = sourceBudget();
   const connections = sourceBudget(Date.now, 64);
   const requests = sourceBudget(Date.now, 240);
@@ -205,9 +212,7 @@ export function publicGateway({ directory, upstream = backend, behindFly = false
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const relay = spawn("./nostr-rs-relay", ["--config", "/etc/hive-relay.toml", "--db", "/data/db"], { stdio: "inherit" });
   const check = admission("/data/policy");
-  const maxConnections = Number(process.env.HIVE_GATEWAY_MAX_PUBLIC_CONNS ?? 384);
-  if (!Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 384) throw new Error("invalid_public_connection_limit");
-  const http = publicGateway({ check, maxConnections, behindFly: Boolean(process.env.FLY_APP_NAME) });
+  const http = publicGateway({ check, behindFly: Boolean(process.env.FLY_APP_NAME) });
   const reserved = publicGateway({ check, writeOnly:true });
   // Port 8082 is absent from Fly services. Bind only to the private interface.
   reserved.listen(8082, process.env.FLY_PRIVATE_IP || "::1");

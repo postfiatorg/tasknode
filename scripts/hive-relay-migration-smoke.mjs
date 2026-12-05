@@ -19,6 +19,11 @@ try {
   await query(`INSERT INTO hive_group_messages(id,channel_id,author_pubkey,event_json,delivery_state)
     SELECT state,'room','fixture',jsonb_build_object('id',state),state FROM unnest(ARRAY['failed','delivered','pending']) state`);
   await query("INSERT INTO hive_relay_publish_results(event_id,relay_url,last_result,attempts) VALUES('pending','fixture','timeout',9)");
+  await transaction(async writer => {
+    await writer.query("SELECT id FROM hive_group_messages WHERE id='failed' FOR UPDATE");
+    assert.throws(reverse, /could not obtain lock on relation "hive_group_messages"/);
+  });
+  assert.equal((await query("SELECT to_regnamespace('hive_relay_rollback') AS archive")).rows[0].archive, null);
   reverse();
   assert.equal((await query("SELECT event_json->>'id' AS id FROM hive_relay_rollback.failed_messages")).rows[0].id, "failed");
   assert.equal((await query("SELECT attempts FROM hive_relay_rollback.hive_relay_publish_results")).rows[0].attempts, "9");
@@ -29,7 +34,10 @@ try {
   try {
     await holder.query("BEGIN");
     await holder.query("SELECT * FROM hive_group_messages");
+    const started = performance.now();
     await assert.rejects(migrateDatabase({force:true}), {code:"55P03"});
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 500, `migration 179 must fail in <500 ms with a held read (took ${elapsed.toFixed(1)} ms)`);
     assert.equal((await query("SELECT to_regclass('hive_relay_approvals') AS rel")).rows[0].rel, null);
     await holder.query("ROLLBACK");
 

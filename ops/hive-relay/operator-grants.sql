@@ -6,6 +6,9 @@ GRANT SELECT (id, bot_pubkey, status, root_event, closed_at, created_at) ON hive
 GRANT SELECT ON hive_group_channels, hive_group_messages TO hive_verifier;
 GRANT SELECT, INSERT (event_id,relay_url,last_result,accepted_at),
   UPDATE (accepted_at,last_result,last_attempt_at) ON hive_relay_publish_results TO hive_verifier;
+-- The scheduled backup runs only history.sql under this role.
+GRANT SELECT (bot_pubkey, metadata_event, root_event, published_at) ON hive_group_channels TO hive_backup;
+GRANT SELECT (event_json, delivery_state) ON hive_group_messages TO hive_backup;
 GRANT SELECT ON hive_group_channels, hive_group_messages TO hive_importer;
 GRANT INSERT (id,channel_id,account_id,author_pubkey,author_json,event_json,actor,next_publish_at),
   UPDATE (delivery_state,relay_url,delivered_at,sequence) ON hive_group_messages TO hive_importer;

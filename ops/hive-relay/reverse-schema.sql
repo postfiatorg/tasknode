@@ -3,11 +3,11 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '2s';
+LOCK TABLE hive_group_messages IN ACCESS EXCLUSIVE MODE NOWAIT;
 CREATE SCHEMA hive_relay_rollback;
 CREATE TABLE hive_relay_rollback.failed_messages AS
   SELECT * FROM hive_group_messages WHERE delivery_state='failed';
 DELETE FROM hive_group_messages m USING hive_relay_rollback.failed_messages f WHERE m.id=f.id;
-LOCK TABLE hive_group_messages IN ACCESS EXCLUSIVE MODE NOWAIT;
 ALTER TABLE hive_group_messages DROP CONSTRAINT hive_group_messages_delivery_state_check,
   ADD CONSTRAINT hive_group_messages_delivery_state_check CHECK (delivery_state IN ('pending','delivered')) NOT VALID,
   DROP COLUMN permanent_rejections;

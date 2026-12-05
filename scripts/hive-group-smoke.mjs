@@ -501,6 +501,25 @@ try {
   // Finish the two ordinary sends, then use the exact release setting for legacy rollback.
   const localOnly = {fetchEvents:async()=>[],publish:async()=>old};
   await runHiveGroupWorkerOnce({deps:localOnly});
+  // Insert newest first. Oldest first must win over insertion order and retry priority.
+  const legacyBatch = [];
+  for (let i = 0; i < 5; i++) {
+    const row = await recordHiveGroupEvent({event:event(writer, "Public retry order " + i), channel, member:writer});
+    await query("UPDATE hive_group_messages SET created_at=timestamptz '2020-01-01 00:00:00Z' + $2 * interval '1 second', publish_attempts=$3 WHERE id=$1",
+      [row.id, 5 - i, i]);
+    legacyBatch.unshift(row.id);
+  }
+  const started = [];
+  let inFlight = 0, legacyPeak = 0;
+  await runHiveGroupWorkerOnce({deps:{...localOnly, publish:async post => {
+    started.push(post.id);
+    legacyPeak = Math.max(legacyPeak, ++inFlight);
+    await new Promise(resolve => setImmediate(resolve));
+    inFlight--;
+    return old;
+  }}});
+  assert.deepEqual(started, legacyBatch, "default retries start in creation order");
+  assert.equal(legacyPeak, 5, "default routes start more than four concurrent sends");
   delete process.env.TASKNODE_HIVE_PUBLISH_RELAYS;
   const { DEFAULT_NOSTR_RELAYS } = await import("../server/hive-relay-config.js");
   const rollbackEnv = { ...process.env, TASKNODE_HIVE_PUBLISH_RELAYS:DEFAULT_NOSTR_RELAYS.join(","), TASKNODE_HIVE_READ_RELAYS:DEFAULT_NOSTR_RELAYS.join(",") };
@@ -509,6 +528,14 @@ try {
     outbound.push(...urls); return urls[0];
   }}});
   assert.deepEqual(outbound,[],"rollback must not replay unreceipted archive rows into legacy");
+  const stopped = event(writer, "Pending while my identity becomes private");
+  await recordHiveGroupEvent({event:stopped, channel, member:writer});
+  await query("UPDATE account_nostr_identities SET visibility='private' WHERE account_id=$1", [writer.accountId]);
+  await runHiveGroupWorkerOnce({deps:localOnly});
+  await query("UPDATE account_nostr_identities SET visibility='public' WHERE account_id=$1", [writer.accountId]);
+  const replay = await route(writer.accountId, "POST", "/api/hive/group/messages", {event:stopped});
+  assert.equal(replay.status, 409);
+  assert.deepEqual(replay.body, {ok:false, error:"hive_delivery_failed", message:"Delivery stopped. Contact the Hive operator about this post."});
   await updateHiveGroupChannelStatus(channel.id,{status:"closed",closedAt:new Date()});
   assert.deepEqual(roster(approved).roots,[],"closing the last room installs an empty public root set");
   console.log(JSON.stringify({ ok: true, relay: "local WebSocket Nostr fixture", database: "isolated Postgres", checks: ["signed shared feed", "wrong account and signature rejected", "relay ACK and durable retry", "late delivery cursor", "ten concurrent bot claims", "public-only context", "idle bot silence", "Flash/GLM model contracts", "outsider and forged relay events ignored", "Kimi scoped inbox", "atomic rollback and five reply retries", "duty completion proof", "public reply relay delivery", "revoked identity rejected"] }));

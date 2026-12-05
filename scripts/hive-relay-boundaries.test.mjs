@@ -311,7 +311,7 @@ test("failed seed removes stale upload on entry and exit", async () => {
   assert.equal(trace.split("rm -f /data/backup/seed.jsonl").length-1,2);
 });
 
-test("private EVENT admission has capacity independent of the public listener", async t => {
+test("the configured public ceiling leaves capacity for private EVENT admission", async t => {
   const { publicGateway } = await import("../ops/hive-relay/gateway.mjs");
   const backend = new WebSocketServer({host:"127.0.0.1", port:0});
   await once(backend,"listening");
@@ -325,21 +325,30 @@ test("private EVENT admission has capacity independent of the public listener", 
     for (const ws of [...clients,...backend.clients]) ws.terminate();
     await Promise.all([...servers,backend].map(server=>new Promise(resolve=>server.close(resolve))));
   });
-  const endpoint = async (writeOnly,check) => {
-    const gateway = publicGateway({upstream, check, writeOnly, maxConnections:1});
+  const endpoint = async gateway => {
     servers.push(gateway);
     gateway.listen(0,"127.0.0.1"); await once(gateway,"listening");
     return "ws://127.0.0.1:"+gateway.address().port;
   };
-  const publicUrl = await endpoint(false,()=> "invalid: signature");
-  const reserved = await endpoint(true,(event,repair)=> repair && event.id==="fixture" ? "" : "blocked: fixture");
+  const env = { HIVE_GATEWAY_MAX_PUBLIC_CONNS: "1" };
+  const publicUrl = await endpoint(publicGateway({ upstream, env, check: () => "invalid: signature" }));
+  const reserved = await endpoint(publicGateway({ upstream, env, writeOnly: true,
+    check: (event, repair) => repair && event.id === "fixture" ? "" : "blocked: fixture" }));
   const reader = new WebSocket(publicUrl); clients.push(reader); await once(reader,"open");
   const extra = new WebSocket(publicUrl);
-  assert.match((await once(extra,"error"))[0].message,/429/);
+  clients.push(extra);
+  await assert.rejects(once(extra, "open"), /429/);
   assert.equal(await publishHiveEvent({id:"fixture"},[reserved]),reserved);
   const closed = once(reader,"close",{signal:AbortSignal.timeout(2000)});
   reader.send(JSON.stringify(["EVENT",{id:"fixture"}]));
   await closed;
+});
+
+test("invalid configured public connection ceilings fail at startup", async () => {
+  const { publicGateway } = await import("../ops/hive-relay/gateway.mjs");
+  for (const limit of ["0", "385", "", "1.5", "abc"]) {
+    assert.throws(() => publicGateway({ env: { HIVE_GATEWAY_MAX_PUBLIC_CONNS: limit } }), /invalid_public_connection_limit/);
+  }
 });
 
 test("private socket mapping preserves public receipts and public query DNS policy", async () => {
@@ -592,6 +601,49 @@ async function response(ws, frame) {
   return JSON.parse((await result)[0]);
 }
 
+test("the 65th public connection from one source in a minute is refused after earlier sockets close", async t => {
+  const connect = await flyGatewayFixture(t, () => "");
+  for (let i = 0; i < 64; i++) {
+    const ws = await connect("192.0.2.1");
+    const closed = once(ws, "close");
+    ws.close();
+    await closed;
+  }
+  await assert.rejects(connect("192.0.2.1"), /429/);
+  await connect("192.0.2.2");
+});
+
+test("a source shares 240 public requests across sockets in one minute", async t => {
+  const connect = await flyGatewayFixture(t, () => "");
+  for (let i = 0; i < 4; i++) {
+    const ws = await connect("192.0.2.1");
+    for (let j = 0; j < 60; j++) {
+      assert.deepEqual(await response(ws, ["REQ", "room", {}]), ["EOSE", "room"]);
+    }
+  }
+  const same = await connect("192.0.2.1");
+  assert.deepEqual(await response(same, ["REQ", "room", {}]), ["CLOSED", "room", "rate-limited: subscriptions"]);
+  const other = await connect("192.0.2.2");
+  assert.deepEqual(await response(other, ["REQ", "room", {}]), ["EOSE", "room"]);
+});
+
+test("private storage starts each read and write without public pacing", async () => {
+  const { RelaySession } = await import("./hive-relay-session.mjs");
+  const session = new RelaySession("ws://127.0.0.1:8081");
+  const frames = [];
+  session.socket = { send: () => {} };
+  session.exchange = async ([type]) => { frames.push(type); };
+  const filter = { limit: 1 }, event = { id: "fixture" };
+  await session.read(filter);
+  const read = session.read(filter);
+  assert.deepEqual(frames, ["REQ", "REQ"], "a storage read starts before yielding to a pacing timer");
+  await read;
+  await session.publish(event);
+  const write = session.publish(event);
+  assert.deepEqual(frames, ["REQ", "REQ", "EVENT", "EVENT"], "a storage write starts before yielding to a pacing timer");
+  await write;
+});
+
 test("the Fly listener shares IPv6 prefix and mapped IPv4 connection limits", async t => {
   const connect = await flyGatewayFixture(t, () => "");
   for (let i = 1; i <= 16; i++) {
@@ -633,7 +685,7 @@ test("the mapped IPv4 listener uses the same signature budget across reconnects"
   assert.equal((await response(separate, ["EVENT",{id:"member"}]))[2], true);
 });
 
-test("sixty public queries can close independently and an excess query receives CLOSED", async t => {
+test("sixty public queries can close independently and the fourth excess query disconnects", async t => {
   const connect = await flyGatewayFixture(t, () => "");
   const ws = await connect("192.0.2.9");
   for (let i = 0; i < 60; i++) {
@@ -641,6 +693,14 @@ test("sixty public queries can close independently and an excess query receives 
     assert.deepEqual(await response(ws, ["REQ",id,{}]), ["EOSE",id]);
     if (i) ws.send(JSON.stringify(["CLOSE",id]));
   }
-  assert.deepEqual(await response(ws, ["REQ","extra",{}]), ["CLOSED","extra","rate-limited: subscriptions"]);
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(await response(ws, ["REQ","extra",{}]), ["CLOSED","extra","rate-limited: subscriptions"]);
+  }
   assert.equal((await response(ws, ["EVENT",{id:"member"}]))[2], true);
+  const outcome = Promise.race([
+    once(ws, "close", { signal: AbortSignal.timeout(2000) }).then(() => "disconnect"),
+    once(ws, "message").then(([raw]) => JSON.parse(raw)),
+  ]);
+  ws.send(JSON.stringify(["REQ", "fourth", {}]));
+  assert.equal(await outcome, "disconnect");
 });
