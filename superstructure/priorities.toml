@@ -6,11 +6,12 @@ id = "task-review-and-payment"
 title = "Keep submitted work moving and reconcile the payment once"
 document = "docs/specs/task-lifecycle-and-rewards.md"
 components = ["task-lifecycle-and-rewards"]
-owner = ""
+owner = "@goodalexander"
 tasks = []
 # Issue #347 reported submitted evidence with both input gates closed. Commit
 # 358e7ae exposed direct-write submissions and stalled verification requests.
 # Issue #390 reported intermittent failure to resolve public evidence URLs.
+# Issue #363 covers validator payout retries. Issue #498 covers failed first pins for FastPay receipts.
 # Generation needs funded model calls. Review joins evidence, PostgreSQL state
 # and a payment receipt. A retry must distinguish a lost reply from an unpaid task.
 
@@ -19,7 +20,7 @@ id = "hive-delivery"
 title = "Keep a signed message readable after the relay accepts it"
 document = "docs/specs/hive-chat.md"
 components = ["hive-chat"]
-owner = ""
+owner = "@goodalexander"
 tasks = []
 # Issue #377 reported a secretary digest without a matching report or job.
 # Commit 2b532e6 repaired governance replies that never reached chat.
@@ -31,9 +32,10 @@ id = "wallet-chain-reads"
 title = "Preserve asset identity and explain unavailable wallet actions"
 document = "docs/specs/wallet-and-navcoin.md"
 components = ["wallet-and-navcoin"]
-owner = ""
+owner = "@goodalexander"
 tasks = []
 # Issue #322 reported a success indication when address copying was unavailable.
+# Issue #498 reports that a failed first FastPay receipt pin is never retried.
 # Commit 34d1744 fixed initiation eligibility against durable account state.
 # Commit f0e5f23 stopped obsolete withdrawal operations. NAVCoin discovery
 # combines asset, route, reserve proof and order-book reads. A Solana withdrawal

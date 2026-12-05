@@ -1,0 +1,33 @@
+id = "telegram-chat"
+title = "Telegram chat"
+kind = "feature"
+core = false
+visibility = "community"
+owner = "@goodalexander"
+summary = "Bot conversations, event delivery and webhook handling."
+depends_on = []
+tasks = []
+
+[spec]
+path = "docs/wiki/architecture/telegram-bot-chat.md"
+
+[assurance]
+required = []
+
+[code]
+paths = [
+  "docs/telegram_view.png",
+  "docs/wiki/architecture/telegram-bot-chat.md",
+  "prompts/non_production/steve_jobs_ref/jobs_telegram_codex_style_draft.md",
+  "public/telegram-app-icon.png",
+  "scripts/telegram-bot-events.mjs",
+  "scripts/telegram-bot-webhook-smoke.mjs",
+  "server/db/migrations/047_telegram_bot_events.sql",
+  "server/repositories/telegram-bot-events.js",
+  "server/runtime-store-telegram-bot.js",
+  "server/telegram-bot.js",
+]
+
+[[verification]]
+path = "scripts/telegram-bot-webhook-smoke.mjs"
+kind = "test"

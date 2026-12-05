@@ -1,0 +1,46 @@
+id = "memory-and-retrieval"
+title = "Memory and retrieval"
+kind = "feature"
+core = false
+visibility = "community"
+owner = "@goodalexander"
+summary = "Conversation memory, snapshots, embeddings for the Jobs corpus and retrieval."
+depends_on = []
+tasks = []
+
+[spec]
+path = "docs/wiki/surfaces/memory.md"
+
+[assurance]
+required = []
+
+[code]
+paths = [
+  "docs/wiki/architecture/deep-memory-worker.md",
+  "docs/wiki/architecture/jobs-pgvector-corpus.md",
+  "docs/wiki/architecture/turn-memory-worker.md",
+  "docs/wiki/surfaces/memory.md",
+  "prompts/memory/chat_memory_v1.md",
+  "prompts/memory/deep_memory_v1.md",
+  "scripts/chat-memory-postgres-smoke.mjs",
+  "scripts/chat-memory-worker-request-smoke.mjs",
+  "scripts/jobs-corpus-ingest.mjs",
+  "scripts/jobs-corpus-pgvector-smoke.mjs",
+  "scripts/jobs-embedding-provider-smoke.mjs",
+  "scripts/memory-backfill.mjs",
+  "server/chat-memory-context.js",
+  "server/chat-memory-worker.js",
+  "server/db/migrations/004_chat_memory.sql",
+  "server/db/migrations/005_deep_chat_memory.sql",
+  "server/db/migrations/013_deep_memory_snapshots.sql",
+  "server/db/migrations/014_jobs_corpus_pgvector.sql",
+  "server/jobs-corpus.js",
+  "server/memory-routes.js",
+  "server/repositories/chat-memory-entries.js",
+  "server/repositories/chat-memory.js",
+  "src/features/memory",
+]
+
+[[verification]]
+path = "scripts/jobs-corpus-pgvector-smoke.mjs"
+kind = "test"

@@ -3,7 +3,7 @@ title = "Accounts and identity"
 kind = "service"
 core = true
 visibility = "community"
-owner = ""
+owner = "@goodalexander"
 summary = "Sign-in, linked identities, sessions, account recovery and public profiles."
 depends_on = []
 tasks = []
@@ -25,6 +25,8 @@ paths = [
   "docs/wiki/architecture/resettable-signup-testing.md",
   "docs/wiki/architecture/sybil-review-detection.md",
   "docs/wiki/surfaces/directory.md",
+  "docs/wiki/surfaces/profile.md",
+  "docs/wiki/surfaces/team.md",
   "prompts/profile/public_profile_snapshot_v1.md",
   "prompts/profile/recommended_connections_v1.md",
   "prompts/team",
@@ -33,6 +35,7 @@ paths = [
   "scripts/account-unlink-provider-smoke.mjs",
   "scripts/agent-wallet-login-client.mjs",
   "scripts/agent-wallet-login-smoke.mjs",
+  "scripts/app-state-switch-perf-smoke.mjs",
   "scripts/auth-challenge-repository-smoke.mjs",
   "scripts/auth-login-state-fixture.mjs",
   "scripts/auth-session-repository-smoke.mjs",
@@ -94,9 +97,11 @@ paths = [
   "server/db/migrations/110_docs_team_collaboration.sql",
   "server/db/migrations/113_auth_sessions.sql",
   "server/db/migrations/114_auth_challenges.sql",
-  "server/db/migrations/124_terminal_sessions_persistent_until_revoked.sql",
+  "server/db/migrations/119_app_accounts.sql",
+  "server/db/migrations/121_recover_profile_accounts.sql",
+  "server/db/migrations/122_recover_observed_account_handles.sql",
+  "server/db/migrations/126_account_merge_events.sql",
   "server/db/migrations/128_multi_account_password_wallet_isolation.sql",
-  "server/db/migrations/129_restore_all_unrevoked_terminal_sessions.sql",
   "server/db/migrations/130_team_context_reports.sql",
   "server/db/migrations/156_l1_validator_bindings.sql",
   "server/db/migrations/171_l1_validator_access.sql",
@@ -110,10 +115,10 @@ paths = [
   "server/repositories/account-passwords.js",
   "server/repositories/account-profiles.js",
   "server/repositories/accounts.js",
+  "server/repositories/alignment-score.js",
   "server/repositories/auth-challenges.js",
   "server/repositories/auth-sessions.js",
   "server/repositories/auth-state-migration.js",
-  "server/repositories/capability-profiles.js",
   "server/repositories/collaboration-identity-suggestions.js",
   "server/repositories/collaboration-proofs.js",
   "server/repositories/collaboration.js",
@@ -149,7 +154,11 @@ paths = [
   "src/features/profile/profile-view-shared.jsx",
   "src/features/profile/profile.css",
   "src/features/profile/provider-connection-state.js",
+  "src/features/settings/DataSettings.jsx",
+  "src/features/settings/ProfileAccountSwitcher.jsx",
+  "src/features/settings/account-link-rows.jsx",
   "src/features/settings/account-switch-client.js",
+  "src/features/settings/account-transition-boundary.js",
   "src/features/team",
   "src/session.js",
 ]

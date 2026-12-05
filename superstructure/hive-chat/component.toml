@@ -3,7 +3,7 @@ title = "Hive chat"
 kind = "service"
 core = true
 visibility = "community"
-owner = ""
+owner = "@goodalexander"
 summary = "Public group chat, Nostr delivery, board reports and governance conversations."
 depends_on = ["accounts-and-identity"]
 tasks = []
@@ -17,16 +17,14 @@ required = ["spec-fact-check"]
 
 [code]
 paths = [
-  "docs/archive/2026-09-05-task-architecture/task-async-engine.md",
-  "docs/archive/2026-09-05-task-architecture/task-lifecycle.md",
+  "docs/marketing/tasknode-highlight-community.jpg",
   "docs/plans/own-nostr-relay.md",
   "docs/specs/hive-chat.md",
   "docs/wiki/architecture/hive-active-projects-helper.md",
   "docs/wiki/architecture/hive-secretary-worker.md",
   "docs/wiki/architecture/nostr.md",
-  "docs/wiki/architecture/pftl-archive-wallet-sync.md",
-  "docs/wiki/architecture/pftl-history-rpc-and-archive-wss.md",
   "docs/wiki/surfaces/hive.md",
+  "docs/wiki/surfaces/messages.md",
   "ops/hive-relay",
   "prompts/hive",
   "prompts/non_production/steve_jobs_ref/jobs_hive_codex_style_draft.md",
@@ -58,7 +56,6 @@ paths = [
   "scripts/hive-state-integrity-smoke.mjs",
   "scripts/nostr-messages-smoke.mjs",
   "scripts/nostr-signing-guard.test.mjs",
-  "scripts/pftl-cache-archive-postgres-smoke.mjs",
   "scripts/repair-hive-project-rollups.mjs",
   "scripts/verify-governance-session.mjs",
   "server/db/migrations/027_hive_context_entries.sql",
@@ -69,6 +66,7 @@ paths = [
   "server/db/migrations/032_archive_rejected_hive_scoping_projects.sql",
   "server/db/migrations/034_lock_operator_archived_hive_projects.sql",
   "server/db/migrations/037_hive_input_ack_copy.sql",
+  "server/db/migrations/038_network_project_product_docs.sql",
   "server/db/migrations/079_hive_reports.sql",
   "server/db/migrations/080_hive_decision_runs.sql",
   "server/db/migrations/088_hive_project_comments.sql",

@@ -1,22 +1,24 @@
-# Which process should answer?
+# Which Task Node process starts?
 
-Task Node can serve HTTP and run background jobs in separate processes. When the web page opens but tasks stop appearing, check the worker that generates tasks. A heartbeat is a timestamp recorded by a process when its timer ticks. It tells an operator which process is still updating its own status. Code revision: `344abc6`.
+For an HTTP server, launch `TASKNODE_PROCESS_ROLE=web node server/index.js`. For task generation, launch `TASKNODE_PROCESS_ROLE=worker:taskgen node server/worker-entry.js`. The web entrypoint serves HTTP. The worker entrypoint runs background jobs without an HTTP listener. Both reject the default role, `all`. These rules describe revision `344abc6`.
 
-**Rule 1. Resolve the startup role.** Read `TASKNODE_PROCESS_ROLE`, then `FLY_PROCESS_GROUP`, then use `all`. Trim and lowercase the chosen value. A whitespace-only value normalizes to `all`. Implementation in `server/process-role.js:17-21`. No test cited for whitespace-only input.
+**Role selection.** Startup takes the first nonempty value of `TASKNODE_PROCESS_ROLE` and `FLY_PROCESS_GROUP`, in that order. It trims and lowercases that value. Missing settings or a selected value consisting only of whitespace resolve to `all`. The whitespace-only fallback has no test. See `server/process-role.js:17-21`.
 
-**Rule 2. Start only the work allowed by that role.** The predicates at `server/process-role.js:1-36` give these examples. The container fixture checks the dedicated worker entry point at `scripts/container-entrypoint-smoke.mjs:43-46`. No test cited for the unrecognized-role case.
+| Resolved role | Entrypoint that accepts it |
+| --- | --- |
+| `web`, `app`, `api` | `server/index.js` |
+| `worker:` followed by `pftl`, `taskgen`, `task-review`, `context-rewrite`, `hive`, `memory-profile`, `airdrop`, `nft-renderer` or `validator-research` | `server/worker-entry.js` |
+| `worker`, `background` | Worker entrypoint. In production, starting these combined workers requires `TASKNODE_ALLOW_MONOLITH_WORKER=true`. |
+| `all` or an unknown role | Neither. Each entrypoint throws before serving requests or starting jobs. |
 
-| Resolved role | HTTP | Background work |
-| --- | --- | --- |
-| `all` | Yes | Includes task generation |
-| `web` | Yes | None |
-| `worker:taskgen` | No | Task generation |
-| Unrecognized value | No | None |
+The role lists are in `server/process-role.js:1-29`. The decisive checks are in `server/index.js:954-959`, `server/worker-entry.js:10-19` and `server/background-workers.js:28-33` and `:86-91`. The container fixture checks split-worker entrypoint selection at `scripts/container-entrypoint-smoke.mjs:43-46`.
 
-**Rule 3. Measure age at the observing process.** An observed heartbeat is stale only when its age exceeds the threshold. Exactly five minutes is still fresh for task generation under the defaults. One millisecond later it is stale. Hive has a ten-minute default and the web group has two minutes. A missing heartbeat reports `stale: true`, `availability: missing` and no age. Implementation in `server/background-worker-liveness.js:58-70` and `:124-153`. The clock fixture exercises missing, advancing and stopped heartbeats at `scripts/fleet-heartbeat-smoke.mjs:65-94`.
+**Heartbeat labels.** A heartbeat records the time a process last ticked. Its group label takes `FLY_PROCESS_GROUP` first, then `TASKNODE_PROCESS_ROLE`, with a default of `app`. A web role appears as `app` and task generation as `worker-taskgen`. For example, with startup role `web` and Fly group `api`, startup selects `web` but heartbeat labeling selects `api` and displays `app`. See `server/background-worker-liveness.js:78-98`.
 
-## Service level
+**Freshness.** A tick becomes stale when its age exceeds the group's threshold. Defaults are two minutes for web, five for task generation and ten for the Hive chat worker. A missing tick has no age and is marked stale. See `server/background-worker-liveness.js:59-70` and `:124-155`. The fixture checks that a missing tick is stale, an advancing tick is fresh and a stopped timer eventually goes stale at `scripts/fleet-heartbeat-smoke.mjs:58-95`.
 
-1. Read `workerHeartbeats` from `/api/system/status`. Each row has a group (the process that owns the timer) and coverage (which process supplied this observation). The startup role `worker:taskgen` maps to group `worker-taskgen`. See `server/system-status.js:189-198` and `:270-277`, and `server/background-worker-liveness.js:78-91`.
-2. On a row with `coverage: self`, check that `lastTickAt` advances between observations and `ageMs` stays within `thresholdMs`. For example, a generation tick aged 300,001 ms exceeds its default threshold of 300,000 ms. A fresh tick passes the process check. Whether a task actually progressed is a separate observation on the job.
-3. A web-only process can return `group: worker-taskgen`, `coverage: unobserved`, `availability: missing`. This process has no generation-worker timestamp. That row cannot establish a worker outage. Run `node scripts/fleet-heartbeat-smoke.mjs` to reproduce fresh, stale and unobserved cases with a fixture clock. The web-only example is at `scripts/fleet-heartbeat-smoke.mjs:151-159`.
+## Service level checks for web and workers
+
+Read `GET /api/system/status` twice. On the row marked `coverage: self`, look for an advancing `lastTickAt` within `thresholdMs`. A web process reports its own tick. Its `unobserved` task-generation row supplies no reading from that worker. See `server/system-status.js:189-199` and `:270-278`. Reproduce the web case with `node scripts/fleet-heartbeat-smoke.mjs` (`scripts/fleet-heartbeat-smoke.mjs:172-193`).
+
+For a worker without HTTP, use `node scripts/fleet-watch.mjs --dry-run --app APP` to check that its group has a started machine. Check the worker's startup log for the expected role, then follow a queued job until that worker advances it. Inventory checks machine availability. Job progress checks useful work. Commit `b755012` added a second web machine so one crash would no longer take HTTP down. See `scripts/fleet-watch.mjs:148-167` and `server/worker-entry.js:15-23`.

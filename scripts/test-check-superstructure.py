@@ -1219,8 +1219,7 @@ nit = 0
                 shutil.copy(os.path.join(ROOT, "scripts", name), scripts)
             product = os.path.join(tmp, "superstructure", "product.toml")
             with open(product, "a") as f:
-                f.write('\nshared_paths = ["docs/specs/demo.md", "superstructure/product.toml", '
-                        '"superstructure/demo/component.toml"]\n')
+                f.write('\nshared_paths = ["docs/specs/demo.md", "superstructure/product.toml"]\n')
             command = ["python3", os.path.join(scripts, "check-superstructure")]
             plain = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)

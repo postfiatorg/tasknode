@@ -21,7 +21,7 @@ id = "fixture"
 title = "Fixture"
 vertical = "Test"
 visibility = "community"
-shared_paths = ["shared.js", "superstructure/product.toml", "superstructure/client/component.toml"]
+shared_paths = ["shared.js", "superstructure/product.toml"]
 ''')
         self.manifest = self.write("superstructure/client/component.toml", '''
 id = "client"
@@ -53,6 +53,15 @@ paths = ["src"]
                                 cwd=self.root, text=True, capture_output=True)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         self.assertIn(diagnostic, result.stdout)
+
+    def test_empty_audit_marker_is_owned_and_cannot_supply_assurance(self):
+        self.write("superstructure/client/audits/.gitkeep", "")
+        subprocess.run(["git", "add", "superstructure/client/audits"], cwd=self.root, check=True)
+        self.check(0, "1 components")
+        self.manifest.write_text(self.manifest.read_text().replace('required = []', 'required = ["code-review"]'))
+        self.check(1, "never reviewed")
+        self.write("superstructure/client/audits/.gitkeep", "review")
+        self.check(1, "filename must match")
 
     def test_incomplete_manifest(self):
         self.write("src/other.js", "")

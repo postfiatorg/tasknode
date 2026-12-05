@@ -1378,6 +1378,8 @@ def main(root=ROOT, argv=None, now=None, *, check_ownership=False):
         if os.path.isdir(audits_dir):
             for fn in sorted(os.listdir(audits_dir)):
                 full = os.path.join(audits_dir, fn)
+                if fn == ".gitkeep" and os.path.isfile(full) and not os.path.islink(full) and os.path.getsize(full) == 0:
+                    continue
                 if os.path.isdir(full):
                     errors.append(f"{d}/audits/{fn}: unexpected subdirectory inside audits/")
                     continue

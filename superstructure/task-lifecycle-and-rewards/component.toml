@@ -3,7 +3,7 @@ title = "Task lifecycle and rewards"
 kind = "feature"
 core = true
 visibility = "community"
-owner = ""
+owner = "@goodalexander"
 summary = "Task requests, board work, evidence, reviews, reward decisions and payment reconciliation."
 depends_on = ["accounts-and-identity", "wallet-and-navcoin"]
 tasks = []
@@ -19,6 +19,9 @@ required = ["spec-fact-check", "code-review"]
 paths = [
   "docker-compose.reward-test.yml",
   "docs/archive/2026-09-05-task-architecture/board-manager.md",
+  "docs/archive/2026-09-05-task-architecture/task-async-engine.md",
+  "docs/archive/2026-09-05-task-architecture/task-lifecycle.md",
+  "docs/plans/badge-aware-routing-capacity-plan.md",
   "docs/plans/network-allocation-throughput-spec-2026-09-21.md",
   "docs/proposals",
   "docs/specs/task-lifecycle-and-rewards.md",
@@ -41,6 +44,9 @@ paths = [
   "docs/wiki/surfaces/daily-airdrop.md",
   "docs/wiki/surfaces/tasks.md",
   "ops/bm-runtime",
+  "ops/systemd/tasknode-codex-backup.service",
+  "ops/systemd/tasknode-codex-backup.timer",
+  "ops/systemd/tasknode-deathmarch.service",
   "ops/systemd/tasknode-value-accountability.service",
   "ops/systemd/tasknode-value-accountability.timer",
   "ops/wanted",
@@ -50,6 +56,7 @@ paths = [
   "prompts/memory/network_task_profile_v2.md",
   "prompts/memory/rewarded_task_memory_v1.md",
   "prompts/non_production/deathmarch_local",
+  "prompts/non_production/drafts",
   "prompts/non_production/task_engine_ref",
   "prompts/profile/daily_airdrop_feedback_v1.md",
   "prompts/profile/daily_airdrop_v1.md",
@@ -262,9 +269,14 @@ paths = [
   "server/db/migrations/058_board_manager_capability_profiles.sql",
   "server/db/migrations/059_board_manager_evidence_evaluation_packets.sql",
   "server/db/migrations/060_taskgen_replay_cache.sql",
+  "server/db/migrations/061_projection_fixture_cleanup.sql",
+  "server/db/migrations/062_orc_agents_and_activity.sql",
   "server/db/migrations/063_orc_task_reviews.sql",
+  "server/db/migrations/064_orc_review_queue_public_items.sql",
   "server/db/migrations/065_network_task_status_packets.sql",
   "server/db/migrations/066_orc_work_journal.sql",
+  "server/db/migrations/067_orc_review_rollups.sql",
+  "server/db/migrations/068_orc_runtime_directives.sql",
   "server/db/migrations/069_board_manager_run_usage.sql",
   "server/db/migrations/072_network_badges_identity_approvals.sql",
   "server/db/migrations/073_network_badge_verifier_jobs.sql",
@@ -275,16 +287,21 @@ paths = [
   "server/db/migrations/084_task_accounting_harvest_resolution.sql",
   "server/db/migrations/085_task_accounting_harvest_checkout.sql",
   "server/db/migrations/086_task_accounting_harvest_resolution_outcome.sql",
+  "server/db/migrations/087_release_resolved_harvest_checkouts.sql",
   "server/db/migrations/092_task_accounting_harvest_reports.sql",
   "server/db/migrations/094_board_manager_planning_report_type.sql",
   "server/db/migrations/096_task_review_pre_submit_retry.sql",
+  "server/db/migrations/098_deterministic_boards.sql",
   "server/db/migrations/099_board_manager_v2_decisions.sql",
   "server/db/migrations/100_board_manager_transcripts.sql",
+  "server/db/migrations/101_pin_deterministic_boards.sql",
   "server/db/migrations/102_bm_activity_summaries.sql",
   "server/db/migrations/104_network_task_capacity_limits.sql",
   "server/db/migrations/108_rewarded_task_memory.sql",
+  "server/db/migrations/120_public_default_boards.sql",
   "server/db/migrations/123_task_generation_provider_retries.sql",
   "server/db/migrations/127_legacy_pftasks_history.sql",
+  "server/db/migrations/134_network_generation_leases.sql",
   "server/db/migrations/135_board_agent_commands.sql",
   "server/db/migrations/143_board_account_history_lookup.sql",
   "server/db/migrations/144_board_source_snapshots.sql",
@@ -299,6 +316,7 @@ paths = [
   "server/db/migrations/172_l1_uptime_feed_state.sql",
   "server/evidence-file-extraction.js",
   "server/expert-badge.js",
+  "server/inference-credits.js",
   "server/l1-uptime-feed.js",
   "server/l1-validator-rewards.js",
   "server/l1-validator-uptime.js",

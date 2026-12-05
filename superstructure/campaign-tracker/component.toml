@@ -1,0 +1,35 @@
+id = "campaign-tracker"
+title = "Campaign tracker"
+kind = "feature"
+core = false
+visibility = "community"
+owner = "@goodalexander"
+summary = "Campaign workflows, metrics, storage and request validation."
+depends_on = []
+tasks = []
+
+[spec]
+path = "docs/campaign-tracker-implementation.md"
+
+[assurance]
+required = []
+
+[code]
+paths = [
+  "docs/campaign-tracker-implementation.md",
+  "scripts/campaign-tracker-body-smoke.mjs",
+  "scripts/campaign-tracker-contract-smoke.mjs",
+  "scripts/campaign-tracker-live-model-smoke.mjs",
+  "scripts/campaign-tracker-smoke.mjs",
+  "server/campaign-tracker-contract.js",
+  "server/campaign-tracker-metrics.js",
+  "server/campaign-tracker-model.js",
+  "server/campaign-tracker-routes.js",
+  "server/db/migrations/140_campaign_tracker.sql",
+  "server/repositories/campaign-tracker-workflows.js",
+  "server/repositories/campaign-tracker.js",
+]
+
+[[verification]]
+path = "scripts/campaign-tracker-contract-smoke.mjs"
+kind = "test"

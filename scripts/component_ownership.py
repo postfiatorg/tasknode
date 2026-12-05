@@ -40,6 +40,12 @@ def ownership_errors(root, components, product, normalize):
             if path in claims:
                 used.add(path)
                 owners.extend(claims[path])
+        # Component metadata has a location-based owner. Keep it outside the
+        # implementation scope so recording a review cannot stale that review.
+        parts = PurePosixPath(file).parts
+        if len(parts) >= 3 and parts[0] == "superstructure" and parts[1] in components:
+            if parts[2:] == ("component.toml",) or (len(parts) == 4 and parts[2] == "audits"):
+                owners.append(parts[1])
         if not owners:
             errors.append(f"unowned tracked file: {file}")
         elif len(owners) > 1:

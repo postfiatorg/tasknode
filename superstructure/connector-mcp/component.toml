@@ -3,7 +3,7 @@ title = "Connector and MCP"
 kind = "service"
 core = true
 visibility = "community"
-owner = ""
+owner = "@goodalexander"
 summary = "Terminal API, MCP transport, agent clients and local connector installation."
 depends_on = ["accounts-and-identity", "task-lifecycle-and-rewards"]
 tasks = []
@@ -28,7 +28,7 @@ paths = [
   "scripts/agent-connect-funnel.mjs",
   "scripts/agent-quality-gates-smoke.mjs",
   "scripts/agent-rate-limit-persistence-smoke.mjs",
-  "scripts/prompt-device-smoke.mjs",
+  "scripts/l1-validator-shell-smoke.mjs",
   "scripts/prompt-installer-smoke.mjs",
   "scripts/tasknode-cli-smoke.mjs",
   "scripts/tasknode-mcp-smoke.mjs",
@@ -44,10 +44,12 @@ paths = [
   "server/agent-quality-gates.js",
   "server/db/migrations/070_agent_rate_limit_buckets.sql",
   "server/db/migrations/118_terminal_auth.sql",
+  "server/db/migrations/124_terminal_sessions_persistent_until_revoked.sql",
+  "server/db/migrations/129_restore_all_unrevoked_terminal_sessions.sql",
   "server/db/migrations/151_agent_device_sessions.sql",
-  "server/db/migrations/161_prompt_devices.sql",
+  "server/db/migrations/154_validator_connect_chat.sql",
+  "server/db/migrations/155_validator_signing_proofs.sql",
   "server/repositories/agent-rate-limits.js",
-  "server/repositories/prompt-devices.js",
   "server/repositories/terminal-auth.js",
   "server/repositories/validator-connect.js",
   "server/runtime-store-terminal-auth.js",
@@ -56,6 +58,8 @@ paths = [
   "server/tasknode-terminal-routes.js",
   "server/validator-connect-routes.js",
   "src/app/pending-agent-link.js",
+  "src/features/research/ManualValidatorConnect.jsx",
+  "src/features/research/validator-signing.js",
 ]
 
 [[verification]]

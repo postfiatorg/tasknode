@@ -1,22 +1,21 @@
-# From portrait review to a moved NFT
+# From portrait review to a replacement NFT
 
-A portrait can pass review with a style criticism. A privacy violation rejects it even if the reviewer says it approved the picture. A move burns the old NFT and mints a replacement through the migration relay. Once the burn is submitted, closing new moves still lets that replacement finish. These are separate decisions in Task Node at `344abc6`.
+To check a missing portrait, first identify whether the member requested new artwork or moved an existing NFT. A rejected render supplies no new portrait to mint. A move takes an already minted portrait from the legacy chain to Post Fiat L1 v2. The migration relay, the service that submits and tracks its replacement, works from the existing NFT. That move burns the original and mints a replacement. Code revision `344abc6`.
 
-| Rule | Decision | Implementation | Fixture |
-| --- | --- | --- | --- |
-| 1. Read the review | On a malformed review, send the same image request for a second review. Two invalid replies produce `profile_nft_image_review_invalid`. | `server/profile-nft-image-review.js:18-26` and `:39-59` | `server/profile-nft-safeguards.test.mjs:28-43` |
-| 2. Judge the image | A privacy finding or hard art finding rejects the image. Hard findings include an unreadable central figure. Soft findings alone can pass and are saved as distinct art-direction notes. | `server/profile-nft-image-review.js:8-10` and `:48-57` | `server/profile-nft-safeguards.test.mjs:44-51` |
-| 3. Close new moves | With new moves closed, a status query can still return `not_started`. A start request for a pre-burn move returns 403. A start for an existing `burn_submitted` or `minting` row refreshes that move. | `server/profile-nft-migrate.js:33-36` and `:199-215` | `server/profile-nft-migrate.test.mjs:136` |
-| 4. Recognize completion | When the relay reports minted **and** a positive mint height, save the new result, height and target ID. Until then an ongoing mint stays in progress. | `server/profile-nft-migrate.js:123-142` | `server/profile-nft-migrate.test.mjs:71-129` follows claim, burn and mint. |
+## Which portraits pass?
 
-## Service level
+1. **Require a readable review.** The reviewer returns a decision, a title and two lists of findings. A malformed review gets one more attempt with the same image. Two invalid reviews end image review with `profile_nft_image_review_invalid`. See `server/profile-nft-image-review.js:17-24` and `:40-59`. Tests exercise malformed replies at `server/profile-nft-safeguards.test.mjs:28-43`.
+2. **Reject any privacy finding.** Text visible in the image is one example. The privacy list takes precedence over the approval flag. See `server/profile-nft-image-review.js:7-12` and `:48-51`. The privacy rejection test is `scripts/profile-nft-art-smoke.mjs:96`.
+3. **Distinguish a blocking art defect from a style note.** A hard defect, such as an unreadable central figure, rejects the image. An unapproved image with no art findings also fails. Soft findings alone, such as a generic style, pass even with approval set to false. The worker keeps each distinct note once. See `server/profile-nft-image-review.js:8-10` and `:49-57`. Hard defects, empty rejection and a soft note are tested at `server/profile-nft-safeguards.test.mjs:44-50`. No test for duplicate notes.
 
-**Generating a portrait.** Follow the render job through image review. Success saves the image content ID and title, then completes the job (`server/profile-nft-render-worker.js:93-106`). On failure, inspect the classified code, HTTP status and attempt count in the worker's `profile_nft_render_failed` record. The classifier and finalization rules are in `server/profile-nft-failures.js:11-31` and `server/profile-nft-render-worker.js:107-122`.
+## When does a move finish?
 
-| Failure | What the worker does | What to check |
-| --- | --- | --- |
-| Model provider out of credit (otherwise unclassified HTTP 402) | Records a permanent provider failure and marks the portrait failed. | Check provider funding before starting another job. |
-| `profile_nft_call_budget_exhausted` | Stops this portrait's attempts. | Inspect the job's attempt history. This limit is per portrait. |
-| Unclassified provider timeout with HTTP 408 | Classifies the error as retryable. On attempt three the worker also marks the portrait failed. | Check the recorded attempt count before expecting another try. |
+A status request initially reports `not_started`. The member prepares a claim (`claim_pending`), signs it (`claim_signed`) and submits the burn (`burn_submitted`). The relay then works on the replacement (`minting`). Only a relay result of `minted` with a positive block height lets the server save the mint as complete. See `server/profile-nft-migrate.js:123-143`, `:238`, `:279` and `:297`. The end-to-end fixture records height 2051 at `server/profile-nft-migrate.test.mjs:71-128`. No test for height zero.
 
-**Finishing an existing move.** Read status for the same NFT after burn submission. The passing result is a saved minted state with a positive height. If the row still says minting, inspect the relay result through the status handler in `server/profile-nft-migrate.js:123-142` and `:201-203`. A closed new-move switch alone does not explain a stalled replacement.
+With new moves closed, status still works. Starting, signing or burning a pre-burn move returns 403. Starting an existing `burn_submitted` or `minting` move asks the relay for its current result and restarts the mint if it is unfinished and idle. See `server/profile-nft-migrate.js:33-36` and `:199-215`. The closed-window fixture exercises a mint in progress at `server/profile-nft-migrate.test.mjs:136-188`.
+
+## Service level checks for rendering and migration
+
+For a new portrait, check `profile_nft_render_jobs` for completion and the portrait for its saved image content ID and title. On failure, read the code, HTTP status and attempt in `profile_nft_render_failed`. A provider that runs out of credit can return HTTP 402. Without a more specific code the worker marks this permanent. A portrait that has used all its allowed provider calls also stops. A timeout (408) can retry until attempt three. Issue #339 reports that members were told to expect another attempt after retries were exhausted. Check the stored state before promising a retry. Restoring credit does not requeue a failed job. See `server/profile-nft-failures.js:11-31`, `server/profile-nft-render-worker.js:93-122` and `server/repositories/profile-nft-render-jobs.js:89-100`.
+
+For a move, send `POST /api/profile/nft/migrate` with `phase: status` and the original `nftId`. After the burn, the completion evidence is the replacement ID and a positive mint height. This status request can advance an outstanding mint (`server/profile-nft-migrate.js:123-143` and `:199-204`).

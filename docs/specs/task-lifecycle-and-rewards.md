@@ -1,29 +1,31 @@
-# From a task offer to a recorded reward
+# Following a task from offer to payment
 
-A task can finish with zero PFT even though its publication transaction moved one drop. That drop carries the decision. It is not earnings. To reconcile a task, first identify what the member was allowed to do, then what the reviewer awarded, then what the ledger actually delivered. The rules below describe Task Node at `344abc6`.
+To investigate a missing reward, find the last action the member or worker completed. The task can stop before review, during scoring or after a payment was sent. The review worker scores the answer. The award is the amount earned in Post Fiat tokens (PFT). The ledger transaction that publishes the decision can carry a small payment even when earnings are zero. These rules describe revision `344abc6`.
 
-## Which evidence can the member submit?
+## Who acts next?
 
-| Rule | Browser action | Code | Test |
-| --- | --- | --- | --- |
-| 1 | A proposed task offers accept and refuse. | `shared/task-lifecycle.js:23-35` | `scripts/task-lifecycle-smoke.mjs:24-28` |
-| 2 | An accepted task opens initial evidence. After submission that gate closes while the worker reviews it. | `shared/task-lifecycle.js:36-60`, `shared/task-lifecycle.js:190-205` | `scripts/task-lifecycle-smoke.mjs:20` checks refresh after submission. No test cited for this pair of evidence gates. |
-| 3 | A verification request opens the verification evidence gate. Once the member sends the response, the task needs a fresh read while it awaits the worker. | `shared/task-lifecycle.js:61-87` | `scripts/task-lifecycle-smoke.mjs:19-23` |
-
-## How much did the member earn?
-
-4. **Cap the model's recommendation.** An explicit reject pays zero. Otherwise, with a positive finite recommendation and offer, the award is the smallest of the recommendation, the offer and any positive finite badge cap. Return the award with two decimal places. For example, a recommendation of 9 PFT, an offer of 8 and a badge cap of 5 yield 5.00 PFT. The cap still leaves room for a smaller recommendation: 4 PFT under the same limits yields 4.00. The implementation is in `server/task-review-core.js:144-153` and `server/task-review-reward.js:75-88`. The cap fixture is `scripts/task-review-idempotency-smoke.mjs:175-189`. The smaller recommendation and invalid offer fixtures are `scripts/task-review-integrity-smoke.mjs:12-16`.
-
-5. **Separate earnings from the carrier.** One PFT equals one million drops. An 18 PFT award puts 18,000,000 drops on the transaction, with zero carrier drops. A zero award puts one drop on the transaction and records 0.00 PFT as earnings. Code: `server/task-review-reward.js:269-302`. Both cases: `scripts/task-review-idempotency-smoke.mjs:338-382`.
-
-6. **Reconcile an uncertain legacy payment before retry.** The payment guard is the stored record of the original attempt. The legacy ledger reader checks the transaction against that record and the task. A validated success must also report the expected delivered amount. A matching validated fee-claiming failure (a result beginning with `tec`) is unpaid. Only a stored, validated failure with the matching transaction hash qualifies for explicit retry. Code: `server/task-reward-reconciliation.js:9-29` and `:99-111`. Wrong amount, wrong hash and duplicate retry: `scripts/task-reward-reconciliation-smoke.mjs:15-19` and `:30-38`. This rule covers the legacy payment reader.
-
-## Service level
-
-For a task requiring verification, count the path as up when generation offers work, submitted evidence advances to a verification request, and the final decision can be reconciled. Diagnose the first missing transition.
-
-| Symptom | Observation that distinguishes it |
+| Task state | Next action |
 | --- | --- |
-| A new request stays queued | Running out of model credit can stop offers while HTTP still answers. Look for `inference_http_402` on the request. Rule 7: the credit gate holds work until its next balance check and remains closed on confirmed exhaustion. Code: `server/inference-credits.js:255-285`. The outage fixture checks the queue at `scripts/taskgen-credit-outage-retry-smoke.mjs:115-125` and resumed generation at lines 175–185. |
-| A member submitted evidence but cannot answer verification | Read the task's stored status and the two evidence gates together. In issue [#347](https://github.com/postfiatorg/tasknode/issues/347), the verification worker stalled between the two inputs. Asking the member to resubmit would not explain that transition. |
-| A reward publication has an uncertain outcome | Run `node scripts/task-reward-reconcile.mjs --task TASK_ID` in the appropriate test environment. Its default reads evidence without applying a change (`scripts/task-reward-reconcile.mjs:5-12`). An unavailable ledger read leaves the outcome held (`scripts/task-reward-reconciliation-smoke.mjs:49-52`). |
+| Proposed | The member accepts or refuses the offer. |
+| Accepted | The member can submit initial evidence. |
+| Submitted | Initial and verification inputs are closed while the worker prepares a verification request. |
+| Verification requested | The member can submit the requested follow-up evidence. |
+| Verification response submitted | The browser refreshes while the worker reviews the response. |
+| Reward decided | The browser refreshes for the published result. A rewarded task records earnings. A refusal or rejection ends the work without a positive award. |
+
+The browser reads these permissions from `shared/task-lifecycle.js:23-117` and `:190-205`. Offer actions, verification input and refresh behavior are tested at `scripts/task-lifecycle-smoke.mjs:19-28`. The submitted-state fixture checks both closed inputs at `scripts/direct-write-submission-review-postgres-smoke.mjs:135-146`.
+
+## How much was paid?
+
+1. **Cap the award.** A rejection pays zero. Otherwise the award cannot exceed the recommendation, the offer or the positive limit attached to the member's badge. An offer or recommendation that is missing, nonfinite or zero or less yields zero. With a recommendation of 9 PFT, an offer of 8 and a badge limit of 5, the recorded award is 5.00 PFT. See `server/task-review-core.js:144-153` and `server/task-review-reward.js:75-88`. The fixtures cover capping and invalid offers at `scripts/task-review-idempotency-smoke.mjs:175-189` and `scripts/task-review-integrity-smoke.mjs:12-16`. Neither asserts rejection with a positive recommendation.
+2. **Read earnings from the award.** One drop is one millionth of a PFT. In the legacy payment, an 18 PFT award sends 18,000,000 drops. A zero award sends one drop to carry the decision and records earnings of 0.00. See `server/task-review-core.js:11-12` and `:302-306`, `server/task-review-reward.js:269-302` and `scripts/task-review-idempotency-smoke.mjs:338-382`.
+3. **FastPay receipt.** FastPay is the payout path for eligible Post Fiat L1 addresses. When enabled and supplied with a payout driver, the worker calls it and verifies the returned receipt (`server/task-review-reward.js:710-751`).
+4. **Legacy ledger receipt.** On the older payment path, the reader matches a validated transaction to the stored payment attempt. Success requires the expected delivered amount. A matching validated result beginning with `tec` establishes nonpayment. Only a stored validated failure with the same transaction hash qualifies for explicit retry. See `server/task-reward-reconciliation.js:9-29` and `:99-113`. Legacy mismatch and retry fixtures are at `scripts/task-reward-reconciliation-smoke.mjs:15-19` and `:30-38`.
+
+## Service level checks for a missing reward
+
+**No offer.** Follow the request in `GET /api/tasks/requests`. When the model provider returns HTTP 402 for exhausted credit, the generation worker leaves the request queued. PostgreSQL retains `inference_http_402` in `task_requests.last_error` or `network_task_generation_jobs.last_error`. The member sees “task generation is temporarily unavailable.” After backoff, confirmed exhaustion keeps the gate closed, confirmed recovery opens it and an unreadable balance allows a trial generation call. See `server/inference-credits.js:255-293`. Initial parking and redaction, a held queue, and resumed generation are separate assertions in `scripts/taskgen-credit-outage-retry-smoke.mjs:115-128`, `:154-163` and `:175-185`.
+
+**No verification request.** Read `GET /api/tasks/detail?taskId=TASK_ID` and inspect `verificationRequestStatus`. Review failures, including model-credit errors, back off exponentially. Repeated failures or an overdue request can set `stalled: true`. Both inputs stay closed in the submitted state. Read its failure count, last error code and retry phase before asking the member for more evidence. Issue #347 documents a stall and #390 documents evidence URLs that failed to resolve. See `server/task-review-worker.js:56-69`, `server/task-review-publication.js:395-412` and `server/task-verification-view.js:80-101`.
+
+**Uncertain payment.** For a legacy attempt, `node scripts/task-reward-reconcile.mjs --task TASK_ID` reads without applying changes. It selects eligible rows older than 15 minutes whose last reconciliation is also older than 15 minutes. An unavailable ledger read leaves the outcome held (`scripts/task-reward-reconcile.mjs:5-12`, `server/task-reward-reconciliation.js:54-63`, `scripts/task-reward-reconciliation-smoke.mjs:50-52`). For FastPay, follow the order receipt and the queued job that stores a retrievable copy of its supporting content. Issue #498 reports a failed first storage attempt that was never retried. For a validator payout specifically, issue #363 documents a first attempt using the previous day's registry snapshot.

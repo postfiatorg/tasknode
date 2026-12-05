@@ -3,7 +3,7 @@ title = "Wallet and NAVCoin"
 kind = "feature"
 core = true
 visibility = "community"
-owner = ""
+owner = "@goodalexander"
 summary = "Wallet creation and sends, NAVCoin discovery and markets, bridge deposits and withdrawals."
 depends_on = ["accounts-and-identity"]
 tasks = []
@@ -21,12 +21,15 @@ paths = [
   "docs/specs/wallet-and-navcoin.md",
   "docs/wallet",
   "docs/wiki/architecture/ethereum-deposit-rpc.md",
+  "docs/wiki/architecture/pftl-archive-wallet-sync.md",
   "docs/wiki/architecture/pftl-cache-reducer.md",
   "docs/wiki/architecture/pftl-cache-retention.md",
   "docs/wiki/architecture/pftl-current-rpc-and-wss.md",
+  "docs/wiki/architecture/pftl-history-rpc-and-archive-wss.md",
   "docs/wiki/architecture/pftl-hot-wallet-sync.md",
   "docs/wiki/architecture/pftl-transaction-cache.md",
   "docs/wiki/architecture/pftl-wss-watcher.md",
+  "docs/wiki/architecture/pftl.md",
   "docs/wiki/surfaces/wallet.md",
   "ops/navcoin-relay.Caddyfile",
   "ops/navcoin-relay.service",
@@ -42,6 +45,7 @@ paths = [
   "scripts/l1-derive-master-seed.py",
   "scripts/l1-validator-postgres-smoke.mjs",
   "scripts/l1-validator-smoke.mjs",
+  "scripts/pftl-cache-archive-postgres-smoke.mjs",
   "scripts/pftl-cache-health-retention-postgres-smoke.mjs",
   "scripts/pftl-cache-postgres-smoke.mjs",
   "scripts/pftl-cache-reducer-postgres-smoke.mjs",
@@ -128,15 +132,13 @@ paths = [
   "server/runtime-store-ethereum-deposits.js",
   "server/runtime-store-wallet-grants.js",
   "server/runtime-store-wallet.js",
+  "server/system-status-pftl.js",
   "server/wallet-build.js",
   "server/wallet-initiation-eligibility.js",
   "server/wallet-initiation-grants-db.js",
   "server/wallet-send.js",
   "shared/l1-unified-kdf.js",
-  "src/features/billing/ethereum-top-up-modal.jsx",
-  "src/features/billing/ethereum-top-up.css",
-  "src/features/billing/ethereum-top-up.jsx",
-  "src/features/billing/evm-wallet-pay.js",
+  "src/features/billing",
   "src/features/wallet",
   "src/pftl-explorer.js",
   "src/styles-dialogs-wallet.css",
