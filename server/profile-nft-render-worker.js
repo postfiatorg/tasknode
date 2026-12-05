@@ -65,7 +65,7 @@ export async function runProfileNftRenderWorkerOnce({ env = process.env, deps = 
         ? profileNftFaceChoice(job.stylePreference.slice(5))
         : profileNftFaceChoice(job.artSpec?.face) || await (deps.faceChoice || getProfileNftFaceChoice)({ accountId: job.accountId });
       const seed = profileNftArtSeed(job.accountId, env);
-      const prepared = await (deps.prepare || createProfileNftArtSpec)({ sourcePacket, seed, face, ...modelOptions });
+      const prepared = await (deps.prepare || createProfileNftArtSpec)({ sourcePacket, jobId: job.id, seed, face, ...modelOptions });
       await saveProfileNftArtSpec(job, prepared);
       Object.assign(job, { artSpec: prepared.artSpec, sanitizedPrompt: prepared.prompt, promptDigest: prepared.promptDigest, templateDigest: prepared.templateDigest, renderAsset: {} });
     }

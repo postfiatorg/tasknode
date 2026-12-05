@@ -206,8 +206,9 @@ export async function buildDailyProfileNftBackfillManifest({
   runDates = [],
   maxAccounts = BACKFILL_MAX_ACCOUNTS,
   selectedAt = new Date().toISOString(),
-  personalTaskThreshold = Number(process.env.TASKNODE_PROFILE_NFT_DAILY_PERSONAL_TASK_THRESHOLD || 3),
-  networkTaskThreshold = Number(process.env.TASKNODE_PROFILE_NFT_DAILY_NETWORK_TASK_THRESHOLD || 1),
+  env = process.env,
+  personalTaskThreshold = Number(env.TASKNODE_PROFILE_NFT_DAILY_PERSONAL_TASK_THRESHOLD || 3),
+  networkTaskThreshold = Number(env.TASKNODE_PROFILE_NFT_DAILY_NETWORK_TASK_THRESHOLD || 1),
   dependencies = {},
 } = {}) {
   const normalizedRunDates = normalizeRunDates(runDates);
@@ -217,7 +218,7 @@ export async function buildDailyProfileNftBackfillManifest({
   }
   const listBackfillSlots = dependencies.listBackfillSlots || listDailyProfileNftBackfillSlots;
   const candidates = await listBackfillSlots({
-    runDates: normalizedRunDates,
+    runDates: normalizedRunDates, env,
     personalTaskThreshold,
     networkTaskThreshold,
   });

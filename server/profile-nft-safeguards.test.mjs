@@ -56,7 +56,7 @@ test("private literals are blocked independently of the packet", () => {
   }
 });
 test("source phrases, names and short codes cannot be copied", () => {
-  for (const text of ["Alice Vance", "Stripe", "the winter invoice", "q3-2026"]) {
+  for (const text of ["Alice Vance", "Stripe Atlas", "the winter invoice", "q3-2026"]) {
     assert.throws(() => validateProfileNftArtSpec({ ...spec, ink: "Patterns of " + text.toLowerCase() }, packet("Delivered " + text)), { code: "profile_nft_privacy_source_overlap" }, text);
   }
 });

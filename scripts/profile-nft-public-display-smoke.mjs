@@ -65,6 +65,24 @@ try {
     assert.deepEqual((await client.query("SELECT metadata_json FROM profile_nfts")).rows[0].metadata_json.art.form, art.form);
     assert.equal((await client.query("SELECT metadata_json FROM profile_nfts")).rows[0].metadata_json.art.face, "woman");
   });
+  const limitsMigration = await readFile(new URL("../server/db/migrations/178_profile_nft_generation_limits.sql", import.meta.url), "utf8");
+  await transaction(async client => {
+    await client.query("CREATE TEMP TABLE profile_nfts (id text, account_id text) ON COMMIT DROP");
+    await client.query("CREATE TEMP TABLE profile_nft_render_jobs (profile_nft_id text, created_at timestamptz) ON COMMIT DROP");
+    await client.query("CREATE TEMP TABLE profile_nft_daily_awards (profile_nft_id text) ON COMMIT DROP");
+    await client.query("SET LOCAL search_path TO pg_temp");
+    await client.query("INSERT INTO profile_nfts VALUES ('manual','member'), ('daily','member')");
+    await client.query("INSERT INTO profile_nft_render_jobs VALUES ('manual',now()), ('daily',now())");
+    await client.query("INSERT INTO profile_nft_daily_awards VALUES ('daily')");
+    await client.query(limitsMigration);
+    assert.equal((await client.query("SELECT starts FROM profile_nft_manual_usage")).rows[0].starts, 1);
+    await client.query("UPDATE profile_nft_manual_usage SET starts=4");
+    await client.query("UPDATE profile_nft_render_jobs SET render_count=2, model_call_count=3, manual_request=true WHERE profile_nft_id='manual'");
+    await client.query(limitsMigration);
+    assert.equal((await client.query("SELECT starts FROM profile_nft_manual_usage")).rows[0].starts, 4);
+    assert.deepEqual((await client.query("SELECT render_count, model_call_count, manual_request FROM profile_nft_render_jobs WHERE profile_nft_id='manual'")).rows[0],
+      { render_count: 2, model_call_count: 3, manual_request: true });
+  });
   console.log("Public leaderboard, member gallery, legacy choice migration and pin metadata passed");
 } finally {
   globalThis.fetch = originalFetch;

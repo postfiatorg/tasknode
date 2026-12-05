@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import { createProfileNftArtSpec } from "../server/profile-nft-art-spec.js";
-import { query } from "../server/db/pool.js";
+import { query, transaction } from "../server/db/pool.js";
+import { deleteAccountRows } from "../server/account-deletion-db.js";
 import { profileNftGenerateStart } from "../server/profile-nft-generation.js";
 import { runProfileNftRenderWorkerOnce } from "../server/profile-nft-render-worker.js";
 import { reviewRenderedProfileNftImage } from "../server/profile-nft-image-review.js";
@@ -123,6 +124,8 @@ export async function checkPortraitLimits({ accountId, zeroTaskAccount, prepared
     assert.equal(worker.profileNftId,fresh.body.nft.id);
     assert.equal(await renewProfileNftRenderClaim(worker),true);
     assert.equal((await query("SELECT lease_expires_at BETWEEN now()+interval '5 minutes' AND now()+interval '7 minutes' AS ok FROM profile_nft_render_jobs WHERE id=$1",[worker.id])).rows[0].ok,true);
+    assert.equal(await renewProfileNftRenderClaim({id:worker.id, workerAttemptId:worker.workerAttemptId}),true);
+    assert.equal((await query("SELECT lease_expires_at BETWEEN now()+interval '14 minutes' AND now()+interval '16 minutes' AS ok FROM profile_nft_render_jobs WHERE id=$1",[worker.id])).rows[0].ok,true);
     const settled = await Promise.allSettled(Array.from({length:9}, () => reserveProfileNftCall(worker,"model")));
     assert.equal(settled.filter(r => r.status==="fulfilled").length,8);
     assert.equal(settled.find(r => r.status==="rejected").reason.message,"profile_nft_call_budget_exhausted");
@@ -133,6 +136,14 @@ export async function checkPortraitLimits({ accountId, zeroTaskAccount, prepared
     await assert.rejects(reserveProfileNftCall(worker,"model"),{code:"profile_nft_render_lease_lost"});
     await assert.rejects(reserveProfileNftCall(reclaimed,"model"),{message:"profile_nft_call_budget_exhausted"});
     assert.equal((await query("SELECT model_call_count FROM profile_nft_render_jobs WHERE id=$1",[worker.id])).rows[0].model_call_count,8);
+    const erasureId = zeroTaskAccount + "_erased";
+    await query("INSERT INTO profile_nft_manual_usage VALUES ($1, current_date, 5)", [erasureId]);
+    assert.equal((await start(erasureId)).status, 429);
+    const deleted = await transaction(client => deleteAccountRows(client, {accountId: erasureId}));
+    assert.equal(deleted.tables.profile_nft_manual_usage, 1);
+    const recreated = await start(erasureId);
+    assert.equal(recreated.status, 202);
+    await query("UPDATE profile_nft_render_jobs SET status='completed' WHERE profile_nft_id=$1", [recreated.body.nft.id]);
   } finally {
     await query("DELETE FROM pftl_sync_wallets WHERE account_id=$1",[accountId]);
     await query("DELETE FROM app_accounts WHERE account_id=$1",[accountId]);

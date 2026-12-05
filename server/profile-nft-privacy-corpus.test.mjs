@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { validateProfileNftArtSpec, createProfileNftArtSpec } from "./profile-nft-art-spec.js";
-import { hasProfileNftPrivateLiteral, hasProfileNftSourceOverlap } from "./profile-nft-privacy.js";
+import { validateProfileNftArtSpec, createProfileNftArtSpec, publicProfileNftArtSpec, profileNftFeature, renderProfileNftArtPrompt } from "./profile-nft-art-spec.js";
+import { hasProfileNftPrivateLiteral, hasProfileNftSourceOverlap, profileNftSafeVisuals } from "./profile-nft-privacy.js";
+import { paletteDirection } from "./profile-nft-art-directions.js";
 import { PROFILE_NFT_RANK_GEAR, PROFILE_NFT_FACES, PROFILE_NFT_FEATURES } from "../shared/profile-nft-art.js";
 
 const fixture = JSON.parse(await readFile(new URL("../scripts/profile-nft-art-fixture.json", import.meta.url)));
@@ -99,17 +100,56 @@ const tasks = [...[
   "Run pre-commit lint hook",
 ].map(title => ({title}))];
 
-test("review corpus passes strict spec validation individually and as a member history", () => {
-  assert.equal(words.length, 225);
+const titleFile = async name => (await readFile(new URL(`../scripts/fixtures/profile-nft/${name}.txt`, import.meta.url), "utf8")).trim().split("\n");
+const reviewedTitles = await titleFile("review-titles");
+const additionalTitles = await titleFile("work-titles");
+const cap = word => word[0].toUpperCase() + word.slice(1);
+
+async function generate(spec, sourcePacket, options = {}) {
+  let calls = 0;
+  const result = await createProfileNftArtSpec({ sourcePacket, jobId: "fixture_job", env: { VERCEL_KIMI_API_KEY: "fixture" }, ...options,
+    fetchImpl: async () => Response.json({ choices: [{ message: { content: JSON.stringify(++calls === 1 ? spec : { approved: true, findings: [], spec }) } }] }),
+  });
+  assert.equal(calls, 2);
+  return result;
+}
+
+async function assertUnchanged(spec, source) {
+  validateProfileNftArtSpec(spec, source);
+  assert.deepEqual((await generate(spec, source)).artSpec, publicProfileNftArtSpec(spec), source.tasks[0].title);
+}
+
+test("225 ordinary words survive every capitalization without rejection or repair", async t => {
+  const warnings = t.mock.method(console, "warn", () => {});
+  assert.equal(new Set(words).size, 225);
   for (const word of words) {
-    const cap = word[0].toUpperCase() + word.slice(1);
-    validateProfileNftArtSpec({ ...fixture, ink: "The figure has a " + word + " detail on the side." },
-      packet({ title: cap + " task item", description: "Done. " + cap + " review." }));
+    const spec = { ...fixture, ink: "The figure has a " + word + " detail on the side." };
+    for (const task of [
+      { title: "fix the " + word + " module" }, { title: cap(word) + " task item" },
+      { title: "Fix the " + cap(word) + " Module" }, { title: "VERIFY " + word.toUpperCase() + " BEHAVIOR" },
+      { description: "Check " + cap(word) + " behavior." },
+    ]) {
+      await assertUnchanged(spec, packet(task));
+      const display = task.title && task.title === task.title.toUpperCase() ? word.toUpperCase() : cap(word);
+      await assertUnchanged({ ...spec, ink: display + " detailing surrounds a polished spiral." }, packet(task));
+    }
   }
-  for (const spec of [fixture,kimi]) {
-    for (const task of tasks) validateProfileNftArtSpec(spec, packet(task));
-    validateProfileNftArtSpec(spec, packet(...tasks));
+  assert.equal(warnings.mock.callCount(), 0);
+});
+
+test("ordinary titles preserve both portraits individually and in member histories", async t => {
+  const warnings = t.mock.method(console, "warn", () => {});
+  assert.equal(reviewedTitles.length, 75);
+  assert.ok(new Set(additionalTitles.filter(title => !reviewedTitles.includes(title))).size >= 200);
+  const all = [...tasks, ...[...reviewedTitles, ...additionalTitles].map(title => ({ title }))];
+  for (const spec of [fixture, kimi]) {
+    for (const task of all) await assertUnchanged(spec, packet(task));
+    for (let i = 0; i < all.length; i += 200) await assertUnchanged(spec, packet(...all.slice(i, i+200)));
   }
+  assert.equal(warnings.mock.callCount(), 0);
+});
+
+test("ordinary visual terms in unrelated tasks pass strict validation", () => {
   for (const [,prose,title] of [
   ["bolted", "A heavy bolted plate on the cheek", "Bolted rack mount installation"],
   ["brace", "A narrow steel jaw brace on the left", "Brace matching refactor"],
@@ -136,7 +176,8 @@ test("review corpus passes strict spec validation individually and as a member h
 });
 
 test("literal formats and ordinary prose", () => {
-  for (const literal of ["bc1q" + "a2".repeat(19), "npub1" + "q".repeat(58), "nsec1" + "q".repeat(58),
+  for (const literal of ["4111-1111-1111-1111", "4111 1111 1111 1111", "4111111111111111",
+    "lnbc100n1p3xyzabcdefghijklmno", "pf1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", "bc1q" + "a2".repeat(19), "npub1" + "q".repeat(58), "nsec1" + "q".repeat(58),
     "1" + "Ab2".repeat(11), "7" + "Bc3".repeat(14), "X" + "Cd4".repeat(15), "2001:db8::1",
     "2001:0db8:85a3:0000:0000:8a2e:0370:7334", "415-555-0199", "(415) 555-0199", "+1 415 555 0199", "123-45-6789",
     "2026-04-15", "50kPFT", "100 SOL", "100 CAD", "10 CHF", "250k", "localhost:8080", "host．example．org", "＄250,000",
@@ -144,37 +185,95 @@ test("literal formats and ordinary prose", () => {
     assert.equal(hasProfileNftPrivateLiteral("Steel around " + literal + "."), true, literal);
   }
   for (const prose of ["A head/shoulders bust", "Flat black/grey armor", "An on/off toggle", "Cold steel armor.The visor",
-    "Heavy plates, e.g. shoulder guards", "A v2.0 visor slit", "A 3.5mm jack", "16-bit pixel art portrait"]) {
+    "Cold steel armor.Black collar", "Steel visor.White rim", "Heavy plate.In shadow", "Dark armor.It glows", "A 2m tall silhouette", "4k sharp pixel edges", "Heavy plates, e.g. shoulder guards", "A v2.0 visor slit", "A 3.5mm jack", "16-bit pixel art portrait"]) {
     assert.equal(hasProfileNftPrivateLiteral(prose), false, prose);
   }
 });
+test("correct sentence spacing before publication while retaining domain checks", async () => {
+  const spec = { ...fixture, ink: "Cold steel armor.Black collar." };
+  const normal = await generate(spec, packet({title: "Finish artwork"}));
+  assert.equal(normal.artSpec.ink, "Cold steel armor. Black collar.");
+  assert.ok(!normal.prompt.includes("armor.Black"));
+  assert.throws(() => validateProfileNftArtSpec(spec, packet({title: "Check https://armor.black/metrics"})), {code:"profile_nft_privacy_source_overlap"});
+  for (const domain of ["armor.Black", "See plate.In today", "host.It", "cold.armor.Black", "steel armor.Black:80 collar", "steel armor.Black/path collar"]) {
+    assert.equal(hasProfileNftPrivateLiteral(domain), true, domain);
+  }
+});
+
 test("cross-field phrases, names and complete source tokens", () => {
   for (const [fields,title] of [[["Snow in the winter", "invoice rides high"], "Check the winter invoice"],
-    [["steel acmes"], "Shipped Acme integration"], [["a square ridge"], "Integrate Square POS"],
-    [["an alice vance crest"], "Alice Vance"], [["steel q3-2026 trim"], "Check q3-2026"]]) {
+    [["the square pos mark"], "Integrate Square POS"], [["a line of acme falcons"], "Ship Acme Falcon"], [["under the Alice Vance crest"], "Check Alice Vance's invoice"],
+    [["an alice vance crest"], "Alice Vance"], [["a saffron escrow stamp"], "Reconcile saffron escrow"], [["steel q3-2026 trim"], "Check q3-2026"]]) {
     assert.equal(hasProfileNftSourceOverlap(fields, [{title}]), true, title);
+  }
+  for (const [art,title] of [["a stripe on the lens","Call Stripe"], ["a square ridge","Integrate Square POS"], ["steel acmes","Shipped Acme integration"]]) {
+    assert.equal(hasProfileNftSourceOverlap([art], [{title}]), false, title);
   }
   for (const title of ["Done. Bolted rack", "Done! Bolted rack", "Done: Bolted rack", "Done\n- Bolted rack"]) {
     assert.equal(hasProfileNftSourceOverlap(["A bolted jaw"], [{title}]), false);
   }
 });
-test("all software-authored gear, features and face combinations remain usable", () => {
+test("every software line survives adversarial titles and mixed fields without repairs", async t => {
+  const warnings = t.mock.method(console, "warn", () => {});
   const {who, age, skin, build, hair} = PROFILE_NFT_FACES;
-  const check = line => {
-    assert.equal(hasProfileNftPrivateLiteral(line), false, line);
-    assert.equal(hasProfileNftSourceOverlap([line], [{title:line}]), false, line);
-  };
-  for (const gear of PROFILE_NFT_RANK_GEAR) check(gear);
-  for (const family of PROFILE_NFT_FEATURES.family) for (const side of PROFILE_NFT_FEATURES.side) check(family + ", on " + side);
-  for (const w of who) for (const a of age) for (const s of skin) for (const b of build) for (const h of hair) check(`where skin shows, ${w}, ${a}, ${s} skin, ${b}, with ${h}`);
-  check("none. No skin, eyes, nose or mouth anywhere; the head is entirely machine");
+  const lines = [...PROFILE_NFT_RANK_GEAR, ...Object.values(profileNftSafeVisuals),
+    "none. No skin, eyes, nose or mouth anywhere; the head is entirely machine"];
+  for (const family of PROFILE_NFT_FEATURES.family) for (const side of PROFILE_NFT_FEATURES.side) lines.push(family + ", on " + side);
+  for (const w of who) for (const a of age) for (const s of skin) for (const b of build) for (const h of hair) lines.push(`where skin shows, ${w}, ${a}, ${s} skin, ${b}, with ${h}`);
+  for (const line of lines) {
+    const terms = line.match(/[a-z]+/gi).map(cap);
+    const source = packet({ title: terms.join(" ") }, { title: "Fix the Collar and Armor" },
+      ...terms.map(term => ({ title: "Check the " + term + " Module" })));
+    await assertUnchanged({ ...fixture, form: line, environment: profileNftSafeVisuals.environment }, source);
+  }
+  assert.equal(warnings.mock.callCount(), 0);
 });
-test("repair reviewed fields before rendering, without another model call", async () => {
+
+test("software palette instructions remain usable when copied into titles", async t => {
+  const warnings = t.mock.method(console, "warn", () => {});
+  const palette = ["black", "red", "green", "blue", "white"];
+  for (const disc of palette) for (const accent of palette.filter(color => color !== disc)) {
+    const line = paletteDirection([disc, accent]);
+    await assertUnchanged({ ...fixture, ink: line }, packet({title: line.toUpperCase()}));
+  }
+  assert.equal(warnings.mock.callCount(), 0);
+});
+
+test("trusted fallback fields bound the source scan on both sides", () => {
+  const safe = profileNftSafeVisuals.pose;
+  for (const title of ["hatch the figure", "one side bronze", "hatch bronze", safe]) {
+    for (const text of [safe, safe.toUpperCase()]) assert.equal(hasProfileNftSourceOverlap(["violet hatch", text, "bronze ivy"], [{title}]), false, title);
+  }
+});
+
+test("a genuine leak repairs exactly its field, logs only the reason and job, and keeps the portrait traits", async t => {
+  const warnings = t.mock.method(console, "warn", () => {});
+  const source = packet({ title: "Configure On-Call rotation" }, { title: "Run A/B test" }, {title: "Migrate to The Graph"});
+  for (const seed of ["fixture-seed", ""]) for (const face of ["woman", "man", "none", ""]) {
+    const clean = renderProfileNftArtPrompt(kimi, seed, face);
+    for (const key of Object.keys(profileNftSafeVisuals)) {
+      const candidate = { ...kimi, [key]: kimi[key] + " Engrave 100 CAD here." };
+      assert.throws(() => validateProfileNftArtSpec(candidate, source), {code: "profile_nft_privacy_mechanical_leak"});
+      const { artSpec, prompt } = await generate(candidate, source, {seed, face});
+      assert.deepEqual(artSpec, { ...publicProfileNftArtSpec(kimi), [key]: profileNftSafeVisuals[key] });
+      assert.ok(!prompt.includes("100 CAD"));
+      assert.equal(prompt.split("APPROVED ANONYMOUS")[0], clean.split("APPROVED ANONYMOUS")[0]);
+      if (seed) assert.ok(prompt.includes(profileNftFeature(seed)));
+      assert.deepEqual(warnings.mock.calls.at(-1).arguments, ["profile_nft_spec_repaired", {
+        jobId: "fixture_job", fields: { [key]: "profile_nft_privacy_mechanical_leak" },
+      }]);
+    }
+  }
+  assert.equal(warnings.mock.callCount(), 40);
+});
+test("a phrase spanning fields is broken once and independent literals are repaired locally", async t => {
+  const warnings = t.mock.method(console, "warn", () => {});
   const spec = { ...fixture, form: "Steel around the winter", pose: "invoice on the left.", ink: "Engrave 100 CAD here." };
-  let calls = 0;
-  const result = await createProfileNftArtSpec({sourcePacket: packet({title:"Review the winter invoice"}), env:{VERCEL_KIMI_API_KEY:"fixture"},
-    fetchImpl: async () => Response.json({choices:[{message:{content:JSON.stringify(++calls === 1 ? spec : {approved:true,findings:[],spec})}}]})});
-  assert.equal(calls,2);
-  assert.equal(result.artSpec.details,fixture.details);
+  const source = packet({title:"Review the winter invoice"});
+  const result = await generate(spec, source);
+  assert.deepEqual(result.artSpec, { ...publicProfileNftArtSpec({ ...spec, ink: fixture.ink }), pose: profileNftSafeVisuals.pose, ink: profileNftSafeVisuals.ink });
+  assert.deepEqual(warnings.mock.calls[0].arguments, ["profile_nft_spec_repaired", {jobId: "fixture_job", fields: {
+    pose: "profile_nft_privacy_source_overlap", ink: "profile_nft_privacy_mechanical_leak",
+  }}]);
   assert.ok(!result.prompt.includes("100 CAD") && !result.prompt.includes("invoice"));
 });

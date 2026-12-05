@@ -51,7 +51,7 @@ export async function claimProfileNftRenderJob({ staleMinutes = 15 } = {}) {
 
 export async function renewProfileNftRenderClaim(job) {
   const result = await query(`UPDATE profile_nft_render_jobs SET lease_expires_at=now()+($3 * interval '1 minute'),updated_at=now()
-    WHERE id=$1 AND worker_attempt_id=$2 AND status='rendering' AND lease_expires_at>now() RETURNING id`, [job.id,job.workerAttemptId,job.staleMinutes]);
+    WHERE id=$1 AND worker_attempt_id=$2 AND status='rendering' AND lease_expires_at>now() RETURNING id`, [job.id,job.workerAttemptId,job.staleMinutes ?? 15]);
   return Boolean(result.rowCount);
 }
 
