@@ -1,0 +1,63 @@
+id = "connector-mcp"
+title = "Connector and MCP"
+kind = "service"
+core = true
+visibility = "community"
+owner = ""
+summary = "Terminal API, MCP transport, agent clients and local connector installation."
+depends_on = ["accounts-and-identity", "task-lifecycle-and-rewards"]
+tasks = []
+proof_not_applicable = "Protocol behavior depends on HTTP and terminal session state. The connector smoke exercises both."
+
+[spec]
+path = "docs/specs/connector-mcp.md"
+
+[assurance]
+required = ["spec-fact-check"]
+
+[code]
+paths = [
+  "docs/specs/connector-mcp.md",
+  "docs/wiki/architecture/tasknode-terminal-contract.md",
+  "docs/wiki/surfaces/agents.md",
+  "packages",
+  "public/agent-connect.js",
+  "public/l1-validator.sh",
+  "public/validator.sh",
+  "reference_clients",
+  "scripts/agent-connect-funnel.mjs",
+  "scripts/agent-quality-gates-smoke.mjs",
+  "scripts/agent-rate-limit-persistence-smoke.mjs",
+  "scripts/prompt-device-smoke.mjs",
+  "scripts/prompt-installer-smoke.mjs",
+  "scripts/tasknode-cli-smoke.mjs",
+  "scripts/tasknode-mcp-smoke.mjs",
+  "scripts/terminal-account-selection-smoke.mjs",
+  "scripts/terminal-auth-repository-smoke.mjs",
+  "scripts/terminal-chat-smoke.mjs",
+  "scripts/validator-connect-postgres-smoke.mjs",
+  "scripts/validator-connect-shell-smoke.mjs",
+  "scripts/validator-token-signing-smoke.mjs",
+  "server/agent-connect.js",
+  "server/agent-install.js",
+  "server/agent-origin.js",
+  "server/agent-quality-gates.js",
+  "server/db/migrations/070_agent_rate_limit_buckets.sql",
+  "server/db/migrations/118_terminal_auth.sql",
+  "server/db/migrations/151_agent_device_sessions.sql",
+  "server/db/migrations/161_prompt_devices.sql",
+  "server/repositories/agent-rate-limits.js",
+  "server/repositories/prompt-devices.js",
+  "server/repositories/terminal-auth.js",
+  "server/repositories/validator-connect.js",
+  "server/runtime-store-terminal-auth.js",
+  "server/tasknode-mcp.js",
+  "server/tasknode-terminal-evidence.js",
+  "server/tasknode-terminal-routes.js",
+  "server/validator-connect-routes.js",
+  "src/app/pending-agent-link.js",
+]
+
+[[verification]]
+path = "scripts/tasknode-mcp-smoke.mjs"
+kind = "test"

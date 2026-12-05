@@ -1,0 +1,119 @@
+id = "profile-nfts"
+title = "Profile NFTs"
+kind = "feature"
+core = true
+visibility = "community"
+owner = ""
+summary = "Portrait rendering, image review, minting and migration."
+depends_on = ["accounts-and-identity", "wallet-and-navcoin"]
+tasks = []
+proof_not_applicable = "Image review and mint progress depend on provider responses. The repository exercises them with render and migration fixtures."
+
+[spec]
+path = "docs/specs/profile-nfts.md"
+
+[assurance]
+required = ["spec-fact-check"]
+
+[code]
+paths = [
+  "docs/plans/profile-nft-techno-mordor-2026-09-06.md",
+  "docs/specs/profile-nfts.md",
+  "ops/nft-migration",
+  "prompts/non_production/profile_nft_dev",
+  "prompts/profile/operator_badge_image_review_v2.md",
+  "prompts/profile/operator_badge_image_v1.md",
+  "prompts/profile/operator_badge_review_v1.md",
+  "prompts/profile/operator_badge_spec_v1.md",
+  "prompts/profile/profile_nft_image_v1.md",
+  "prompts/profile/profile_nft_privacy_abstraction_v1.md",
+  "prompts/profile/profile_nft_privacy_review_v1.md",
+  "prompts/profile/profile_nft_title_v1.md",
+  "prompts/profile/techno_mordor_reference_prompts.json",
+  "scripts/__pycache__/l1-nft-settle.cpython-312.pyc",
+  "scripts/fixtures/profile-nft",
+  "scripts/import-pftasks-profile-nfts.mjs",
+  "scripts/l1-nft-settle.py",
+  "scripts/nft-burn-migrate.mjs",
+  "scripts/nft-inventory.mjs",
+  "scripts/nft-migrate-live.mjs",
+  "scripts/profile-nft-art-fixture.json",
+  "scripts/profile-nft-art-smoke.mjs",
+  "scripts/profile-nft-badge-smoke.mjs",
+  "scripts/profile-nft-cid-repin-smoke.mjs",
+  "scripts/profile-nft-cid-repin.mjs",
+  "scripts/profile-nft-daily-worker-smoke.mjs",
+  "scripts/profile-nft-flow-smoke.mjs",
+  "scripts/profile-nft-generation-limits-fixture.mjs",
+  "scripts/profile-nft-image-proxy-smoke.mjs",
+  "scripts/profile-nft-pipeline-smoke.mjs",
+  "scripts/profile-nft-prompt-smoke.mjs",
+  "scripts/profile-nft-public-display-smoke.mjs",
+  "scripts/profile-nft-recovery-smoke.mjs",
+  "scripts/profile-nft-selection-smoke.mjs",
+  "scripts/profile-nft-thumbnail-warm.mjs",
+  "scripts/wallet-nft-inventory-smoke.mjs",
+  "scripts/wallet-nft-inventory.mjs",
+  "server/db/migrations/018_profile_nfts.sql",
+  "server/db/migrations/095_profile_nft_daily_awards.sql",
+  "server/db/migrations/097_profile_nft_daily_worker_hardening.sql",
+  "server/db/migrations/106_profile_nft_render_jobs.sql",
+  "server/db/migrations/136_profile_nft_art_pipeline.sql",
+  "server/db/migrations/137_profile_nft_image_lookup.sql",
+  "server/db/migrations/138_profile_nft_display_name.sql",
+  "server/db/migrations/176_profile_nft_migrations.sql",
+  "server/db/migrations/177_profile_nft_face_preferences.sql",
+  "server/db/migrations/178_profile_nft_generation_limits.sql",
+  "server/l1/dual-chain-nfts.js",
+  "server/l1/nft-burn-migrator.js",
+  "server/l1/nft-inventory.js",
+  "server/l1/nft-migration-relay-server.js",
+  "server/l1/nft-migration-relay.js",
+  "server/l1/nft-migration-transports.js",
+  "server/l1/nft-migration.test.mjs",
+  "server/l1/nft-protocol.js",
+  "server/pftl-nfts.js",
+  "server/profile-nft-art-directions.js",
+  "server/profile-nft-art-spec.js",
+  "server/profile-nft-badge.js",
+  "server/profile-nft-daily-worker.js",
+  "server/profile-nft-display.js",
+  "server/profile-nft-failures.js",
+  "server/profile-nft-generation.js",
+  "server/profile-nft-image-provider.js",
+  "server/profile-nft-image-proxy.js",
+  "server/profile-nft-image-review.js",
+  "server/profile-nft-migrate.js",
+  "server/profile-nft-migrate.test.mjs",
+  "server/profile-nft-mint.js",
+  "server/profile-nft-privacy-corpus.test.mjs",
+  "server/profile-nft-privacy-gateway.js",
+  "server/profile-nft-privacy.js",
+  "server/profile-nft-prompts.js",
+  "server/profile-nft-render-worker.js",
+  "server/profile-nft-safeguards.test.mjs",
+  "server/profile-nft-task-source.js",
+  "server/profile-nft-thumbnails.js",
+  "server/profile-nft-title.js",
+  "server/repositories/profile-nft-daily-awards.js",
+  "server/repositories/profile-nft-generation-policy.js",
+  "server/repositories/profile-nft-migrations.js",
+  "server/repositories/profile-nft-render-jobs.js",
+  "server/repositories/profile-nfts.js",
+  "server/system-status-profile-nft.js",
+  "shared/profile-nft-art.js",
+  "shared/profile-nft-labels.js",
+  "src/features/profile/ExpandableProfileImage.jsx",
+  "src/features/profile/NftMigrationDialog.jsx",
+  "src/features/profile/ProfileArtTraits.jsx",
+  "src/features/profile/ProfilePortrait.jsx",
+  "src/features/profile/dual-chain-nfts.js",
+  "src/features/profile/nft-migration.js",
+  "src/features/profile/profile-image-viewer.css",
+  "src/features/profile/profile-nft-images.js",
+  "src/features/profile/profile-nft-migration.css",
+]
+
+[[verification]]
+path = "server/profile-nft-safeguards.test.mjs"
+kind = "test"
