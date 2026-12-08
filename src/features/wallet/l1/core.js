@@ -185,7 +185,7 @@ export class L1WalletCore {
   async subscribe(handler) {
     this.requireUnlocked();
     const generation = this.#generation;
-    const response = rpcResult(await this.call('wallet_subscribe', { address: this.address, include_assets: true, interval_ms: 1500 }));
+    const response = rpcResult(await this.call('wallet_subscribe', { address: this.address, include_assets: true, interval_ms: 10000 }));
     if (!response.subscription_id) throw new Error('Wallet subscription unavailable');
     this.assertCurrent(generation);
     const off = this.#rpc.onNotification(event => {

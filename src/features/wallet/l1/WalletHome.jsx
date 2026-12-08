@@ -2,7 +2,7 @@ import { openBridge } from './bridge/direction.js';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowDownToLine, ArrowUpRight, ChartCandlestick, Check, ChevronRight, HandCoins, History, RefreshCw, ArrowUpFromLine } from 'lucide-react';
 import { ActivityRows, useActivity } from './Activity.jsx';
-import { Amount, AssetAvatar, Card, CardHead, Details, Empty, Notice, Skeleton, Spinner } from './ui.jsx';
+import { Amount, AssetAvatar, Card, CardHead, CopyButton, Details, Empty, Notice, Skeleton, Spinner } from './ui.jsx';
 import { amount, amountParts, usd } from './format.js';
 import { classifyLines } from './portfolio.js';
 import { heldNavValues } from './gallery/model.js';
@@ -13,8 +13,8 @@ function JourneyCard({ held, onNavigate, loaded }) {
   const done = loaded ? [hasCash || hasNav, hasCash || hasNav, hasNav] : [false, false, false];
   const next = loaded ? done.findIndex(value => !value) : -2;
   const steps = [
-    ['Bridge', 'Connect MetaMask', 'Link the Ethereum account that holds your USDC.'],
-    ['Bridge', 'Convert USDC to PFUSDC', 'Deposit on Ethereum; credited here once proven.'],
+    ['Bridge', 'Connect Phantom', 'Link the Solana wallet that holds your USDC.'],
+    ['Bridge', 'Convert USDC to PFUSDC', 'Deposit on Solana; credited here once proven.'],
     ['Gallery', 'Choose a NAVCoin', 'Read its NAV, verification and available markets.'],
   ];
   return <Card className="l1-journey">
@@ -127,6 +127,13 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
           <div className="l1-eyebrow">Total value</div>
           <button type="button" className="l1-btn is-sm is-ghost" onClick={() => { void refresh(); gallery.refresh(); }} disabled={refreshing} aria-label="Refresh balances">{refreshing ? <Spinner size={14} /> : <RefreshCw size={14} aria-hidden />}Refresh</button>
         </div>
+        {client.address && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 10, marginBottom: 14, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--l1-border)', background: 'var(--l1-bg)' }}>
+          <div style={{ minWidth: 0 }}>
+            <div className="l1-eyebrow" style={{ marginBottom: 2 }}>Your Post Fiat address</div>
+            <div className="l1-mono" data-testid="l1-home-address" style={{ wordBreak: 'break-all', userSelect: 'all' }}>{client.address}</div>
+          </div>
+          <CopyButton value={client.address} label="wallet address" />
+        </div>}
         <div className="l1-total" aria-live="polite">
           {total === null ? (loading || gallery.loading ? <Skeleton width="260px" height={48} /> : <span style={{ fontSize: 28, color: 'var(--l1-muted)', fontWeight: 600 }}>Value unavailable</span>)
             : <><span className="l1-total-cur">$</span>{whole}<span className="l1-amt-frac">{fraction}</span></>}
