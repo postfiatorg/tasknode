@@ -37,7 +37,7 @@ test('changed quote, intent, chain domain and unreviewed quote cannot sign', asy
   assert.throws(() => builder.sign(intent, { ...q }, address, 'fixture', wasm), /changed/);
   q.minimum_fee = 100;assert.throws(() => builder.sign(intent, q, address, 'fixture', wasm), /changed/);
   const wrong = new TxBuilder({ call: async () => ({ ok: true, result: { ...quote, chain_id: 'wrong' } }) });
-  await assert.rejects(wrong.quote(intent, address), /devnet-2/);
+  await assert.rejects(wrong.quote(intent, address), /postfiat-testnet-1/);
 });
 test('exact PFT conversion rejects precision loss, zero, negatives and unsafe amounts', () => {
   assert.equal(pftInputAtoms('1.000001'), '1000001');

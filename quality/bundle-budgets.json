@@ -20,6 +20,12 @@
       "maxGzipBytes": 130000
     },
     {
+      "name": "deferred L1 post-quantum wallet view",
+      "pattern": "^L1WalletView-.*\\.js$",
+      "maxBytes": 140000,
+      "maxGzipBytes": 45000
+    },
+    {
       "name": "deferred document cryptography",
       "pattern": "^libsodium-wrappers-.*\\.js$",
       "maxBytes": 435000,

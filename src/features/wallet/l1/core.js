@@ -157,7 +157,9 @@ export class L1WalletCore {
             this.#keyEpoch = ep;
             return { appointed: true, epoch: ep, txId };
           }
-        } catch {}
+        } catch {
+          // Transient RPC read error; keep polling until deadline.
+        }
         await new Promise(resolve => setTimeout(resolve, 4000));
       }
       throw new Error('Everyday key appointment submitted; waiting for finality. Refresh shortly.');

@@ -1,3 +1,4 @@
+import { CHAIN_ID, GENESIS_HASH } from '../lib/utils.js';
 import { vaultBridgeRouteProfileHash } from './bridge-route.js';
 import { governedRouteBinding } from './evm.js';
 export const address = `pf${'33'.repeat(20)}`;
@@ -19,8 +20,8 @@ export function routeReport() {
   const hash = vaultBridgeRouteProfileHash(profile);
   return { ok: true, result: {
     schema: 'postfiat.vault_bridge.route_report.v1', active: true,
-    chain_id: 'postfiat-wan-devnet-2',
-    genesis_hash: 'ce22ca8c932da0998b484483a09647138a30e0bf44408dd49a8d6d452787ad25521aff3ed334da07e150a7233a3e90a9',
+    chain_id: CHAIN_ID,
+    genesis_hash: GENESIS_HASH,
     current_height: 100, profile, profile_hash: hash, nav_profile_policy_hash: hash, governance_route_epoch: 12,
     route_binding: governedRouteBinding(hash, 12).slice(2), nav_profile_verifier_kind: 'sp1-groth16',
   } };

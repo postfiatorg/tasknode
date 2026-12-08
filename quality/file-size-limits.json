@@ -18,6 +18,10 @@
   },
   "prefixes": [
     {
+      "prefix": "src/features/wallet/l1/wasm/",
+      "maxLines": 3000
+    },
+    {
       "prefix": "src/",
       "maxLines": 1500
     },
