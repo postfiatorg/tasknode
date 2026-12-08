@@ -132,7 +132,7 @@ export class L1WalletCore {
         PROTOCOL_VERSION,
         this.#rootBackup,
         this.#everydayBackup,
-        APPOINT_FEE_ATOMS,
+        BigInt(APPOINT_FEE_ATOMS),
       );
       this.assertCurrent(generation);
       let txId = null;

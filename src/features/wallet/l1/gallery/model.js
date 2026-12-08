@@ -55,7 +55,7 @@ export async function loadRegistry(fetcher = fetch) {
   const response = await fetcher("/api/l1/navcoin/registry", { credentials: "same-origin", cache: "no-store" });
   if (!response.ok) throw new Error("NAVCoin registry is unavailable");
   const { coins } = await response.json();
-  if (!Array.isArray(coins) || !coins.length || coins.some(c => !/^[0-9a-f]{96}$/.test(c.asset_id) || (c.nav_asset_id != null && c.nav_asset_id !== c.asset_id) || (c.market_quote_asset_id != null && !/^[0-9a-f]{96}$/.test(c.market_quote_asset_id)) || !/^[a-z0-9-]+$/.test(c.slug))) throw new Error("Invalid NAVCoin registry");
+  if (!Array.isArray(coins) || coins.some(c => !/^[0-9a-f]{96}$/.test(c.asset_id) || (c.nav_asset_id != null && c.nav_asset_id !== c.asset_id) || (c.market_quote_asset_id != null && !/^[0-9a-f]{96}$/.test(c.market_quote_asset_id)) || !/^[a-z0-9-]+$/.test(c.slug))) throw new Error("Invalid NAVCoin registry");
   return coins;
 }
 
