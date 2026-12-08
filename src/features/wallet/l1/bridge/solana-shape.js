@@ -123,9 +123,10 @@ export async function checkDepositShape(bytes, expected, { signed = false } = {}
   }
   must(!expected.source || source === expected.source, "source account");
   const data = deposit.data;
-  must(data.length === 61 && data[0] === 1 && hex(data.subarray(29)) === expected.nonce, "deposit data");
+  const recipientLen = data.length === 73 ? 32 : data.length === 61 ? 20 : 0;
+  must(recipientLen > 0 && data[0] === 1 && hex(data.subarray(9 + recipientLen)) === expected.nonce, "deposit data");
   const amount = new DataView(data.buffer, data.byteOffset, data.length).getBigUint64(1, true);
-  const recipient = "pf" + hex(data.subarray(9, 29));
+  const recipient = "pf" + hex(data.subarray(9, 9 + recipientLen));
   must(amount > 0n && (!expected.amount_atoms || String(amount) === expected.amount_atoms) &&
     (!expected.pftl_recipient || recipient === expected.pftl_recipient), "amount or recipient");
   return { signers, owner, source, amount_atoms: String(amount), pftl_recipient: recipient, durable, budget, message,

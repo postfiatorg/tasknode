@@ -31,7 +31,7 @@ function quotedOperation(operation) {
   return operation?.operation === 'offer_create' && operation.expiration_height == null ? { ...operation, expiration_height: 0 } : operation;
 }
 export function validateQuote(intent, quote, address) {
-  if (quote?.chain_id !== CHAIN_ID || quote?.genesis_hash !== GENESIS_HASH || quote?.protocol_version !== PROTOCOL_VERSION) throw new Error('Fee quote does not match devnet-2');
+  if (quote?.chain_id !== CHAIN_ID || quote?.genesis_hash !== GENESIS_HASH || quote?.protocol_version !== PROTOCOL_VERSION) throw new Error(`Fee quote does not match ${CHAIN_ID}`);
   if (!Number.isSafeInteger(Number(quote.minimum_fee)) || Number(quote.minimum_fee) < 0 || quote.minimum_fee == null
     || !Number.isSafeInteger(Number(quote.sequence)) || Number(quote.sequence) < 1) throw new Error('Invalid quote fee or sequence');
   if (intent.kind === 'transfer') {
@@ -77,17 +77,26 @@ export class TxBuilder {
     const reviewed = this.#quotes.get(quote);
     if (!reviewed || reviewed.address !== address || reviewed.intent !== canonical(intent) || reviewed.snapshot !== canonical(quote)) throw new Error('Quote changed; request a fresh review');
     validateQuote(intent, quote, address);
+    const isRootOptionD = backup && typeof backup === 'object' && typeof backup.everydayBackup === 'string';
+    const everydayBackup = isRootOptionD ? backup.everydayBackup : null;
+    const keyEpoch = isRootOptionD ? BigInt(backup.keyEpoch || 1) : 0n;
     let signed, method, field;
     if (intent.kind === 'transfer') {
-      signed = wasm.wallet_sign_transfer(backup, JSON.stringify(quote), JSON.stringify({ from: address, to: intent.to, amount: safeAtoms(intent.amount) }));
+      signed = isRootOptionD
+        ? wasm.root_wallet_sign_transfer_fields(everydayBackup, keyEpoch, JSON.stringify({ chain_id: quote.chain_id, genesis_hash: quote.genesis_hash, protocol_version: quote.protocol_version, from: address, to: intent.to, amount: safeAtoms(intent.amount), fee: quote.minimum_fee, sequence: quote.sequence }))
+        : wasm.wallet_sign_transfer(backup, JSON.stringify(quote), JSON.stringify({ from: address, to: intent.to, amount: safeAtoms(intent.amount) }));
       method = 'mempool_submit_signed_transfer_finality'; field = 'signed_transfer_json';
     } else {
       const fields = { chain_id: quote.chain_id, genesis_hash: quote.genesis_hash, protocol_version: quote.protocol_version, source: address, fee: quote.minimum_fee, sequence: quote.sequence, operation: quote.operation };
       if (intent.kind === 'asset') {
-        signed = wasm.wallet_sign_asset_transaction_fields(backup, JSON.stringify(fields));
+        signed = isRootOptionD
+          ? wasm.root_wallet_sign_asset_fields(everydayBackup, keyEpoch, JSON.stringify(fields))
+          : wasm.wallet_sign_asset_transaction_fields(backup, JSON.stringify(fields));
         method = 'mempool_submit_signed_asset_transaction_finality'; field = 'signed_asset_transaction_json';
       } else {
-        signed = wasm.wallet_sign_offer_transaction_fields(backup, JSON.stringify(fields));
+        signed = isRootOptionD
+          ? wasm.root_wallet_sign_offer_fields(everydayBackup, keyEpoch, JSON.stringify(fields))
+          : wasm.wallet_sign_offer_transaction_fields(backup, JSON.stringify(fields));
         method = 'mempool_submit_signed_offer_transaction_finality'; field = 'signed_offer_transaction_json';
       }
     }

@@ -31,7 +31,7 @@ export async function handleBridgeRoutes({ req, res, url, session, json: send, r
     const body = await readJson(req, 4 * 1024);
     const allowed = relayed ? ["address", "account"] : ["address"];
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !allowed.includes(key))
-        || !/^pf[0-9a-f]{40}$/.test(body.address || "") || (relayed && !/^[A-Za-z0-9:_@.-]{1,128}$/.test(body.account || ""))) {
+        || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(body.address || "") || (relayed && !/^[A-Za-z0-9:_@.-]{1,128}$/.test(body.account || ""))) {
       return fail(400, "invalid_faucet_request", "Invalid starter PFT request.");
     }
     const account = relayed ? body.account : String(session.accountId).replace(/[^A-Za-z0-9:_@.-]/g, "_").slice(0, 128);
@@ -86,7 +86,7 @@ export async function handleBridgeRoutes({ req, res, url, session, json: send, r
       if (!body || typeof body !== "object" || Array.isArray(body)
           || Object.keys(body).some((key) => !JOB_FIELDS.has(key))
           || body.route_id !== ROUTE || body.source_chain_id !== 1
-          || !/^pf[0-9a-f]{40}$/.test(body.pftl_recipient || "")
+          || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(body.pftl_recipient || "")
           || !/^0x[0-9a-f]{64}$/.test(body.deposit_tx_hash || "")
           || !/^0x[0-9a-f]{64}$/.test(body.deposit_id || "")
           || !/^0x[0-9a-f]{40}$/.test(body.depositor || "")

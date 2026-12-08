@@ -32,7 +32,7 @@ export async function planOfferSetup(client, config, intent, state) {
     if (line?.frozen) throw new Error('A required asset balance is frozen; contact its issuer before trading.');
     if (line && integer(line.limit, 'Trust-line limit') >= limit) continue;
     const { asset } = resultOf(await client.call('asset_info', { asset_id: id }));
-    if (asset?.asset_id !== id || !/^pf[0-9a-f]{40}$/.test(asset.issuer || '') || asset.precision !== 6
+    if (asset?.asset_id !== id || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(asset.issuer || '') || asset.precision !== 6
       || (id === config.market_quote_asset_id && asset.asset_family_id !== config.pfusdc_asset_id)) throw new Error('Asset identity does not match the reviewed market configuration');
     if (asset.issuer === client.address) throw new Error('Use a holder wallet to trade these assets.');
     if (asset.requires_authorization && line?.authorized !== true) throw new Error('The asset issuer must authorize this wallet before trading.');

@@ -9,7 +9,7 @@ import { connectNftMigrationTransports, signerFromKeyFile } from './nft-migratio
 
 const HEX64 = '0123456789ABCDEF';
 const isTokenId = value => typeof value === 'string' && value.length === 64 && [...value].every(ch => HEX64.includes(ch));
-const isL1Account = value => typeof value === 'string' && value.length === 42 && value.startsWith('pf');
+const isL1Account = value => typeof value === 'string' && (value.length === 42 || value.length === 66) && value.startsWith('pf');
 const text = (value, max) => String(value ?? '').slice(0, max);
 
 export function nftMigrationRelaySettings(env = process.env) {

@@ -130,7 +130,7 @@ export async function withdrawalSnapshot(client, onWindow) {
   });
   if (ready) onWindow?.({ window: ready.proving_window, open: ready.ready === true });
   if (ready?.ready !== true || ![ready.asset_id, ready.reserve_packet_hash].every(isBurnId)
-      || !/^pf[0-9a-f]{40}$/.test(ready.issuer) || !Number.isSafeInteger(ready.epoch) || ready.epoch < 0
+      || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(ready.issuer) || !Number.isSafeInteger(ready.epoch) || ready.epoch < 0
       || ready.destination_prefix !== MAINNET_PREFIX) return null;
   const covered = coveredSeries(ready);
   if (!covered.length) return null;

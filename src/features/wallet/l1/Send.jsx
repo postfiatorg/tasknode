@@ -21,7 +21,7 @@ export default function Send({ client }) {
       setAvailable((value.pft?.account || value.pft)?.balance ?? null);
       const held = Array.isArray(value.assets) ? value.assets : value.assets?.assets || value.assets?.lines || [];
       // Bridged PFUSDC is held as a series line (it names its family) and is listed first.
-      setLines(held.filter(item => (item.code || item.asset_code) === 'PFUSDC' && /^[0-9a-f]{96}$/.test(item.asset_id || '') && /^pf[0-9a-f]{40}$/.test(item.issuer || '') && BigInt(item.balance ?? 0) > 0n && item.frozen !== true)
+      setLines(held.filter(item => (item.code || item.asset_code) === 'PFUSDC' && /^[0-9a-f]{96}$/.test(item.asset_id || '') && /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.issuer || '') && BigInt(item.balance ?? 0) > 0n && item.frozen !== true)
         .sort((x, y) => Number(Boolean(y.asset_family_id)) - Number(Boolean(x.asset_family_id))));
     }).catch(() => { if (active && attempt < 5) timer = setTimeout(() => load(attempt + 1), 1500); });
     void load();
@@ -76,7 +76,7 @@ export default function Send({ client }) {
           <option value="">PFT</option>{lines.map(item => <option key={item.asset_id} value={item.asset_id}>PFUSDC{lines.length > 1 ? ` · ${item.asset_id.slice(0, 6)}` : ''}</option>)}</select>
           {lines.length === 0 && <span className="l1-field-hint"><span>PFUSDC appears here once this wallet's balance has loaded and holds some.</span></span>}</label>
         <label className="l1-field"><span>Recipient</span><input aria-label="Recipient pf address" placeholder="pf…" spellCheck={false} autoComplete="off" className="l1-mono-input" value={to} disabled={busy} onChange={e => { setTo(e.target.value); setReview(null); }} />
-          {recipientLooksWrong && <span className="l1-field-hint is-danger">A Post Fiat address starts with pf followed by 40 hex characters.</span>}</label>
+          {recipientLooksWrong && <span className="l1-field-hint is-danger">A Post Fiat address starts with pf followed by 64 hex characters (or 40 for legacy addresses).</span>}</label>
         <label className="l1-field"><span>Amount</span><span className="l1-input-wrap"><input aria-label={`${unit} amount`} inputMode="decimal" placeholder="0.00" value={amount} disabled={busy} onChange={e => { setAmount(e.target.value); setReview(null); }} /><span className="l1-input-suffix">{unit}</span></span>
           <span className="l1-field-hint"><span>{line ? <>Available <Amount atoms={line.balance} unit="PFUSDC" /></> : available != null ? <>Available <Amount atoms={available} unit="PFT" /></> : ''}</span><span>Fee quoted before you confirm</span></span></label>
         <button type="submit" className="l1-btn is-primary is-lg is-block" disabled={busy}>Review transfer</button>

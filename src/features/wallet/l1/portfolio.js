@@ -1,3 +1,5 @@
+import { PFUSDC_ASSET_ID, PFUSDC_SOLANA_SERIES_ID } from './lib/utils.js';
+
 // Pure grouping of account lines for the portfolio view (display only).
 const big = value => (value === null || value === undefined ? null : BigInt(value));
 
@@ -17,7 +19,11 @@ export function classifyLines(lines, registry) {
       if (coins.some(c => id === c.pfusdc_asset_id)) out.pfusdcFamily = (out.pfusdcFamily ?? 0n) + balance; else out.pfusdcBridged += balance;
       continue;
     }
-    if (!config && code === 'PFUSDC') { out.pfusdc = (out.pfusdc ?? 0n) + balance; continue; }
+    if (id === PFUSDC_ASSET_ID || id === PFUSDC_SOLANA_SERIES_ID || line.asset_family_id === PFUSDC_ASSET_ID || code === 'PFUSDC') {
+      out.pfusdc = (out.pfusdc ?? 0n) + balance;
+      if (id === PFUSDC_ASSET_ID) out.pfusdcFamily = (out.pfusdcFamily ?? 0n) + balance; else out.pfusdcBridged += balance;
+      continue;
+    }
     out.others.push({ code: code || null, id, balance, precision: Number.isSafeInteger(line.precision) ? line.precision : 6 });
   }
   return out;

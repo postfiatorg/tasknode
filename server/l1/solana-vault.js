@@ -227,11 +227,13 @@ export async function buildVaultDeposit(settings, ready, request, holder) {
   if (!source) throw new DepositError(409, 'No USDC account in Phantom has enough available for this deposit.');
   const nonce = randomBytes(32);
   const [config, custody, receipt] = await Promise.all([pda(program, 'config'), pda(program, 'custody'), pda(program, 'receipt', nonce)]);
-  const data = Buffer.alloc(61);
+  const recipientBytes = Buffer.from(request.pftl_recipient.slice(2), 'hex');
+  if (recipientBytes.length !== 32 && recipientBytes.length !== 20) throw new DepositError(400, 'Invalid Post Fiat recipient address length.');
+  const data = Buffer.alloc(1 + 8 + recipientBytes.length + 32);
   data[0] = 1;
   data.writeBigUInt64LE(amount, 1);
-  Buffer.from(request.pftl_recipient.slice(2), 'hex').copy(data, 9);
-  nonce.copy(data, 29);
+  recipientBytes.copy(data, 9);
+  nonce.copy(data, 9 + recipientBytes.length);
   const { WRITABLE_SIGNER, READONLY_SIGNER, WRITABLE, READONLY } = AccountRole;
   const accounts = [[owner, WRITABLE_SIGNER], [source.pubkey, WRITABLE], [config, WRITABLE], [custody, WRITABLE],
     [mint, READONLY], [receipt, WRITABLE], [TOKEN, READONLY], [SYSTEM, READONLY]].map(([address, role]) => ({ address, role }));
@@ -350,8 +352,9 @@ export async function recoverDeposit({ rpc, program }, { nonce, last_valid_block
     minContextSlot: Math.max(epoch.absoluteSlot, Number.isSafeInteger(read?.slot) ? read.slot : 0) });
   const waiting = nonceAccount && !expired && (held({ nonce_account: nonceAccount, nonce_value: signedValue }, nonce) ? { resend: true } : { lapsed: true });
   if (!account) return { ok: true, expired, ...waiting };
-  if (account.owner !== program || account.data.length !== 132 || account.data.toString('ascii', 0, 8) !== 'PFSOLRC1' ||
-      account.data.toString('hex', 68, 100) !== nonce) {
+  const isRc2 = account.data.length === 144 && account.data.toString('ascii', 0, 8) === 'PFSOLRC2' && account.data.toString('hex', 80, 112) === nonce;
+  const isRc1 = account.data.length === 132 && account.data.toString('ascii', 0, 8) === 'PFSOLRC1' && account.data.toString('hex', 68, 100) === nonce;
+  if (account.owner !== program || (!isRc2 && !isRc1)) {
     return { ok: true, expired };
   }
   // Ignore unrelated references to the PDA. Look for the successful deposit instruction.
@@ -362,7 +365,8 @@ export async function recoverDeposit({ rpc, program }, { nonce, last_valid_block
     if (tx?.meta && !tx.meta.err && tx.transaction.message.instructions.some(ix => {
       if (ix.programId !== program || ix.accounts?.[5] !== receipt) return false;
       const data = Buffer.from(bs58.decode(ix.data));
-      return data.length === 61 && data[0] === 1 && data.toString('hex', 29) === nonce;
+      return (data.length === 73 && data[0] === 1 && data.toString('hex', 41) === nonce)
+        || (data.length === 61 && data[0] === 1 && data.toString('hex', 29) === nonce);
     })) return { ok: true, signature };
   }
   return { ok: true, expired: false, ...(signatures.length === 8 && { before: signatures.at(-1).signature }) };

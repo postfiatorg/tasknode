@@ -15,7 +15,7 @@ export function validateConfig(input) {
   if (!['two-credit', 'subscription', 'unsupported'].includes(config.redemption_mode)) throw new Error('Unsupported redemption mode');
   for (const key of ['pfusdc_asset_id', 'market_quote_asset_id', 'proof_profile']) if (config[key] != null && !assetId(config[key])) throw new Error(`Invalid ${key}`);
   if (config.market_quote_asset_id && [config.nav_asset_id, config.pfusdc_asset_id].includes(config.market_quote_asset_id)) throw new Error('NAVCoin and quote must differ');
-  for (const key of ['issuer_address', 'alice_holder_address', 'management_address']) if (config[key] != null && !/^pf[0-9a-f]{40}$/.test(config[key])) throw new Error(`Invalid ${key}`);
+  for (const key of ['issuer_address', 'alice_holder_address', 'management_address']) if (config[key] != null && !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(config[key])) throw new Error(`Invalid ${key}`);
   config.pfusdc_source_asset_ids ??= [];
   if (!Array.isArray(config.pfusdc_source_asset_ids) || config.pfusdc_source_asset_ids.some(id => !assetId(id))) throw new Error('Invalid PFUSDC sources');
   for (const key of ['issue_multiplier_bps', 'redeem_multiplier_bps']) if (config[key] != null && (!Number.isSafeInteger(config[key]) || config[key] < 9500 || config[key] > 10500)) throw new Error('Invalid route terms');

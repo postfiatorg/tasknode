@@ -125,7 +125,7 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
   // The hop that holds the user's session checks ownership; the relay host trusts that hop.
   if (solana && (wCreate || wJob) && session?.accountId !== "relay-service") {
     const owner = req.headers["x-l1-owner"], burn = wCreate ? body.burn_tx_id : path.split("/").at(-1);
-    if (typeof owner !== "string" || !/^pf[0-9a-f]{40}$/.test(owner)) return fail(400, "invalid_withdrawal_request", "Name the wallet that made the burn.");
+    if (typeof owner !== "string" || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(owner)) return fail(400, "invalid_withdrawal_request", "Name the wallet that made the burn.");
     if (overLimit(String(session?.accountId), wCreate ? "create" : "status")) return fail(429, "withdrawal_rate_limited", "Too many payout requests. Wait a few minutes and try again.");
     let mine;
     try { mine = await burnOwnedBy(env, burn, owner); }

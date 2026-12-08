@@ -4,7 +4,7 @@ export function isValidAddress(addr) {
   if (typeof addr !== 'string') return false;
   if (!addr.startsWith('pf')) return false;
   const hex = addr.slice(2);
-  if (hex.length !== 40) return false;
+  if (hex.length !== 64 && hex.length !== 40) return false;
   return /^[0-9a-fA-F]+$/.test(hex);
 }
 
@@ -83,8 +83,9 @@ export function shortenAssetId(assetId) {
   return assetId.slice(0, 8) + '...' + assetId.slice(-8);
 }
 
-// Current governed asset IDs on the WAN devnet.
-export const PFUSDC_ASSET_ID = '02c46a36eb0da3516b4d8affea8f4028ad3f36825a3e8f0e009ea9dbbbcfb3c233f6830bd5221fe2717fb6a1a7005d7b';
+// Current governed asset IDs on postfiat-testnet-1 (Option D PQ testnet).
+export const PFUSDC_ASSET_ID = 'c72ae06a60d65e7e4c637baf8733737576b483347ef8f09c4fb580b49e8d4125a2e101d963e5efb9566c14dffc525a8c';
+export const PFUSDC_SOLANA_SERIES_ID = '53fa3781d1589dbb7ce0fea3bf9c477d48bb927d82dc469b686a453dc76bb0db8e41a599deee86ea6549ee671de02e4e';
 const buildEnv = import.meta.env || {};
 const processEnv = globalThis.process?.env || {};
 
@@ -92,13 +93,13 @@ function chainEnv(name) {
   return processEnv[name] || buildEnv[`VITE_${name}`] || buildEnv[name] || '';
 }
 
-// Public wallet defaults must match the chain domain served by the WAN devnet.
+// Public wallet defaults must match the chain domain served by postfiat-testnet-1.
 // A wallet backup is domain-bound: signing fails closed when its chain_id does
 // not exactly match the fee quote. Deployments for any other network must set
 // VITE_POSTFIAT_CHAIN_ID and VITE_POSTFIAT_GENESIS_HASH explicitly.
-export const CHAIN_ID = chainEnv('POSTFIAT_CHAIN_ID') || 'postfiat-wan-devnet-2';
-export const GENESIS_HASH = chainEnv('POSTFIAT_GENESIS_HASH') || 'ce22ca8c932da0998b484483a09647138a30e0bf44408dd49a8d6d452787ad25521aff3ed334da07e150a7233a3e90a9';
-export const LEGACY_CHAIN_IDS = Object.freeze(['postfiat-wan-devnet']);
+export const CHAIN_ID = chainEnv('POSTFIAT_CHAIN_ID') || 'postfiat-testnet-1';
+export const GENESIS_HASH = chainEnv('POSTFIAT_GENESIS_HASH') || '80f4659518a4c8addc1e265a2c26bfab4cf055e75d5b66cf17342df897e5c614d8023a818c839002286ff7dd05171a98';
+export const LEGACY_CHAIN_IDS = Object.freeze(['postfiat-wan-devnet', 'postfiat-wan-devnet-2']);
 export const PROTOCOL_VERSION = 1;
 export const ACCOUNT_INDEX = 0;
 

@@ -61,7 +61,7 @@ export function isFastPayConsensusFallbackEnabled(env = process.env) {
 }
 
 export function isL1Address(value = "") {
-  return /^pf[0-9a-f]{40}$/.test(safeText(value, 120));
+  return /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(safeText(value, 120));
 }
 
 // Sui-inspired minimum FastPay fee formula (Train A Contract Section 2.2):

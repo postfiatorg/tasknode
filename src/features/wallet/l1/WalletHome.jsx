@@ -62,8 +62,21 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
   }, [client, refresh]);
   // A new wallet holds no PFT and cannot pay a network fee. Ask once for starter PFT, then watch for it.
   const [starter, setStarter] = useState('');
+  const [appointState, setAppointState] = useState('');
+  const [appointError, setAppointError] = useState('');
   const pftAccount = balances?.pft?.account || balances?.pft;
-  const emptyWallet = Boolean(balances) && client.unlocked && /^pf[0-9a-f]{40}$/.test(client.address || '') && BigInt(pftAccount?.balance ?? 0) === 0n && Number(pftAccount?.sequence ?? 0) === 0;
+  const pftBalance = BigInt(pftAccount?.balance ?? 0);
+  const keyEpoch = Number(pftAccount?.root_authority?.epoch ?? 0);
+  const validPf = /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(client.address || '');
+  const emptyWallet = Boolean(balances) && client.unlocked && validPf && pftBalance === 0n && Number(pftAccount?.sequence ?? 0) === 0;
+  const requestStarterPft = useCallback(async () => {
+    try {
+      setStarter('sending');
+      const grant = await bridgeJson('/faucet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ address: client.address }) });
+      if (grant.stage === 'failed') { setStarter('failed'); return; }
+      void refresh();
+    } catch { setStarter('failed'); }
+  }, [client.address, refresh]);
   useEffect(() => {
     if (!emptyWallet) { if (starter === 'sending') setStarter('sent'); return undefined; }
     let active = true, timer, tries = 0;
@@ -80,6 +93,22 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
     return () => { active = false; clearTimeout(timer); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [emptyWallet, client.address]);
+  // Once starter PFT lands on a fresh Option D wallet (epoch 0), automatically appoint its ML-DSA-87 everyday key.
+  const needsAppoint = Boolean(balances) && client.unlocked && /^pf[0-9a-f]{64}$/.test(client.address || '') && pftBalance >= 1000n && keyEpoch === 0;
+  useEffect(() => {
+    if (!needsAppoint) { if (appointState === 'appointing') setAppointState('appointed'); return undefined; }
+    let active = true;
+    setAppointState('appointing'); setAppointError('');
+    client.ensureEverydayAppointed?.().then(res => {
+      if (!active) return;
+      if (res?.appointed) { setAppointState('appointed'); void refresh(); }
+    }).catch(failure => {
+      if (!active) return;
+      setAppointState('failed'); setAppointError(failure?.message || 'Could not appoint everyday key');
+    });
+    return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsAppoint, client.address]);
   if (!client.unlocked) return <p>Unlock your L1 wallet to see balances.</p>;
   const account = balances?.pft?.account || balances?.pft;
   const lines = Array.isArray(balances?.assets) ? balances.assets : balances?.assets?.lines || [];
@@ -111,9 +140,12 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
           <button type="button" className="l1-btn" onClick={() => onNavigate('Send')}><ArrowUpRight size={16} aria-hidden />Send</button>
         </div>
         {error && <div style={{ marginBottom: 16 }}><Notice tone="danger" role="alert" title="Balances could not be refreshed">{error} {balances && 'Last displayed balances may be stale.'}</Notice></div>}
-        {starter === 'sending' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Sending starter PFT">New wallets get a small amount of PFT to pay network fees. It arrives in about two minutes.</Notice></div>}
+        {starter === 'sending' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Sending starter PFT">New wallets receive 5 starter PFT from the faucet to pay network fees. Usually arrives within 30 seconds.</Notice></div>}
         {starter === 'sent' && <div style={{ marginBottom: 16 }}><Notice tone="success" title="Starter PFT received">Your wallet can now pay network fees.</Notice></div>}
-        {starter === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Starter PFT was not sent">This wallet has no PFT for network fees yet. Refresh the page to try again.</Notice></div>}
+        {starter === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Starter PFT was not sent" action={<button type="button" className="l1-btn is-sm" onClick={requestStarterPft}>Request starter PFT</button>}>This wallet has no PFT for network fees yet.</Notice></div>}
+        {appointState === 'appointing' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Activating post-quantum everyday key">Signing SLH-DSA root appointment for your ML-DSA-87 everyday key…</Notice></div>}
+        {appointState === 'appointed' && <div style={{ marginBottom: 16 }}><Notice tone="success" title="Post-quantum wallet active">Your ML-DSA-87 everyday key is appointed (epoch {Math.max(1, keyEpoch)}) and ready to transact.</Notice></div>}
+        {appointState === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Everyday key activation pending" action={<button type="button" className="l1-btn is-sm" onClick={() => { setAppointState('appointing'); setAppointError(''); client.ensureEverydayAppointed?.().then(() => { setAppointState('appointed'); void refresh(); }).catch(e => { setAppointState('failed'); setAppointError(e?.message || ''); }); }}>Retry activation</button>}>{appointError || 'Click retry to finish activating your everyday key.'}</Notice></div>}
         <div className="l1-assets" aria-label="Balances">
           <AssetRow code="PFT" name="Post Fiat" sub="pays network fees" atoms={account?.balance} loading={loading} />
           <AssetRow code="PFUSDC" name="USDC on Post Fiat" sub="1:1" atoms={held.pfusdc} loading={loading} value={coins ? (pfusdcValue ?? 0n) : undefined} />

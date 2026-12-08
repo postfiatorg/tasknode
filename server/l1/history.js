@@ -163,7 +163,7 @@ export function createHistoryReader(env = process.env, injectedRpc) {
     return cached;
   }
   return async (address, limit = 100) => {
-    if (!/^pf[0-9a-f]{40}$/.test(address)) throw Error('Invalid history address');
+    if (!/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(address)) throw Error('Invalid history address');
     if (!pending) pending = snapshot().finally(() => { pending = null; });
     const history = await pending;
     const coins = await getNavcoinRegistry();

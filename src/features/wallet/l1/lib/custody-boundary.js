@@ -67,8 +67,8 @@ function matchingRegisteredSecret(value) {
   return false;
 }
 
-export function registerCustodyMaterial({ seed, backupJson, passphrase } = {}) {
-  for (const value of [seed, backupJson, passphrase]) {
+export function registerCustodyMaterial({ seed, backupJson, passphrase, extra = [] } = {}) {
+  for (const value of [seed, backupJson, passphrase, ...(Array.isArray(extra) ? extra : [])]) {
     if (typeof value === 'string' && value.length >= MIN_SECRET_SENTINEL_LENGTH) {
       registeredSecretValues.add(value);
     }

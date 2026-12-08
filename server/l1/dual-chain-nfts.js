@@ -30,7 +30,7 @@ export async function fetchL1AccountNftsPaginated({
   maxPages = 10,
 } = {}) {
   const normalizedAccount = String(account || "").trim();
-  if (!/^pf[0-9a-f]{40}$/.test(normalizedAccount)) {
+  if (!/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(normalizedAccount)) {
     throw new Error("l1_nft_invalid_account");
   }
   if (typeof rpc !== "function") {

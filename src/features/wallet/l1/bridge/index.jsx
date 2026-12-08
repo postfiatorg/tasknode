@@ -197,7 +197,7 @@ function BridgeSession({ client, onNavigate, symbol, onBusy }) {
 }
 // One deposit form at a time. Both stay mounted, so a deposit on the other source keeps being
 // tracked while it is hidden; its option says so.
-const SOURCES = [["ethereum", "Ethereum", "MetaMask"], ["solana", "Solana", "Phantom"]];
+const SOURCES = [["solana", "Solana", "Phantom"], ["ethereum", "Ethereum", "MetaMask"]];
 const SOURCE_KEY = "l1.bridge.deposit-source";
 const savedSource = () => { try { const value = localStorage.getItem(SOURCE_KEY); return SOURCES.some(([id]) => id === value) ? value : null; } catch { return null; } };
 
@@ -209,8 +209,8 @@ export default function BridgeTab({ onNavigate, assetConfig } = {}) {
   const ethereumBusy = useCallback(value => setBusy(current => ({ ...current, ethereum: value })), []);
   const solanaBusy = useCallback(value => setBusy(current => ({ ...current, solana: value })), []);
   if (!client.unlocked || !client.address) return <p>Unlock your Post Fiat wallet to bridge USDC.</p>;
-  // Until the user picks, open on a source with an unfinished deposit.
-  const source = chosen || (busy.solana && !busy.ethereum ? "solana" : "ethereum");
+  // Until the user picks, open on Solana (or whichever source has an unfinished deposit).
+  const source = chosen || (busy.ethereum && !busy.solana ? "ethereum" : "solana");
   const choose = id => { setChosen(id); try { localStorage.setItem(SOURCE_KEY, id); } catch { /* the choice lasts for this visit */ } };
   // Both halves stay mounted, so a deposit or payout in progress keeps being tracked while hidden.
   return <>

@@ -3,8 +3,7 @@ import { creditedBalance } from "./balance.js";
 import * as api from "./bridge-relay.js";
 import { parseGovernedVaultBridgeRoute } from "./bridge-route.js";
 
-const CHAIN = "postfiat-wan-devnet-2";
-const GENESIS = "ce22ca8c932da0998b484483a09647138a30e0bf44408dd49a8d6d452787ad25521aff3ed334da07e150a7233a3e90a9";
+import { CHAIN_ID as CHAIN, GENESIS_HASH as GENESIS } from "../lib/utils.js";
 export function amountAtoms(value) {
   if (!/^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(value)) return null;
   const atoms = evm.usdcToAtoms(value);

@@ -55,7 +55,7 @@ function validBody(path, body) {
   if (path === '/solana/send') return keys === 'nonce,transaction_b64' && typeof body.nonce === 'string' && /^[0-9a-f]{64}$/.test(body.nonce) &&
     typeof body.transaction_b64 === 'string' && /^[A-Za-z0-9+/]{88,1644}={0,2}$/.test(body.transaction_b64);
   return keys === 'amount_atoms,owner,pftl_recipient' && b58(body.owner, 32) &&
-    typeof body.pftl_recipient === 'string' && /^pf[0-9a-f]{40}$/.test(body.pftl_recipient) &&
+    typeof body.pftl_recipient === 'string' && /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(body.pftl_recipient) &&
     typeof body.amount_atoms === 'string' && /^[1-9][0-9]{0,19}$/.test(body.amount_atoms) && BigInt(body.amount_atoms) < 2n ** 64n;
 }
 
