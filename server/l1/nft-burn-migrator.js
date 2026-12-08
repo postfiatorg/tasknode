@@ -3,16 +3,21 @@ import path from "node:path";
 import {
   BODY_ENCODING,
   CONTENT_KIND,
+  ML_DSA_87_PUBLIC_KEY_BYTES,
   SCHEMA_ID,
+  SIGNATURE_ALGORITHM,
   VISIBILITY,
   addressFromPublicKey,
   computeRawCidV1,
   decodeEnvelopeRaw,
   encodeMessageHeader,
+  isOptionDAddress,
   sha256Bytes,
   sha3_384Bytes,
   signEnvelopeMlDsa65,
+  signEnvelopeMlDsa87,
   verifyEnvelopeRaw,
+  verifyEnvelopeRawAsync,
 } from "./message-protocol.js";
 import {
   HASH_ALGORITHM,
@@ -232,9 +237,11 @@ export function createBurnFirstNftMigrator({
   targetChainId = DEFAULT_L1_CHAIN_ID,
   targetCollectionId = DEFAULT_OFFICIAL_COLLECTION_ID,
   migrationIssuerSigner,
+  migrationIssuerAccount: migrationIssuerAccountInput = "",
   claimantSigner = null,
   claimantAccount: claimantAccountInput = "",
   newOwnerAccount = "",
+  resolveEverydayKey = null,
   pinRawBlock,
   burnOldChainNft,
   findOldChainBurn = null,
@@ -251,18 +258,32 @@ export function createBurnFirstNftMigrator({
   if (!migrationIssuerSigner?.publicKey || !migrationIssuerSigner?.secretKey) {
     throw new Error("migration_issuer_signer_required");
   }
-  // The claim is signed either here (command-line use, the key is local) or by the owner's own
-  // wallet elsewhere and passed in per NFT (`externalClaimEnvelopeBytes`). The second form needs
-  // only the claimant's account.
   const hasLocalClaimSigner = Boolean(claimantSigner?.publicKey && claimantSigner?.secretKey);
   if (!hasLocalClaimSigner && !safeText(claimantAccountInput, 120)) {
     throw new Error("claimant_signer_required");
   }
   const policy = assertOfficialCollectionPolicy(policyOverrides);
-  const migrationIssuerAccount = addressFromPublicKey(migrationIssuerSigner.publicKey);
+  const issuerIsMlDsa87 =
+    migrationIssuerSigner.algorithm === SIGNATURE_ALGORITHM.ML_DSA_87 ||
+    Buffer.from(migrationIssuerSigner.publicKey).length === ML_DSA_87_PUBLIC_KEY_BYTES ||
+    isOptionDAddress(migrationIssuerAccountInput || migrationIssuerSigner.account);
+  const migrationIssuerAccount = issuerIsMlDsa87
+    ? safeText(migrationIssuerAccountInput || migrationIssuerSigner.account, 120)
+    : addressFromPublicKey(migrationIssuerSigner.publicKey);
+  if (issuerIsMlDsa87 && !isOptionDAddress(migrationIssuerAccount)) {
+    throw new Error("migration_issuer_option_d_account_required");
+  }
+  const claimantIsMlDsa87 =
+    hasLocalClaimSigner &&
+    (claimantSigner.algorithm === SIGNATURE_ALGORITHM.ML_DSA_87 ||
+      Buffer.from(claimantSigner.publicKey).length === ML_DSA_87_PUBLIC_KEY_BYTES ||
+      isOptionDAddress(claimantSigner.account || claimantAccountInput));
   const claimantAccount = hasLocalClaimSigner
-    ? addressFromPublicKey(claimantSigner.publicKey)
+    ? (claimantIsMlDsa87 ? safeText(claimantSigner.account || claimantAccountInput, 120) : addressFromPublicKey(claimantSigner.publicKey))
     : safeText(claimantAccountInput, 120);
+  if (claimantIsMlDsa87 && !isOptionDAddress(claimantAccount)) {
+    throw new Error("claimant_option_d_account_required");
+  }
   const resolvedNewOwner = safeText(newOwnerAccount || claimantAccount, 120);
   if (resolvedNewOwner !== claimantAccount) {
     throw new Error("claimant_signer_must_match_new_owner_account");
@@ -278,7 +299,15 @@ export function createBurnFirstNftMigrator({
 
   async function migrateOne(
     nftInput,
-    { mode = "burn_first", dryRun = false, oldWalletSignatureHex = "", externalClaimEnvelopeBytes = null, burnTxHash = "" } = {}
+    {
+      mode = "burn_first",
+      dryRun = false,
+      oldWalletSignatureHex = "",
+      externalClaimEnvelopeBytes = null,
+      burnTxHash = "",
+      carryoverRecord = null,
+      ownerMapping = null,
+    } = {}
   ) {
     const tokenId = normalizeTokenId(nftInput?.nftokenId || nftInput?.nftTokenId || nftInput);
     if (!tokenId) throw new Error("migration_nftoken_id_required");
@@ -356,7 +385,8 @@ export function createBurnFirstNftMigrator({
         senderAccount: claimantAccount,
         createdAtUnixMs: Date.now(),
       });
-      const signedProv = signEnvelopeMlDsa65({
+      const signProvFn = claimantIsMlDsa87 ? signEnvelopeMlDsa87 : signEnvelopeMlDsa65;
+      const signedProv = signProvFn({
         version: 1,
         headerBytes: provHeader,
         bodyBytes: provBody,
@@ -473,11 +503,12 @@ export function createBurnFirstNftMigrator({
       }
     }
 
+    const isCarryover = mode === "carryover_from_ledger";
     if (dryRun) {
       return {
         ok: true,
         dryRun: true,
-        mode: "burn_first",
+        mode: isCarryover ? "carryover_from_ledger" : "burn_first",
         nftokenId: tokenId,
         oldOwner: allowed.oldOwner,
         newOwnerAccount: resolvedNewOwner,
@@ -506,11 +537,52 @@ export function createBurnFirstNftMigrator({
       status: "allowlist_verified",
     };
 
+    let carryoverExtensions = {};
+    if (isCarryover) {
+      const src = carryoverRecord || allowed.carryover || allowed;
+      const mapEntry = ownerMapping || allowed.ownerMapping || null;
+      if (!isOptionDAddress(resolvedNewOwner)) throw new Error("carryover_requires_option_d_owner");
+      if (!mapEntry || mapEntry.proofStatus !== "verified") throw new Error("carryover_owner_mapping_not_verified");
+      if (mapEntry.oldOwner !== allowed.oldOwner || mapEntry.testnet1Owner !== resolvedNewOwner) {
+        throw new Error("carryover_owner_mapping_mismatch");
+      }
+      if (!src?.claimCid || !src?.claimCidBinHex || !src?.claimHashHex) throw new Error("carryover_claim_provenance_missing");
+      const srcStatus = safeText(src.sourceStatus || src.status, 64);
+      if (srcStatus === "minted") {
+        if (!src.burnTxHash || !(Number(src.burnLedgerIndex) > 0)) throw new Error("carryover_burn_provenance_missing");
+      } else if (srcStatus === "claim_signed_and_pinned") {
+        if (src.confirmedBurnedOnOldChain !== true) throw new Error("carryover_pending_burn_unconfirmed");
+      } else {
+        throw new Error(`carryover_unsupported_source_status:${srcStatus || "missing"}`);
+      }
+      carryoverExtensions = { ...(src.extensions || {}) };
+      if (!item.burnValidated) {
+        item = ledgerStore.saveItem(tokenId, {
+          ...item,
+          status: "old_burned",
+          claimCid: safeText(src.claimCid, 160),
+          claimCidBinHex: safeText(src.claimCidBinHex, 160).toLowerCase(),
+          claimByteLength: Number(src.claimByteLength || 0),
+          claimHashHex: safeText(src.claimHashHex, 128).toLowerCase(),
+          burnTxHash: safeText(src.burnTxHash || "", 128).toUpperCase(),
+          burnLedgerIndex: Number(src.burnLedgerIndex || 0),
+          burnValidated: true,
+          ...(src.imageDigestHex ? { imageDigestHex: safeText(src.imageDigestHex, 128).toLowerCase() } : {}),
+          carryoverFromChainId: safeText(carryoverExtensions.prior_chain_id || "postfiat-wan-devnet-2", 80),
+          carryoverPriorNftId: safeText(carryoverExtensions.prior_nft_id || "", 128),
+        });
+      }
+    }
+
     // 3. Step A: Sign & durably pin `pf.nft.claim.v1` BEFORE any irreversible old-chain burn.
     if ((!item.claimCid || !item.claimHashHex) && externalClaimEnvelopeBytes) {
       // A claim signed by the owner's wallet: check the signature and every field before use.
       const raw = Buffer.from(externalClaimEnvelopeBytes);
-      const check = verifyEnvelopeRaw(raw, { expectedSenderAccount: resolvedNewOwner, expectedChainId: targetChainId });
+      const check = await verifyEnvelopeRawAsync(raw, {
+        expectedSenderAccount: resolvedNewOwner,
+        expectedChainId: targetChainId,
+        resolveEverydayKey,
+      });
       if (!check.ok) throw new Error(`claim_envelope_invalid:${check.reason}`);
       const claim = decodeMigrationClaim(decodeEnvelopeRaw(raw).bodyBytes);
       const mismatch =
@@ -566,7 +638,8 @@ export function createBurnFirstNftMigrator({
         senderAccount: claimantAccount,
         createdAtUnixMs: Date.now(),
       });
-      const signedClaim = signEnvelopeMlDsa65({
+      const signClaimFn = claimantIsMlDsa87 ? signEnvelopeMlDsa87 : signEnvelopeMlDsa65;
+      const signedClaim = signClaimFn({
         version: 1,
         headerBytes: claimHeader,
         bodyBytes: claimBody,
@@ -603,7 +676,7 @@ export function createBurnFirstNftMigrator({
       // The owner already burned it from their own wallet and reports the transaction.
       item = ledgerStore.saveItem(tokenId, { ...item, status: "burn_submitted", burnTxHash: safeText(burnTxHash, 128) });
     }
-    if (!item.burnTxHash || item.burnValidated !== true) {
+    if (!isCarryover && (!item.burnTxHash || item.burnValidated !== true)) {
       if (typeof findOldChainBurn !== "function") throw new Error("old_chain_burn_lookup_required");
       const burnQuery = {
         nftokenId: tokenId,
@@ -715,6 +788,7 @@ export function createBurnFirstNftMigrator({
           claimHash: Buffer.from(item.claimHashHex, "hex"),
           migratedSerial,
         },
+        extensions: { ...(allowed.extensions || {}), ...carryoverExtensions },
       };
       const signedMeta = buildSignedNftMetadataEnvelope({
         metadata: metadataBody,
@@ -722,12 +796,14 @@ export function createBurnFirstNftMigrator({
         issuerAccount: migrationIssuerAccount,
         issuerPublicKey: migrationIssuerSigner.publicKey,
         issuerSecretKey: migrationIssuerSigner.secretKey,
+        signatureAlgorithm: issuerIsMlDsa87 ? SIGNATURE_ALGORITHM.ML_DSA_87 : SIGNATURE_ALGORITHM.ML_DSA_65,
       });
 
       // Self-verify One-Hash Rule & issuer signature before pinning/minting!
       const check = verifyEnvelopeRaw(signedMeta.rawEnvelopeBytes, {
         expectedMetadataHashSha3_384: signedMeta.metadataHash,
         expectedSenderAccount: migrationIssuerAccount,
+        expectedSenderPubkeyHex: Buffer.from(migrationIssuerSigner.publicKey).toString("hex"),
       });
       if (!check.ok) throw new Error(`metadata_envelope_self_check_failed:${check.reason}`);
 
@@ -800,7 +876,7 @@ export function createBurnFirstNftMigrator({
     return {
       ok: true,
       skipped: false,
-      mode: "burn_first",
+      mode: isCarryover ? "carryover_from_ledger" : "burn_first",
       nftokenId: tokenId,
       targetNftId,
       migratedSerial: migratedSerial.toString(),

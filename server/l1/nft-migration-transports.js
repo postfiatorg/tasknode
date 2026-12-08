@@ -5,7 +5,9 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Client } from "xrpl";
+import { SIGNATURE_ALGORITHM, isOptionDAddress } from "./message-protocol.js";
 
 const run = promisify(execFile);
 export const CLAIM_MEMO_TYPE_HEX = Buffer.from("pf.nft.claim.v1", "utf8").toString("hex").toUpperCase();
@@ -16,12 +18,39 @@ const GATEWAYS = [
   "https://gateway.pinata.cloud/ipfs/",
 ];
 
-export function signerFromKeyFile(path) {
+export function signerFromKeyFile(path, { account: accountOverride = "", keyEpoch: epochOverride = 0 } = {}) {
   const key = JSON.parse(readFileSync(path, "utf8"));
+  // Option D EverydayBackup JSON ({ profile, scheme: "ML-DSA-87", seed: [32 bytes] | seed_hex, public_hex, root_address/address, key_epoch })
+  if (key.scheme === "ML-DSA-87" || key.algorithm === "ML-DSA-87" || key.algorithm_id === "ML-DSA-87") {
+    const account = String(accountOverride || key.root_address || key.rootAddress || key.address || "").trim();
+    if (!isOptionDAddress(account)) throw new Error("option_d_signer_root_address_required");
+    let publicKey;
+    let secretKey;
+    if (key.private_key_hex && key.public_key_hex) {
+      publicKey = Buffer.from(key.public_key_hex, "hex");
+      secretKey = Buffer.from(key.private_key_hex, "hex");
+    } else {
+      const seedBytes = Array.isArray(key.seed)
+        ? Uint8Array.from(key.seed)
+        : typeof key.seed_hex === "string"
+          ? Buffer.from(key.seed_hex, "hex")
+          : null;
+      if (!seedBytes || seedBytes.length !== 32) throw new Error("option_d_everyday_backup_seed_invalid");
+      const kp = ml_dsa87.keygen(seedBytes);
+      publicKey = Buffer.from(kp.publicKey);
+      secretKey = Buffer.from(kp.secretKey);
+      if (key.public_hex && publicKey.toString("hex") !== String(key.public_hex).toLowerCase()) {
+        throw new Error("option_d_everyday_backup_pubkey_mismatch");
+      }
+    }
+    const keyEpoch = Number(epochOverride || key.key_epoch || key.keyEpoch || key.epoch || 1);
+    return { account, publicKey, secretKey, algorithm: SIGNATURE_ALGORITHM.ML_DSA_87, keyEpoch };
+  }
   return {
     account: key.address,
     publicKey: Buffer.from(key.public_key_hex, "hex"),
     secretKey: Buffer.from(key.private_key_hex, "hex"),
+    algorithm: SIGNATURE_ALGORITHM.ML_DSA_65,
   };
 }
 
@@ -54,13 +83,29 @@ export function burnProofFromTx(tx, meta, { validated, hash, ledgerIndex }) {
 }
 
 // `l1Tool` is the path of l1-nft-settle.py; `issuerWalletDir` holds the migration issuer's wallet.
-export async function connectNftMigrationTransports({ oldChainWss, pinataKeysFile, l1Tool, issuerWalletDir, oldWallet = null }) {
+export async function connectNftMigrationTransports({
+  oldChainWss = "",
+  pinataKeysFile,
+  l1Tool,
+  issuerWalletDir,
+  oldWallet = null,
+  rpcUrls = [],
+  chainId = "",
+  genesisHash = "",
+  signerBin = "",
+  keyEpoch = 0,
+} = {}) {
   const [pinataKey, pinataSecret] = readFileSync(pinataKeysFile, "utf8").trim().split(":");
-  const client = new Client(oldChainWss);
-  await client.connect();
+  const client = oldChainWss ? new Client(oldChainWss) : null;
+  if (client) await client.connect();
+  const baseToolFlags = [
+    ...(chainId ? ["--chain-id", String(chainId)] : []),
+    ...(genesisHash ? ["--genesis-hash", String(genesisHash)] : []),
+    ...(Array.isArray(rpcUrls) && rpcUrls.length ? ["--rpc-urls", rpcUrls.join(",")] : []),
+  ];
   const tool = async (args) => {
     const started = Date.now();
-    const { stdout } = await run(l1Tool, args, { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 });
+    const { stdout } = await run(l1Tool, [...baseToolFlags, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 });
     const out = JSON.parse(stdout);
     // One line per call, so a slow move can be explained from the log. No secrets pass through here.
     console.error(`nft-l1-tool ${args[0]} ${Date.now() - started}ms${out.timings ? ` ${JSON.stringify(out.timings)}` : ""}`);
@@ -84,31 +129,35 @@ export async function connectNftMigrationTransports({ oldChainWss, pinataKeysFil
     return { cid };
   };
 
-  const verifyOldChainBurn = async ({ txHash }) => {
-    const res = await client.request({ command: "tx", transaction: txHash }).catch(() => null);
-    const r = res?.result;
-    if (!r) return null;
-    const tx = r.tx_json || r;
-    return burnProofFromTx(tx, r.meta, { validated: r.validated, hash: r.hash || txHash, ledgerIndex: r.ledger_index });
-  };
-
-  const findOldChainBurn = async ({ nftokenId, oldOwner, claimHashHex }) => {
-    let marker;
-    do {
-      const res = await client.request({ command: "account_tx", account: oldOwner, limit: 200, marker, ledger_index_min: -1, ledger_index_max: -1 });
-      for (const row of res.result.transactions || []) {
-        const tx = row.tx_json || row.tx || {};
-        if (tx.TransactionType !== "NFTokenBurn" || String(tx.NFTokenID).toUpperCase() !== nftokenId) continue;
-        const proof = burnProofFromTx(tx, row.meta, { validated: row.validated, hash: row.hash || tx.hash, ledgerIndex: row.ledger_index || tx.ledger_index });
-        if (proof && proof.claimHashHex === String(claimHashHex).toLowerCase()) return proof;
+  const verifyOldChainBurn = client
+    ? async ({ txHash }) => {
+        const res = await client.request({ command: "tx", transaction: txHash }).catch(() => null);
+        const r = res?.result;
+        if (!r) return null;
+        const tx = r.tx_json || r;
+        return burnProofFromTx(tx, r.meta, { validated: r.validated, hash: r.hash || txHash, ledgerIndex: r.ledger_index });
       }
-      marker = res.result.marker;
-    } while (marker);
-    return null;
-  };
+    : undefined;
+
+  const findOldChainBurn = client
+    ? async ({ nftokenId, oldOwner, claimHashHex }) => {
+        let marker;
+        do {
+          const res = await client.request({ command: "account_tx", account: oldOwner, limit: 200, marker, ledger_index_min: -1, ledger_index_max: -1 });
+          for (const row of res.result.transactions || []) {
+            const tx = row.tx_json || row.tx || {};
+            if (tx.TransactionType !== "NFTokenBurn" || String(tx.NFTokenID).toUpperCase() !== nftokenId) continue;
+            const proof = burnProofFromTx(tx, row.meta, { validated: row.validated, hash: row.hash || tx.hash, ledgerIndex: row.ledger_index || tx.ledger_index });
+            if (proof && proof.claimHashHex === String(claimHashHex).toLowerCase()) return proof;
+          }
+          marker = res.result.marker;
+        } while (marker);
+        return null;
+      }
+    : undefined;
 
   // Present only when a local old-chain wallet was supplied (command-line use). The relay never burns.
-  const burnOldChainNft = oldWallet
+  const burnOldChainNft = oldWallet && client
     ? async ({ nftokenId, oldOwner, claimHashHex }) => {
         if (oldOwner !== oldWallet.classicAddress) throw new Error("old_owner_is_not_the_loaded_wallet");
         // The old chain rejects a transaction that does not name its network.
@@ -131,11 +180,10 @@ export async function connectNftMigrationTransports({ oldChainWss, pinataKeysFil
 
   const queryL1NftInfo = async (nftId) => {
     const out = await tool(["info", "--nft-id", nftId]);
-    // "ok" means all six validators returned the same view; "found" says whether the NFT exists.
-    if (!out.ok || out.present !== 6) throw new Error("l1_nft_info_not_agreed_by_six");
+    const expectedValidators = Number(out.validator_count || 6);
+    if (!out.ok || Number(out.present) !== expectedValidators) throw new Error("l1_nft_info_not_agreed_by_validators");
     const view = out.views?.[0];
     if (!view?.found || !view.nft) return null;
-    // The tool reads the height in the same run. Older copies of the tool do not, so ask once more then.
     const height = out.height ?? (await tool(["status"])).height;
     return { ...view.nft, final: true, height: Number(height) };
   };
@@ -152,8 +200,15 @@ export async function connectNftMigrationTransports({ oldChainWss, pinataKeysFil
       metadata_uri: payload.metadata_uri,
       flags: payload.flags,
     }).replace('"__SERIAL__"', String(BigInt(payload.serial)));
-    const out = await tool(["submit", "--wallet-dir", issuerWalletDir, "--operation-json", operation]);
-    if (!out.ok) return { ok: false, error: `l1_round_not_settled:${out.round_error || "unknown"}` };
+    const submitArgs = [
+      "submit",
+      "--wallet-dir", issuerWalletDir,
+      "--operation-json", operation,
+      ...(signerBin ? ["--signer-bin", signerBin] : []),
+      ...(keyEpoch > 0 ? ["--key-epoch", String(keyEpoch)] : []),
+    ];
+    const out = await tool(submitArgs);
+    if (!out.ok) return { ok: false, error: `l1_round_not_settled:${out.round_error || out.error || "unknown"}` };
     return { ok: true, txHash: out.tx_id, height: out.height };
   };
 
@@ -176,6 +231,6 @@ export async function connectNftMigrationTransports({ oldChainWss, pinataKeysFil
     mintL1Nft,
     resolveImageDigest,
     accountNfts,
-    close: () => client.disconnect().catch(() => null),
+    close: () => (client ? client.disconnect().catch(() => null) : Promise.resolve(null)),
   };
 }

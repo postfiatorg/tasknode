@@ -5,9 +5,16 @@
 //   2. the burn of the old NFT, with the old-chain key, carrying the claim's hash in its memo.
 // This server prepares both, checks both, and keeps the record. The mint itself is done by the
 // relay host, which holds the migration issuer key and re-checks the burn on the old chain.
-import { addressFromPublicKey } from "./l1/message-protocol.js";
+import {
+  ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_87_PUBLIC_KEY_BYTES,
+  ML_DSA_87_SIGNATURE_BYTES,
+  SIGNATURE_ALGORITHM,
+  addressFromPublicKey,
+  isOptionDAddress,
+} from "./l1/message-protocol.js";
 import { assembleSignedMigrationClaim, buildUnsignedMigrationClaim } from "./l1/nft-protocol.js";
-import { LEGACY_SOURCE_CHAIN } from "./l1/nft-inventory.js";
+import { DEFAULT_L1_CHAIN_ID, LEGACY_SOURCE_CHAIN } from "./l1/nft-inventory.js";
 import { CLAIM_MEMO_TYPE_HEX } from "./l1/nft-migration-transports.js";
 import { relaySettings } from "./l1/release-config.js";
 import { preparePftNftBurnTransaction, submitSignedPftNftBurnTransaction } from "./pftl-submit.js";
@@ -183,6 +190,7 @@ export async function profileNftMigrate({
   prepareBurn = preparePftNftBurnTransaction,
   submitBurn = submitSignedPftNftBurnTransaction,
   loadNft = getProfileNft,
+  resolveEverydayKey = null,
   store = { get: getNftMigration, save: saveNftMigration },
 } = {}) {
   if (method !== "POST") return { status: 405, body: { ok: false, error: "profile_nft_method_not_allowed" } };
@@ -213,13 +221,32 @@ export async function profileNftMigrate({
         row = await refreshFromRelay({ nft, row, env, fetchImpl, store });
         return { status: 200, body: { ok: true, phase: row.status, migration: publicNftMigration(row) } };
       }
-      const publicKeyHex = String(payload?.newOwnerPublicKeyHex || "");
-      if (publicKeyHex.length !== 3904 || !isHex(publicKeyHex)) throw fail("new_owner_public_key_invalid");
-      const newOwnerAccount = addressFromPublicKey(Buffer.from(publicKeyHex, "hex"));
+      const publicKeyHex = String(payload?.newOwnerPublicKeyHex || "").trim().toLowerCase();
+      const isMlDsa87 = publicKeyHex.length === ML_DSA_87_PUBLIC_KEY_BYTES * 2;
+      const isMlDsa65 = publicKeyHex.length === ML_DSA_65_PUBLIC_KEY_BYTES * 2;
+      if ((!isMlDsa87 && !isMlDsa65) || !isHex(publicKeyHex)) throw fail("new_owner_public_key_invalid");
+      let newOwnerAccount = "";
+      if (isMlDsa87) {
+        const requestedAccount = String(payload?.newOwnerAccount || "").trim().toLowerCase();
+        if (!isOptionDAddress(requestedAccount)) throw fail("new_owner_account_invalid");
+        newOwnerAccount = requestedAccount;
+      } else {
+        newOwnerAccount = addressFromPublicKey(Buffer.from(publicKeyHex, "hex"));
+      }
       if (row?.status === "claim_signed" && row.new_owner_account === newOwnerAccount) {
         return { status: 200, body: await burnStep({ row, env, prepareBurn }) };
       }
       const relay = await relayCall(env, "/nft/status", { nftokenId: tokenId }, fetchImpl);
+      if (relay.chainId === DEFAULT_L1_CHAIN_ID && !isMlDsa87) {
+        throw fail("option_d_ml_dsa_87_key_required");
+      }
+      if (isMlDsa87 && typeof resolveEverydayKey === "function") {
+        const resolved = await resolveEverydayKey(newOwnerAccount);
+        const resolvedHex = typeof resolved === "string"
+          ? resolved.trim().toLowerCase()
+          : String(resolved?.publicKeyHex || resolved?.public_key_hex || resolved?.public_hex || "").trim().toLowerCase();
+        if (!resolvedHex || resolvedHex !== publicKeyHex) throw fail("new_owner_everyday_key_mismatch");
+      }
       const unsigned = buildUnsignedMigrationClaim({
         targetChainId: relay.chainId,
         sourceChain: LEGACY_SOURCE_CHAIN,
@@ -258,17 +285,23 @@ export async function profileNftMigrate({
 
     if (phase === "claim") {
       if (row.status !== "claim_pending") throw fail("profile_nft_migration_wrong_step");
-      const signatureHex = String(payload?.signatureHex || "");
-      if (!isHex(signatureHex) || signatureHex.length > 8000) throw fail("claim_signature_invalid");
+      const signatureHex = String(payload?.signatureHex || "").trim();
+      const pubkeyHex = String(row.new_owner_pubkey_hex || "").trim().toLowerCase();
+      const isMlDsa87 = pubkeyHex.length === ML_DSA_87_PUBLIC_KEY_BYTES * 2;
+      const maxSigHexLen = isMlDsa87 ? ML_DSA_87_SIGNATURE_BYTES * 2 : 8000;
+      if (!isHex(signatureHex) || signatureHex.length > maxSigHexLen) throw fail("claim_signature_invalid");
+      if (isMlDsa87 && signatureHex.length !== ML_DSA_87_SIGNATURE_BYTES * 2) throw fail("claim_signature_invalid");
       let signed;
       try {
         signed = assembleSignedMigrationClaim({
           headerBytes: Buffer.from(row.claim_header_hex, "hex"),
           bodyBytes: Buffer.from(row.claim_body_hex, "hex"),
-          publicKey: Buffer.from(row.new_owner_pubkey_hex, "hex"),
+          publicKey: Buffer.from(pubkeyHex, "hex"),
           signature: Buffer.from(signatureHex, "hex"),
           expectedSenderAccount: row.new_owner_account,
+          expectedSenderPubkeyHex: pubkeyHex,
           expectedChainId: row.target_chain_id,
+          signatureAlgorithm: isMlDsa87 ? SIGNATURE_ALGORITHM.ML_DSA_87 : SIGNATURE_ALGORITHM.ML_DSA_65,
         });
       } catch (error) {
         throw fail(String(error?.message || "claim_signature_invalid").slice(0, 120));

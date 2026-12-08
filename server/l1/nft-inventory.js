@@ -2,16 +2,20 @@ import { fetchWalletNftInventory } from "../pftl-nfts.js";
 import {
   BODY_ENCODING,
   CONTENT_KIND,
+  ML_DSA_87_PUBLIC_KEY_BYTES,
+  SIGNATURE_ALGORITHM,
   VISIBILITY,
   addressFromPublicKey,
   computeRawCidV1,
   encodeMessageHeader,
+  isOptionDAddress,
   signEnvelopeMlDsa65,
+  signEnvelopeMlDsa87,
 } from "./message-protocol.js";
 import { computeL1NftId, computeMigratedSerial } from "./nft-protocol.js";
 
 export const LEGACY_SOURCE_CHAIN = "postfiat-legacy-xrpl";
-export const DEFAULT_L1_CHAIN_ID = "postfiat-wan-devnet-2";
+export const DEFAULT_L1_CHAIN_ID = "postfiat-testnet-1";
 export const DEFAULT_OFFICIAL_COLLECTION_ID = "TASKNODE-PROFILE-V1";
 
 function safeText(value = "", max = 2000) {
@@ -292,7 +296,14 @@ export function freezeEligibilityAllowlist({
 
   let signedEnvelope = null;
   if (founderSigner?.publicKey && founderSigner?.secretKey) {
-    const founderAccount = addressFromPublicKey(founderSigner.publicKey);
+    const isMlDsa87 =
+      founderSigner.algorithm === SIGNATURE_ALGORITHM.ML_DSA_87 ||
+      founderSigner.publicKey.length === ML_DSA_87_PUBLIC_KEY_BYTES ||
+      isOptionDAddress(founderSigner.account);
+    const founderAccount = isMlDsa87 ? safeText(founderSigner.account, 120) : addressFromPublicKey(founderSigner.publicKey);
+    if (isMlDsa87 && !isOptionDAddress(founderAccount)) {
+      throw new Error("allowlist_founder_option_d_account_required");
+    }
     const headerBytes = encodeMessageHeader({
       protocolVersion: 1,
       chainId: allowlist.targetChainId,
@@ -304,7 +315,8 @@ export function freezeEligibilityAllowlist({
       senderAccount: founderAccount,
       createdAtUnixMs,
     });
-    const envSigned = signEnvelopeMlDsa65({
+    const signFn = isMlDsa87 ? signEnvelopeMlDsa87 : signEnvelopeMlDsa65;
+    const envSigned = signFn({
       version: 1,
       headerBytes,
       bodyBytes: canonicalBytes,
@@ -313,6 +325,7 @@ export function freezeEligibilityAllowlist({
     });
     signedEnvelope = {
       founderAccount,
+      signatureAlgorithm: isMlDsa87 ? SIGNATURE_ALGORITHM.ML_DSA_87 : SIGNATURE_ALGORITHM.ML_DSA_65,
       cid: envSigned.cid.multibaseCid,
       cidBinHex: envSigned.cid.cidBinHex,
       byteLength: envSigned.cid.byteLength,

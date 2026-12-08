@@ -12,7 +12,7 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req, maxBytes = 65536) {
+async function readJson(req, maxBytes = 131072) {
   const chunks = []; let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
@@ -35,7 +35,10 @@ export function createNftMigrationRelayServer(env = process.env, injected = null
   };
   const server = createServer((req, res) => {
     if (!authorized(req)) { json(res, 401, { error: 'relay_auth_required' }); return; }
-    if (req.url === '/nft/health' && req.method === 'GET') { json(res, 200, { ok: true, issuer: migration.issuerAccount }); return; }
+    if (req.url === '/nft/health' && req.method === 'GET') {
+      json(res, 200, { ok: true, issuer: migration.issuerAccount, chainId: migration.chainId || '', collectionId: migration.collectionId || '' });
+      return;
+    }
     if ((req.url === '/nft/migrate' || req.url === '/nft/status') && req.method === 'POST') {
       void (async () => {
         const body = await readJson(req);

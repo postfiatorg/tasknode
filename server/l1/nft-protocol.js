@@ -15,6 +15,7 @@ import {
   BODY_ENCODING,
   CIPHER_SUITE,
   CONTENT_KIND,
+  ML_DSA_87_PUBLIC_KEY_BYTES,
   SCHEMA_ID,
   VISIBILITY,
   SIGNATURE_ALGORITHM,
@@ -23,8 +24,10 @@ import {
   encodeEnvelope,
   encodeMessageHeader,
   envelopeSigningPreimage,
+  isOptionDAddress,
   sha256Bytes,
   signEnvelopeMlDsa65,
+  signEnvelopeMlDsa87,
   verifyEnvelopeRaw,
 } from "./message-protocol.js";
 
@@ -325,17 +328,39 @@ export function encodePinOnlyProvenance(prov = {}) {
   ]);
 }
 
+function inferSignatureAlgorithm({ signatureAlgorithm, publicKey, account = "" } = {}) {
+  if (signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_87 || signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_65) {
+    return signatureAlgorithm;
+  }
+  const keyLen = publicKey ? Buffer.from(publicKey).length : 0;
+  if (keyLen === ML_DSA_87_PUBLIC_KEY_BYTES || isOptionDAddress(account)) {
+    return SIGNATURE_ALGORITHM.ML_DSA_87;
+  }
+  return SIGNATURE_ALGORITHM.ML_DSA_65;
+}
+
 export function buildSignedNftMetadataEnvelope({
   metadata,
   chainId,
   issuerAccount,
   issuerPublicKey,
   issuerSecretKey,
+  signatureAlgorithm = null,
   createdAtUnixMs = Date.now(),
 } = {}) {
-  const derived = addressFromPublicKey(issuerPublicKey);
-  if (issuerAccount && derived !== issuerAccount) {
-    throw new Error("nft_metadata_issuer_pubkey_mismatch");
+  const algorithm = inferSignatureAlgorithm({ signatureAlgorithm, publicKey: issuerPublicKey, account: issuerAccount });
+  let resolvedIssuerAccount;
+  if (algorithm === SIGNATURE_ALGORITHM.ML_DSA_87) {
+    if (!isOptionDAddress(issuerAccount)) {
+      throw new Error("nft_metadata_option_d_issuer_account_required");
+    }
+    resolvedIssuerAccount = issuerAccount;
+  } else {
+    const derived = addressFromPublicKey(issuerPublicKey);
+    if (issuerAccount && derived !== issuerAccount) {
+      throw new Error("nft_metadata_issuer_pubkey_mismatch");
+    }
+    resolvedIssuerAccount = derived;
   }
   const bodyBytes = encodeNftMetadata(metadata);
   const headerBytes = encodeMessageHeader({
@@ -347,10 +372,11 @@ export function buildSignedNftMetadataEnvelope({
     visibility: VISIBILITY.PUBLIC,
     bodyEncoding: BODY_ENCODING.PROTOBUF,
     cipherSuite: CIPHER_SUITE.NONE,
-    senderAccount: derived,
+    senderAccount: resolvedIssuerAccount,
     createdAtUnixMs,
   });
-  const signed = signEnvelopeMlDsa65({
+  const signFn = algorithm === SIGNATURE_ALGORITHM.ML_DSA_87 ? signEnvelopeMlDsa87 : signEnvelopeMlDsa65;
+  const signed = signFn({
     version: 1,
     headerBytes,
     encryptionHeaderBytes: Buffer.alloc(0),
@@ -366,7 +392,8 @@ export function buildSignedNftMetadataEnvelope({
     ...signed,
     metadataUri,
     metadataHash: signed.metadataHashSha3_384,
-    issuerAccount: derived,
+    issuerAccount: resolvedIssuerAccount,
+    signatureAlgorithm: algorithm,
   };
 }
 
@@ -419,17 +446,40 @@ export function buildUnsignedMigrationClaim({
   };
 }
 
-export function assembleSignedMigrationClaim({ headerBytes, bodyBytes, publicKey, signature, expectedSenderAccount, expectedChainId }) {
+export function assembleSignedMigrationClaim({
+  headerBytes,
+  bodyBytes,
+  publicKey,
+  signature,
+  expectedSenderAccount,
+  expectedChainId,
+  signatureAlgorithm = null,
+  expectedSenderPubkeyHex = "",
+  resolveEverydayKey = null,
+}) {
+  const pubBuf = Buffer.from(publicKey);
+  const algorithm = inferSignatureAlgorithm({ signatureAlgorithm, publicKey: pubBuf, account: expectedSenderAccount });
   const rawEnvelopeBytes = encodeEnvelope({
     version: 1,
     headerBytes,
     encryptionHeaderBytes: Buffer.alloc(0),
     bodyBytes,
-    signatureAlgorithm: SIGNATURE_ALGORITHM.ML_DSA_65,
-    senderPubkey: Buffer.from(publicKey),
+    signatureAlgorithm: algorithm,
+    senderPubkey: pubBuf,
     signature: Buffer.from(signature),
   });
-  const check = verifyEnvelopeRaw(rawEnvelopeBytes, { expectedSenderAccount, expectedChainId });
+  const check = verifyEnvelopeRaw(rawEnvelopeBytes, {
+    expectedSenderAccount,
+    expectedChainId,
+    expectedSenderPubkeyHex:
+      expectedSenderPubkeyHex || (algorithm === SIGNATURE_ALGORITHM.ML_DSA_87 && !resolveEverydayKey ? pubBuf.toString("hex") : ""),
+    resolveEverydayKey,
+  });
   if (!check.ok) throw new Error(`claim_signature_invalid:${check.reason}`);
-  return { rawEnvelopeBytes, cid: computeRawCidV1(rawEnvelopeBytes), claimHashHex: sha256Bytes(rawEnvelopeBytes).toString("hex") };
+  return {
+    rawEnvelopeBytes,
+    cid: computeRawCidV1(rawEnvelopeBytes),
+    claimHashHex: sha256Bytes(rawEnvelopeBytes).toString("hex"),
+    signatureAlgorithm: algorithm,
+  };
 }

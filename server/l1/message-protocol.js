@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import sodium from "libsodium-wrappers";
 import {
@@ -113,7 +113,13 @@ export const CIPHER_SUITE = Object.freeze({
 export const SIGNATURE_ALGORITHM = Object.freeze({
   UNSPECIFIED: 0,
   ML_DSA_65: 1,
+  ML_DSA_87: 2,
 });
+
+export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
+export const ML_DSA_65_SIGNATURE_BYTES = 3309;
+export const ML_DSA_87_PUBLIC_KEY_BYTES = 2592;
+export const ML_DSA_87_SIGNATURE_BYTES = 4627;
 
 export const BODY_ENCODING = Object.freeze({
   UNSPECIFIED: 0,
@@ -139,6 +145,18 @@ export const SCHEMA_ID = Object.freeze({
   X402_REQUEST_V1: 402,
   NFT_PROVENANCE_V1: 403,
 });
+
+export function isOptionDAddress(value) {
+  return typeof value === "string" && /^pf[0-9a-f]{64}$/.test(value);
+}
+
+export function isLegacyL1Address(value) {
+  return typeof value === "string" && /^pf[0-9a-f]{40}$/.test(value);
+}
+
+export function isL1Address(value) {
+  return isOptionDAddress(value) || isLegacyL1Address(value);
+}
 
 export function addressFromPublicKey(publicKey) {
   const digest = createHash("sha3-384")
@@ -662,6 +680,20 @@ export function generateMlDsa65Keypair(seed = null) {
     secretKey,
     publicKeyHex: publicKey.toString("hex"),
     account: addressFromPublicKey(publicKey),
+    algorithm: SIGNATURE_ALGORITHM.ML_DSA_65,
+  };
+}
+
+export function generateMlDsa87Keypair(seed = null, { account = "" } = {}) {
+  const kp = seed ? ml_dsa87.keygen(toBytes(seed)) : ml_dsa87.keygen();
+  const publicKey = Buffer.from(kp.publicKey);
+  const secretKey = Buffer.from(kp.secretKey);
+  return {
+    publicKey,
+    secretKey,
+    publicKeyHex: publicKey.toString("hex"),
+    ...(account ? { account } : {}),
+    algorithm: SIGNATURE_ALGORITHM.ML_DSA_87,
   };
 }
 
@@ -678,94 +710,101 @@ export function generateXWingKeypair(seed = null) {
   };
 }
 
-export function signEnvelopeMlDsa65({
-  version = 1,
-  headerBytes,
-  encryptionHeaderBytes = Buffer.alloc(0),
-  bodyBytes = Buffer.alloc(0),
-  publicKey,
-  secretKey,
-} = {}) {
+function signEnvelopeWithScheme(scheme, signatureAlgorithm, { version = 1, headerBytes, encryptionHeaderBytes = Buffer.alloc(0), bodyBytes = Buffer.alloc(0), publicKey, secretKey } = {}) {
   const preimage = envelopeSigningPreimage({ version, headerBytes, encryptionHeaderBytes, bodyBytes });
-  const signature = Buffer.from(ml_dsa65.sign(preimage, toBytes(secretKey)));
+  const signature = Buffer.from(scheme.sign(preimage, toBytes(secretKey)));
   const rawEnvelopeBytes = encodeEnvelope({
-    version,
-    headerBytes,
-    encryptionHeaderBytes,
-    bodyBytes,
-    signatureAlgorithm: SIGNATURE_ALGORITHM.ML_DSA_65,
-    senderPubkey: toBytes(publicKey),
-    signature,
+    version, headerBytes, encryptionHeaderBytes, bodyBytes, signatureAlgorithm,
+    senderPubkey: toBytes(publicKey), signature,
   });
-  return {
-    rawEnvelopeBytes,
-    signature,
-    cid: computeRawCidV1(rawEnvelopeBytes),
-    metadataHashSha3_384: sha3_384Bytes(rawEnvelopeBytes).toString("hex"),
-  };
+  return { rawEnvelopeBytes, signature, cid: computeRawCidV1(rawEnvelopeBytes), metadataHashSha3_384: sha3_384Bytes(rawEnvelopeBytes).toString("hex") };
 }
 
-// Verifies CID / metadata_hash and ML-DSA-65 signature over exact raw bytes BEFORE decoding.
+export const signEnvelopeMlDsa65 = (opts) => signEnvelopeWithScheme(ml_dsa65, SIGNATURE_ALGORITHM.ML_DSA_65, opts);
+export const signEnvelopeMlDsa87 = (opts) => signEnvelopeWithScheme(ml_dsa87, SIGNATURE_ALGORITHM.ML_DSA_87, opts);
+
+function normalizeResolvedPubkeyHex(resolved) {
+  if (!resolved) return "";
+  if (typeof resolved === "string") return resolved.trim().toLowerCase();
+  if (resolved instanceof Uint8Array) return Buffer.from(resolved).toString("hex");
+  const candidate = resolved.publicKeyHex || resolved.public_key_hex || resolved.public_hex;
+  if (candidate) return String(candidate).trim().toLowerCase();
+  return resolved.publicKey instanceof Uint8Array ? Buffer.from(resolved.publicKey).toString("hex") : "";
+}
+
+// Verifies CID / metadata_hash and ML-DSA-65 or Option D ML-DSA-87 signature over exact raw bytes BEFORE decoding.
 export function verifyEnvelopeRaw(
   rawEnvelopeBytes,
-  { expectedCidBin = null, expectedMetadataHashSha3_384 = "", expectedChainId = "", expectedSenderAccount = "", expectedSenderPubkeyHex = "" } = {}
+  { expectedCidBin = null, expectedMetadataHashSha3_384 = "", expectedChainId = "", expectedSenderAccount = "", expectedSenderPubkeyHex = "", resolveEverydayKey = null } = {}
 ) {
   const raw = toBytes(rawEnvelopeBytes);
   if (raw.length > MAX_SINGLE_ENVELOPE_BYTES) return { ok: false, reason: "envelope_too_large" };
   const cid = computeRawCidV1(raw);
   const metadataHashSha3_384 = sha3_384Bytes(raw).toString("hex");
-  if (expectedCidBin && Buffer.compare(cid.cidBin, toBytes(expectedCidBin)) !== 0) {
-    return { ok: false, reason: "cid_mismatch", cid, metadataHashSha3_384 };
-  }
-  if (expectedMetadataHashSha3_384 && metadataHashSha3_384 !== String(expectedMetadataHashSha3_384).toLowerCase()) {
-    return { ok: false, reason: "metadata_hash_mismatch", cid, metadataHashSha3_384 };
-  }
+  if (expectedCidBin && Buffer.compare(cid.cidBin, toBytes(expectedCidBin)) !== 0) return { ok: false, reason: "cid_mismatch", cid, metadataHashSha3_384 };
+  if (expectedMetadataHashSha3_384 && metadataHashSha3_384 !== String(expectedMetadataHashSha3_384).toLowerCase()) return { ok: false, reason: "metadata_hash_mismatch", cid, metadataHashSha3_384 };
   let envelope;
-  try {
-    envelope = decodeEnvelopeRaw(raw);
-  } catch (error) {
+  try { envelope = decodeEnvelopeRaw(raw); } catch (error) {
     return { ok: false, reason: error?.message || "envelope_decode_failed", cid, metadataHashSha3_384 };
   }
-  if (envelope.version !== 1 || envelope.signatureAlgorithm !== SIGNATURE_ALGORITHM.ML_DSA_65) {
-    return { ok: false, reason: "unsupported_envelope_version_or_algorithm", cid, metadataHashSha3_384 };
-  }
-  const derivedAccount = addressFromPublicKey(envelope.senderPubkey);
+  const is65 = envelope.signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_65;
+  const is87 = envelope.signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_87;
+  if (envelope.version !== 1 || (!is65 && !is87)) return { ok: false, reason: "unsupported_envelope_version_or_algorithm", cid, metadataHashSha3_384 };
   const senderPubkeyHex = envelope.senderPubkey.toString("hex");
-  if (expectedSenderAccount && derivedAccount !== expectedSenderAccount) {
-    return { ok: false, reason: "sender_account_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
-  }
-  if (expectedSenderPubkeyHex && senderPubkeyHex !== String(expectedSenderPubkeyHex).toLowerCase()) {
-    return { ok: false, reason: "sender_pubkey_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
-  }
   const preimage = envelopeSigningPreimage({
-    version: envelope.version,
-    headerBytes: envelope.headerBytes,
-    encryptionHeaderBytes: envelope.encryptionHeaderBytes,
-    bodyBytes: envelope.bodyBytes,
+    version: envelope.version, headerBytes: envelope.headerBytes,
+    encryptionHeaderBytes: envelope.encryptionHeaderBytes, bodyBytes: envelope.bodyBytes,
   });
-  let sigValid = false;
-  try {
-    sigValid = ml_dsa65.verify(envelope.signature, preimage, envelope.senderPubkey);
-  } catch {
-    sigValid = false;
+  if (is65) {
+    const derivedAccount = addressFromPublicKey(envelope.senderPubkey);
+    if (expectedSenderAccount && derivedAccount !== expectedSenderAccount) return { ok: false, reason: "sender_account_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
+    if (expectedSenderPubkeyHex && senderPubkeyHex !== String(expectedSenderPubkeyHex).toLowerCase()) return { ok: false, reason: "sender_pubkey_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
+    let sigValid = false;
+    try { sigValid = ml_dsa65.verify(envelope.signature, preimage, envelope.senderPubkey); } catch { sigValid = false; }
+    if (!sigValid) return { ok: false, reason: "invalid_ml_dsa_65_signature", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
+    const header = decodeMessageHeader(envelope.headerBytes);
+    if (expectedChainId && expectedChainId !== header.chainId) return { ok: false, reason: "chain_id_mismatch" };
+    if (header.senderAccount !== derivedAccount) return { ok: false, reason: "header_sender_account_mismatch", derivedAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+    return { ok: true, envelope, header, derivedAccount, senderAccount: derivedAccount, signatureAlgorithm: envelope.signatureAlgorithm, senderPubkeyHex, cid, metadataHashSha3_384 };
   }
-  if (!sigValid) {
-    return { ok: false, reason: "invalid_ml_dsa_65_signature", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
+  // Option D ML-DSA-87: senderAccount is pf<64-hex> derived from offline SLH-DSA root key,
+  // so senderPubkey must be bound via expectedSenderPubkeyHex or resolveEverydayKey(account).
+  if (envelope.senderPubkey.length !== ML_DSA_87_PUBLIC_KEY_BYTES || envelope.signature.length !== ML_DSA_87_SIGNATURE_BYTES) {
+    return { ok: false, reason: "invalid_ml_dsa_87_key_or_signature_length", senderPubkeyHex, cid, metadataHashSha3_384 };
   }
   const header = decodeMessageHeader(envelope.headerBytes);
+  if (!isOptionDAddress(header.senderAccount)) return { ok: false, reason: "invalid_option_d_sender_account", senderPubkeyHex, header, cid, metadataHashSha3_384 };
   if (expectedChainId && expectedChainId !== header.chainId) return { ok: false, reason: "chain_id_mismatch" };
-  if (header.senderAccount !== derivedAccount) {
-    return { ok: false, reason: "header_sender_account_mismatch", derivedAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  if (expectedSenderAccount && header.senderAccount !== expectedSenderAccount) return { ok: false, reason: "sender_account_mismatch", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  let boundPubkeyHex = String(expectedSenderPubkeyHex || "").trim().toLowerCase();
+  if (!boundPubkeyHex && typeof resolveEverydayKey === "function") {
+    const resolved = resolveEverydayKey(header.senderAccount);
+    if (resolved && typeof resolved.then === "function") return { ok: false, reason: "async_resolver_requires_verifyEnvelopeRawAsync", senderPubkeyHex, header, cid, metadataHashSha3_384 };
+    boundPubkeyHex = normalizeResolvedPubkeyHex(resolved);
+    if (!boundPubkeyHex) return { ok: false, reason: "everyday_key_not_found", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
   }
-  return {
-    ok: true,
-    envelope,
-    header,
-    derivedAccount,
-    senderPubkeyHex,
-    cid,
-    metadataHashSha3_384,
-  };
+  if (!boundPubkeyHex) return { ok: false, reason: "everyday_key_binding_required", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  if (senderPubkeyHex !== boundPubkeyHex) return { ok: false, reason: "sender_pubkey_mismatch", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  let sigValid = false;
+  try { sigValid = ml_dsa87.verify(envelope.signature, preimage, envelope.senderPubkey); } catch { sigValid = false; }
+  if (!sigValid) return { ok: false, reason: "invalid_ml_dsa_87_signature", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  return { ok: true, envelope, header, derivedAccount: header.senderAccount, senderAccount: header.senderAccount, signatureAlgorithm: envelope.signatureAlgorithm, senderPubkeyHex, cid, metadataHashSha3_384 };
+}
+
+export async function verifyEnvelopeRawAsync(rawEnvelopeBytes, options = {}) {
+  const { resolveEverydayKey = null, expectedSenderPubkeyHex = "" } = options;
+  if (!expectedSenderPubkeyHex && typeof resolveEverydayKey === "function") {
+    let envelope;
+    try { envelope = decodeEnvelopeRaw(rawEnvelopeBytes); } catch { return verifyEnvelopeRaw(rawEnvelopeBytes, options); }
+    if (envelope.signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_87) {
+      const header = decodeMessageHeader(envelope.headerBytes);
+      const resolved = await resolveEverydayKey(header.senderAccount);
+      const resolvedHex = normalizeResolvedPubkeyHex(resolved);
+      if (!resolvedHex) return { ok: false, reason: "everyday_key_not_found", derivedAccount: header.senderAccount, header };
+      return verifyEnvelopeRaw(rawEnvelopeBytes, { ...options, expectedSenderPubkeyHex: resolvedHex, resolveEverydayKey: null });
+    }
+  }
+  return verifyEnvelopeRaw(rawEnvelopeBytes, options);
 }
 
 export async function encryptPrivateEnvelope({

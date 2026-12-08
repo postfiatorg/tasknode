@@ -3,13 +3,14 @@
 // owner made from their own wallet. This host re-checks both against the old chain itself, and
 // only then signs the metadata and mints. A request without a real burn by the real owner
 // produces nothing, whoever sends it.
+import { isL1Address, isOptionDAddress } from './message-protocol.js';
 import { DEFAULT_L1_CHAIN_ID, DEFAULT_OFFICIAL_COLLECTION_ID, LEGACY_SOURCE_CHAIN } from './nft-inventory.js';
 import { FileMigrationLedgerStore, createBurnFirstNftMigrator } from './nft-burn-migrator.js';
 import { connectNftMigrationTransports, signerFromKeyFile } from './nft-migration-transports.js';
 
 const HEX64 = '0123456789ABCDEF';
 const isTokenId = value => typeof value === 'string' && value.length === 64 && [...value].every(ch => HEX64.includes(ch));
-const isL1Account = value => typeof value === 'string' && (value.length === 42 || value.length === 66) && value.startsWith('pf');
+const isL1AccountForChain = (value, chainId) => (chainId === DEFAULT_L1_CHAIN_ID ? isOptionDAddress(value) : isL1Address(value));
 const text = (value, max) => String(value ?? '').slice(0, max);
 
 export function nftMigrationRelaySettings(env = process.env) {
@@ -19,17 +20,23 @@ export function nftMigrationRelaySettings(env = process.env) {
   for (const name of need) if (!env[name]) throw Error(`NFT migration relay configuration incomplete: ${name}`);
   return {
     issuerKeyFile: env.NFT_MIGRATION_ISSUER_KEY_FILE, issuerWalletDir: env.NFT_MIGRATION_ISSUER_WALLET_DIR,
+    issuerAccount: env.NFT_MIGRATION_ISSUER_ACCOUNT || '',
     ledgerFile: env.NFT_MIGRATION_LEDGER_FILE, l1Tool: env.NFT_MIGRATION_L1_TOOL,
     oldChainWss: env.NFT_MIGRATION_OLD_CHAIN_WSS, pinataKeysFile: env.NFT_MIGRATION_PINATA_KEYS_FILE,
+    carryoverMapFile: env.NFT_MIGRATION_CARRYOVER_MAP_FILE || '',
+    rpcUrls: String(env.NFT_MIGRATION_L1_RPC_URLS || '').split(',').map(s => s.trim()).filter(Boolean),
     chainId: env.NFT_MIGRATION_CHAIN_ID || DEFAULT_L1_CHAIN_ID,
     collectionId: env.NFT_MIGRATION_COLLECTION_ID || DEFAULT_OFFICIAL_COLLECTION_ID,
   };
 }
 
-// `connect` and `ledgerStore` are injectable for tests.
-export function createNftMigrationRelay(settings, { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null } = {}) {
+// `connect`, `ledgerStore`, `issuer`, and `resolveEverydayKey` are injectable for tests.
+export function createNftMigrationRelay(
+  settings,
+  { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null, resolveEverydayKey = null } = {}
+) {
   const store = ledgerStore || new FileMigrationLedgerStore(settings.ledgerFile);
-  const signer = issuer || signerFromKeyFile(settings.issuerKeyFile);
+  const signer = issuer || signerFromKeyFile(settings.issuerKeyFile, { account: settings.issuerAccount || '' });
   const running = new Set();
   const lastError = new Map();
   let chain = Promise.resolve();
@@ -38,9 +45,9 @@ export function createNftMigrationRelay(settings, { connect = connectNftMigratio
     const entry = body?.entry || {};
     const nftokenId = text(entry.nftokenId, 64).toUpperCase();
     if (!isTokenId(nftokenId)) throw Error('nft_token_id_invalid');
-    if (!isL1Account(body?.newOwnerAccount)) throw Error('new_owner_account_invalid');
-    const claim = Buffer.from(text(body?.claimEnvelopeBase64, 32768), 'base64');
-    if (claim.length < 3000 || claim.length > 16384) throw Error('claim_envelope_invalid');
+    if (!isL1AccountForChain(body?.newOwnerAccount, settings.chainId)) throw Error('new_owner_account_invalid');
+    const claim = Buffer.from(text(body?.claimEnvelopeBase64, 40960), 'base64');
+    if (claim.length < 3000 || claim.length > 24576) throw Error('claim_envelope_invalid');
     const burnTxHash = text(body?.burnTxHash, 64).toUpperCase();
     if (!isTokenId(burnTxHash)) throw Error('burn_tx_hash_invalid');
     return {
@@ -58,14 +65,19 @@ export function createNftMigrationRelay(settings, { connect = connectNftMigratio
   }
 
   async function runJob(job) {
-    const t = await connect({ oldChainWss: settings.oldChainWss, pinataKeysFile: settings.pinataKeysFile,
-      l1Tool: settings.l1Tool, issuerWalletDir: settings.issuerWalletDir });
+    const t = await connect({
+      oldChainWss: settings.oldChainWss, pinataKeysFile: settings.pinataKeysFile,
+      l1Tool: settings.l1Tool, issuerWalletDir: settings.issuerWalletDir,
+      rpcUrls: settings.rpcUrls || [], chainId: settings.chainId,
+    });
     try {
       const migrator = createBurnFirstNftMigrator({
         allowlist: { sourceChain: LEGACY_SOURCE_CHAIN, targetChainId: settings.chainId, targetCollectionId: settings.collectionId,
           migrationIssuerAccount: signer.account, cutoffLedgerIndex: 0, entries: [job.entry] },
         ledgerStore: store, targetChainId: settings.chainId, targetCollectionId: settings.collectionId,
-        migrationIssuerSigner: signer, claimantAccount: job.newOwnerAccount, newOwnerAccount: job.newOwnerAccount,
+        migrationIssuerSigner: signer, migrationIssuerAccount: signer.account,
+        claimantAccount: job.newOwnerAccount, newOwnerAccount: job.newOwnerAccount,
+        resolveEverydayKey: resolveEverydayKey || t.resolveEverydayKey || null,
         pinRawBlock: t.pinRawBlock, findOldChainBurn: t.findOldChainBurn, verifyOldChainBurn: t.verifyOldChainBurn,
         queryL1NftInfo: t.queryL1NftInfo, mintL1Nft: t.mintL1Nft, resolveImageDigest: t.resolveImageDigest,
         // No burnOldChainNft: this host never burns anything. The owner did, or nothing is minted.
@@ -99,5 +111,5 @@ export function createNftMigrationRelay(settings, { connect = connectNftMigratio
       chainId: settings.chainId, collectionId: settings.collectionId };
   }
 
-  return { start, status, issuerAccount: signer.account, idle: () => chain };
+  return { start, status, issuerAccount: signer.account, chainId: settings.chainId, collectionId: settings.collectionId, idle: () => chain };
 }
