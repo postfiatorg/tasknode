@@ -135,23 +135,30 @@ export class L1WalletCore {
         APPOINT_FEE_ATOMS,
       );
       this.assertCurrent(generation);
-      const submitRes = rpcResult(await this.#rpc.call(
-        'mempool_submit_signed_asset_transaction_finality',
-        { signed_asset_transaction_json: JSON.stringify(signed) },
-        120000,
-      ));
-      const txId = submitRes?.tx_id || null;
-      const deadline = Date.now() + 90000;
+      let txId = null;
+      try {
+        const submitRes = rpcResult(await this.#rpc.call(
+          'mempool_submit_signed_asset_transaction_finality',
+          { signed_asset_transaction_json: JSON.stringify(signed) },
+          180000,
+        ));
+        txId = submitRes?.tx_id || null;
+      } catch (err) {
+        if (!/timeout|finality/i.test(String(err?.message || ''))) throw err;
+      }
+      const deadline = Date.now() + 120000;
       while (Date.now() < deadline) {
         this.assertCurrent(generation);
-        const checkRes = rpcResult(await this.call('account', { address: this.address }));
-        const checkAcct = checkRes?.account || checkRes;
-        const ep = Number(checkAcct?.root_authority?.epoch ?? 0);
-        if (ep >= 1) {
-          this.#keyEpoch = ep;
-          return { appointed: true, epoch: ep, txId };
-        }
-        await new Promise(resolve => setTimeout(resolve, 2000));
+        try {
+          const checkRes = rpcResult(await this.call('account', { address: this.address }));
+          const checkAcct = checkRes?.account || checkRes;
+          const ep = Number(checkAcct?.root_authority?.epoch ?? 0);
+          if (ep >= 1) {
+            this.#keyEpoch = ep;
+            return { appointed: true, epoch: ep, txId };
+          }
+        } catch {}
+        await new Promise(resolve => setTimeout(resolve, 4000));
       }
       throw new Error('Everyday key appointment submitted; waiting for finality. Refresh shortly.');
     })().finally(() => {
