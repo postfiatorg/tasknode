@@ -45,7 +45,7 @@ function WalletMenu({ onBackup, onLock, onOpenLegacyWallet }) {
       <p className="l1-menu-note">The file is encrypted with your passphrase. Keep both; neither is stored by Task Node.</p>
       {onOpenLegacyWallet && <>
         <hr />
-        <button type="button" onClick={() => { setOpen(false); onOpenLegacyWallet(); }}><History size={16} aria-hidden />Legacy XRPL wallet (r… / ZOZ)</button>
+        <button type="button" onClick={() => { setOpen(false); onOpenLegacyWallet(); }}><History size={16} aria-hidden />Current-chain wallet (r…)</button>
       </>}
       <hr />
       <button type="button" onClick={() => { setOpen(false); onLock(); }}><Lock size={16} aria-hidden />Lock L1 wallet</button>
@@ -181,7 +181,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
   if (profileRoute) return <Profile slug={profileRoute.slug || "b24"} epoch={profileRoute.epoch} />;
   if (!accountId) return <div className="route-scroll"><div className="l1w"><Card>
     <ViewHeader eyebrow="Post Fiat L1 · FastPay" title="L1 wallet" subtitle="Sign in to view your available balance in PFT, PFUSDC, and NAVCoins, send FastPay transfers, bridge USDC, and review activity." />
-    {onOpenLegacyWallet && <div className="l1-row" style={{ marginTop: 12 }}><button type="button" className="l1-btn is-sm" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Legacy XRPL wallet (r… / ZOZ migration)</button></div>}
+    {onOpenLegacyWallet && <div className="l1-row" style={{ marginTop: 12 }}><button type="button" className="l1-btn is-sm" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Current-chain wallet (r…)</button></div>}
   </Card></div></div>;
   const Tab = tabs[tab];
   const view = tab === ISSUER.id ? ISSUER : VIEWS.find(item => item.id === tab);
@@ -190,7 +190,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
     <header className="l1-head">
       <div><div className="l1-eyebrow">Post Fiat · FastPay &amp; quantum-resistant L1</div><h1>L1 wallet</h1></div>
       <div className="l1-head-side">
-        {onOpenLegacyWallet && <button type="button" className="l1-btn is-sm is-ghost" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Legacy XRPL</button>}
+        {onOpenLegacyWallet && <button type="button" className="l1-btn is-sm is-ghost" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Current chain</button>}
         {address && <>
           <span className="l1-network" title="Post Fiat network"><span className="l1-dot" aria-hidden />{client.chainId}</span>
           <IdChip value={address} label="wallet address" testId="l1-address" />

@@ -37,6 +37,8 @@ const SettingsModal = lazy(() => import("../features/settings/AppDialogs.jsx").t
 const ContextView = lazy(() => import("../features/context/ContextView.jsx").then((module) => ({ default: module.ContextView })));
 const L1WalletView = lazy(() => import("../features/wallet/l1/L1WalletView.jsx"));
 const PrimaryWalletView = lazy(() => import("../features/wallet/PrimaryWalletView.jsx"));
+import { useExperimentalChain } from "./ExperimentalChain.jsx";
+const ExperimentalChainBanner = lazy(() => import("./ExperimentalChainUi.jsx").then((m) => ({ default: m.ExperimentalChainBanner }))), ExperimentalChainSwitch = lazy(() => import("./ExperimentalChainUi.jsx").then((m) => ({ default: m.ExperimentalChainSwitch })));
 const HelpView = lazy(() => import("../features/docs/DocsView").then((module) => ({ default: module.DocsView })));
 const DocsLibraryView = lazy(() => import("../features/docs-library/DocsLibraryView").then((module) => ({ default: module.DocsLibraryView })));
 const HiveView = lazy(() => import("../features/hive/HiveView").then((module) => ({ default: module.HiveView })));
@@ -193,6 +195,7 @@ export function App() {
   const profileAvatarImages = profileNftImageCandidates(profileAvatarNft);
   const profileSubtext = appStateLoading ? "Loading account" : profileSessionText(session);
   const walletAccountId = signedIn ? session?.accountId || "" : "";
+  const [experimentalChainOn, setExperimentalChainOn] = useExperimentalChain(walletAccountId, signedIn && runtimeConfig?.l1Wallet?.enabled === true);
   const linkedWallet =
     signedIn && appState?.wallet?.pftWallet?.status === "linked"
       ? appState.wallet.pftWallet
@@ -510,12 +513,9 @@ export function App() {
     walletVaultUnlocked,
   ]);
   const openWalletSummary = useCallback(() => {
-    if (runtimeConfig?.l1Wallet?.enabled !== true && walletVaultAvailable && !walletVaultUnlocked) {
-      openWalletVaultControl();
-      return;
-    }
+    if (!experimentalChainOn && walletVaultAvailable && !walletVaultUnlocked) { openWalletVaultControl(); return; }
     navigateToView("wallet");
-  }, [navigateToView, openWalletVaultControl, runtimeConfig?.l1Wallet?.enabled, walletVaultAvailable, walletVaultUnlocked]);
+  }, [experimentalChainOn, navigateToView, openWalletVaultControl, walletVaultAvailable, walletVaultUnlocked]);
   const startNewChat = useCallback(() => {
     setActiveChat(null);
     setChatActionMenu(null);
@@ -949,8 +949,8 @@ export function App() {
             label="Wallet"
             onClick={openWalletSummary}
             sidebarOpen={sidebarOpen}
-            tooltip={runtimeConfig?.l1Wallet?.enabled === true ? "Wallet · FastPay & L1" : `Wallet · ${vaultDisplay.label}`}
-            trailing={runtimeConfig?.l1Wallet?.enabled === true ? undefined : (
+            tooltip={experimentalChainOn ? "Wallet · new chain (experimental)" : `Wallet · ${vaultDisplay.label}`}
+            trailing={experimentalChainOn ? undefined : (
               <small className={`nav-vault-state is-${vaultDisplay.tone}`} title={vaultDisplay.detail}>
                 {vaultDisplay.tone === "unlocked" ? <Unlock size={10} strokeWidth={2} /> : <Lock size={10} strokeWidth={2} />}
                 {vaultDisplay.label}
@@ -1082,6 +1082,7 @@ export function App() {
           </section>
         )}
         <div className="sidebar-footer">
+          {signedIn && sidebarOpen && runtimeConfig?.l1Wallet?.enabled === true && <Suspense fallback={null}><ExperimentalChainSwitch available on={experimentalChainOn} onChange={setExperimentalChainOn} sidebarOpen /></Suspense>}
           {sidebarOpen && (
             <button className="balance-pill" onClick={openWalletSummary} type="button">
               <span className="balance-stack">
@@ -1267,6 +1268,7 @@ export function App() {
           )}
         </header>
         {chatDeleteBanner}
+        {experimentalChainOn && <Suspense fallback={null}><ExperimentalChainBanner on onTurnOff={() => setExperimentalChainOn(false)} /></Suspense>}
         {signedIn && !accountTransitioning && <ReinstatementCard key={session.accountId} view={view} navigate={navigateToView} onResolved={refreshAppState} />}
         {loadError && <StatusBanner tone="error">{loadError}</StatusBanner>}
         {appStateLoading && <StatusBanner>Loading product state</StatusBanner>}
@@ -1323,11 +1325,11 @@ export function App() {
             </Suspense>
           )}
           {view === "blacklist" && <Suspense fallback={<StatusBanner>Loading blacklist</StatusBanner>}><BlacklistView key={session?.accountId} accountId={session?.accountId} /></Suspense>}
-          {view === "l1-wallet" && (runtimeConfig?.l1Wallet?.enabled === true ? <Suspense fallback={<StatusBanner>Loading L1 wallet</StatusBanner>}><L1WalletView key={signedIn && !accountTransitioning ? walletAccountId : "signed-out"} accountId={signedIn && !accountTransitioning ? walletAccountId : ""} isAccountCurrent={() => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId} /></Suspense> : <StatusBanner>The L1 wallet is unavailable.</StatusBanner>)}
+          {view === "l1-wallet" && (experimentalChainOn ? <Suspense fallback={<StatusBanner>Loading L1 wallet</StatusBanner>}><L1WalletView key={signedIn && !accountTransitioning ? walletAccountId : "signed-out"} accountId={signedIn && !accountTransitioning ? walletAccountId : ""} isAccountCurrent={() => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId} /></Suspense> : <StatusBanner>Turn on “New chain” at the bottom of the sidebar.</StatusBanner>)}
           {view === "wallet" && (
             <Suspense fallback={<StatusBanner>Loading wallet</StatusBanner>}>
               <PrimaryWalletView
-                l1Enabled={runtimeConfig?.l1Wallet?.enabled === true}
+                l1Enabled={experimentalChainOn}
                 l1AccountId={signedIn && !accountTransitioning ? walletAccountId : ""}
                 isAccountCurrent={() => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId}
                 legacyProps={{
