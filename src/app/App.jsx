@@ -36,7 +36,7 @@ const LoginDialog = lazy(() => import("../features/settings/AppDialogs.jsx").the
 const SettingsModal = lazy(() => import("../features/settings/AppDialogs.jsx").then((module) => ({ default: module.SettingsModal })));
 const ContextView = lazy(() => import("../features/context/ContextView.jsx").then((module) => ({ default: module.ContextView })));
 const L1WalletView = lazy(() => import("../features/wallet/l1/L1WalletView.jsx"));
-const WalletView = lazy(() => import("../features/wallet/WalletView").then((module) => ({ default: module.WalletView })));
+const PrimaryWalletView = lazy(() => import("../features/wallet/PrimaryWalletView.jsx"));
 const HelpView = lazy(() => import("../features/docs/DocsView").then((module) => ({ default: module.DocsView })));
 const DocsLibraryView = lazy(() => import("../features/docs-library/DocsLibraryView").then((module) => ({ default: module.DocsLibraryView })));
 const HiveView = lazy(() => import("../features/hive/HiveView").then((module) => ({ default: module.HiveView })));
@@ -510,12 +510,12 @@ export function App() {
     walletVaultUnlocked,
   ]);
   const openWalletSummary = useCallback(() => {
-    if (walletVaultAvailable && !walletVaultUnlocked) {
+    if (runtimeConfig?.l1Wallet?.enabled !== true && walletVaultAvailable && !walletVaultUnlocked) {
       openWalletVaultControl();
       return;
     }
     navigateToView("wallet");
-  }, [navigateToView, openWalletVaultControl, walletVaultAvailable, walletVaultUnlocked]);
+  }, [navigateToView, openWalletVaultControl, runtimeConfig?.l1Wallet?.enabled, walletVaultAvailable, walletVaultUnlocked]);
   const startNewChat = useCallback(() => {
     setActiveChat(null);
     setChatActionMenu(null);
@@ -943,20 +943,19 @@ export function App() {
               sidebarOpen={sidebarOpen}
             />
           )}
-          {runtimeConfig?.l1Wallet?.enabled === true && <SidebarButton active={view === "l1-wallet"} icon={Wallet} label="L1 wallet (experimental)" onClick={() => navigateToView("l1-wallet")} sidebarOpen={sidebarOpen} />}
           <SidebarButton
-            active={view === "wallet"}
+            active={view === "wallet" || view === "l1-wallet"}
             icon={Wallet}
             label="Wallet"
             onClick={openWalletSummary}
             sidebarOpen={sidebarOpen}
-            tooltip={`Wallet · ${vaultDisplay.label}`}
-            trailing={
+            tooltip={runtimeConfig?.l1Wallet?.enabled === true ? "Wallet · FastPay & L1" : `Wallet · ${vaultDisplay.label}`}
+            trailing={runtimeConfig?.l1Wallet?.enabled === true ? undefined : (
               <small className={`nav-vault-state is-${vaultDisplay.tone}`} title={vaultDisplay.detail}>
                 {vaultDisplay.tone === "unlocked" ? <Unlock size={10} strokeWidth={2} /> : <Lock size={10} strokeWidth={2} />}
                 {vaultDisplay.label}
               </small>
-            }
+            )}
           />
           <SidebarButton
             active={view === "context"}
@@ -1327,18 +1326,17 @@ export function App() {
           {view === "l1-wallet" && (runtimeConfig?.l1Wallet?.enabled === true ? <Suspense fallback={<StatusBanner>Loading L1 wallet</StatusBanner>}><L1WalletView key={signedIn && !accountTransitioning ? walletAccountId : "signed-out"} accountId={signedIn && !accountTransitioning ? walletAccountId : ""} isAccountCurrent={() => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId} /></Suspense> : <StatusBanner>The L1 wallet is unavailable.</StatusBanner>)}
           {view === "wallet" && (
             <Suspense fallback={<StatusBanner>Loading wallet</StatusBanner>}>
-              <WalletView
-                onAppStateChange={refreshAppState}
-                onWalletBalanceRefresh={() => refreshWalletBalance({ force: true })}
-                onLoginRequired={() => setLoginOpen(true)}
-                onWalletVaultChange={() => refreshWalletVaultStatus({ preserveUnlock: true })}
-                onWalletVaultLock={lockWalletVault}
-                onWalletVaultUnlocked={handleWalletVaultUnlocked}
-                session={appState?.session}
-                wallet={appState?.wallet}
-                walletSecret={walletSecretRef.current}
-                walletVault={walletVaultStatus}
-                usage={appState?.usage}
+              <PrimaryWalletView
+                l1Enabled={runtimeConfig?.l1Wallet?.enabled === true}
+                l1AccountId={signedIn && !accountTransitioning ? walletAccountId : ""}
+                isAccountCurrent={() => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId}
+                legacyProps={{
+                  onAppStateChange: refreshAppState, onWalletBalanceRefresh: () => refreshWalletBalance({ force: true }),
+                  onLoginRequired: () => setLoginOpen(true), onWalletVaultChange: () => refreshWalletVaultStatus({ preserveUnlock: true }),
+                  onWalletVaultLock: lockWalletVault, onWalletVaultUnlocked: handleWalletVaultUnlocked,
+                  session: appState?.session, wallet: appState?.wallet, walletSecret: walletSecretRef.current,
+                  walletVault: walletVaultStatus, usage: appState?.usage,
+                }}
               />
             </Suspense>
           )}

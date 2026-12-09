@@ -2,6 +2,7 @@ import { openBridge } from './bridge/direction.js';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowDownToLine, ArrowUpRight, ChartCandlestick, Check, ChevronRight, HandCoins, History, RefreshCw, ArrowUpFromLine } from 'lucide-react';
 import { ActivityRows, useActivity } from './Activity.jsx';
+import FastPayPanel from './FastPayPanel.jsx';
 import { Amount, AssetAvatar, Card, CardHead, CopyButton, Details, Empty, Notice, Skeleton, Spinner } from './ui.jsx';
 import { amount, amountParts, usd } from './format.js';
 import { classifyLines } from './portfolio.js';
@@ -13,8 +14,8 @@ function JourneyCard({ held, onNavigate, loaded }) {
   const done = loaded ? [hasCash || hasNav, hasCash || hasNav, hasNav] : [false, false, false];
   const next = loaded ? done.findIndex(value => !value) : -2;
   const steps = [
-    ['Bridge', 'Connect Phantom', 'Link the Solana wallet that holds your USDC.'],
-    ['Bridge', 'Convert USDC to PFUSDC', 'Deposit on Solana; credited here once proven.'],
+    ['Bridge', 'Bridge USDC (Solana / Ethereum)', 'Connect Phantom on Solana or MetaMask on Ethereum to deposit USDC.'],
+    ['Send', 'Send via FastPay', 'Wrap L1 PFT for instant sub-second FastPay transfers.'],
     ['Gallery', 'Choose a NAVCoin', 'Read its NAV, verification and available markets.'],
   ];
   return <Card className="l1-journey">
@@ -134,17 +135,19 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
           </div>
           <CopyButton value={client.address} label="wallet address" />
         </div>}
+        <FastPayPanel client={client} balances={balances} loading={loading} onRefresh={refresh} />
+        <div className="l1-eyebrow" style={{ marginTop: 18 }}>Dollar &amp; NAVCoin value</div>
         <div className="l1-total" aria-live="polite">
           {total === null ? (loading || gallery.loading ? <Skeleton width="260px" height={48} /> : <span style={{ fontSize: 28, color: 'var(--l1-muted)', fontWeight: 600 }}>Value unavailable</span>)
             : <><span className="l1-total-cur">$</span>{whole}<span className="l1-amt-frac">{fraction}</span></>}
         </div>
         <p className="l1-total-note">PFUSDC counted at 1 USDC. Each active NAVCoin uses its own latest finalized NAV. Retired holdings are excluded. PFT and unlisted assets are not included.{navHoldings?.some(item => item.balance > 0n && item.coin.freshness?.stale) ? ' Includes stale NAV readings.' : ''}</p>
         <div className="l1-actions">
-          <button type="button" className="l1-btn is-primary" onClick={() => { openBridge('deposit'); onNavigate('Bridge'); }}><ArrowDownToLine size={16} aria-hidden />Deposit USDC</button>
+          <button type="button" className="l1-btn is-primary" onClick={() => { openBridge('deposit'); onNavigate('Bridge'); }}><ArrowDownToLine size={16} aria-hidden />Bridge USDC (Solana / ETH)</button>
           <button type="button" className="l1-btn" onClick={() => { openBridge('withdraw'); onNavigate('Bridge'); }}><ArrowUpFromLine size={16} aria-hidden />Withdraw USDC</button>
+          <button type="button" className="l1-btn" onClick={() => onNavigate('Send')}><ArrowUpRight size={16} aria-hidden />Send PFT</button>
           <button type="button" className="l1-btn" onClick={() => onNavigate('Gallery')}><ChartCandlestick size={16} aria-hidden />Explore NAVCoins</button>
           <button type="button" className="l1-btn" onClick={() => onNavigate('Gallery')}><HandCoins size={16} aria-hidden />Cash in at NAV</button>
-          <button type="button" className="l1-btn" onClick={() => onNavigate('Send')}><ArrowUpRight size={16} aria-hidden />Send</button>
         </div>
         {error && <div style={{ marginBottom: 16 }}><Notice tone="danger" role="alert" title="Balances could not be refreshed">{error} {balances && 'Last displayed balances may be stale.'}</Notice></div>}
         {starter === 'sending' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Sending starter PFT">New wallets receive 5 starter PFT from the faucet to pay network fees. Usually arrives within 30 seconds.</Notice></div>}
@@ -154,7 +157,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
         {appointState === 'appointed' && <div style={{ marginBottom: 16 }}><Notice tone="success" title="Post-quantum wallet active">Your ML-DSA-87 everyday key is appointed (epoch {Math.max(1, keyEpoch)}) and ready to transact.</Notice></div>}
         {appointState === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Everyday key activation pending" action={<button type="button" className="l1-btn is-sm" onClick={() => { setAppointState('appointing'); setAppointError(''); client.ensureEverydayAppointed?.().then(() => { setAppointState('appointed'); void refresh(); }).catch(e => { setAppointState('failed'); setAppointError(e?.message || ''); }); }}>Retry activation</button>}>{appointError || 'Click retry to finish activating your everyday key.'}</Notice></div>}
         <div className="l1-assets" aria-label="Balances">
-          <AssetRow code="PFT" name="Post Fiat" sub="pays network fees" atoms={account?.balance} loading={loading} />
+          <AssetRow code="PFT" name="Post Fiat" sub={BigInt(balances?.fastpayAtoms ?? 0n) > 0n ? 'Unified · FastPay + L1' : 'L1 consensus · pays fees'} atoms={balances?.totalPftAtoms ?? account?.balance} loading={loading} />
           <AssetRow code="PFUSDC" name="USDC on Post Fiat" sub="1:1" atoms={held.pfusdc} loading={loading} value={coins ? (pfusdcValue ?? 0n) : undefined} />
           {navHoldings?.filter(item => item.balance > 0n).map(item => <AssetRow key={item.coin.asset_id} href={`#l1-wallet/navcoins/${item.coin.slug}`} code={item.coin.name} name="NAVCoin" sub={item.coin.retired ? 'Retired · historical NAV excluded' : item.coin.latest ? `NAV $${amount(item.coin.latest.nav_per_unit)}` : 'NAV unavailable'} atoms={item.balance} value={item.value} loading={loading} note={item.coin.freshness?.stale ? 'Stale NAV reading' : undefined} />)}
         </div>

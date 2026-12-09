@@ -7,12 +7,12 @@ const Bridge = lazy(() => import("./bridge/index.jsx"));
 const Market = lazy(() => import("./market/index.jsx"));
 const Gallery = lazy(() => import("./gallery/index.jsx"));
 const Redeem = lazy(() => import("./redeem/index.jsx"));
+const Send = lazy(() => import("./Send.jsx"));
 import { L1WalletContext } from "./client.jsx";
 import { L1WalletCore } from "./core.js";
 import { CHAIN_ID } from "./lib/utils.js";
 import WalletHome from "./WalletHome.jsx";
 import Experimental from "./Experimental.jsx";
-import Send from "./Send.jsx";
 import Activity from "./Activity.jsx";
 import { Badge, Card, IdChip, Notice, Spinner, ViewHeader } from "./ui.jsx";
 // View ids stay the original tab names; onNavigate("bridge" | "Market" | ...) keeps working.
@@ -28,7 +28,7 @@ const VIEWS = [
 ];
 const ISSUER = { id: "Issuer", label: "Issuer desk", icon: Landmark, title: "Issuer desk", subtitle: symbol => `Operator controls for the ${symbol} issuer.` };
 
-function WalletMenu({ onBackup, onLock }) {
+function WalletMenu({ onBackup, onLock, onOpenLegacyWallet }) {
   const [open, setOpen] = useState(false);
   const root = useRef(null), trigger = useRef(null);
   useEffect(() => {
@@ -43,6 +43,10 @@ function WalletMenu({ onBackup, onLock }) {
     {open && <div className="l1-menu-pop">
       <button type="button" onClick={() => { setOpen(false); onBackup(); }}><Download size={16} aria-hidden />Download encrypted backup</button>
       <p className="l1-menu-note">The file is encrypted with your passphrase. Keep both; neither is stored by Task Node.</p>
+      {onOpenLegacyWallet && <>
+        <hr />
+        <button type="button" onClick={() => { setOpen(false); onOpenLegacyWallet(); }}><History size={16} aria-hidden />Legacy XRPL wallet (r… / ZOZ)</button>
+      </>}
       <hr />
       <button type="button" onClick={() => { setOpen(false); onLock(); }}><Lock size={16} aria-hidden />Lock L1 wallet</button>
     </div>}
@@ -54,14 +58,14 @@ function Gate({ exists, busy, passphrase, setPassphrase, seed, setSeed, openWall
     <Card className="l1-gate">
       <div className="l1-gate-art">
         <div>
-          <div className="l1-eyebrow">Post Fiat L1</div>
+          <div className="l1-eyebrow">Post Fiat L1 · FastPay</div>
           <h2>A wallet built for the quantum era.</h2>
-          <p>Hold PFT, bring dollars over from Ethereum, and explore NAVCoins priced from their underlying net asset value.</p>
+          <p>Send sub-second FastPay PFT, bridge USDC from Solana (Phantom) or Ethereum, and explore NAVCoins on postfiat-testnet-1.</p>
         </div>
         <ul className="l1-gate-points">
-          <li><ShieldCheck size={16} aria-hidden /><span>Every transaction is signed with ML-DSA, a post-quantum signature scheme.</span></li>
+          <li><ShieldCheck size={16} aria-hidden /><span>Protected by SLH-DSA root authority and ML-DSA-87 everyday post-quantum keys.</span></li>
           <li><KeyRound size={16} aria-hidden /><span>Keys are created and encrypted in this browser. Task Node never sees them.</span></li>
-          <li><Wallet size={16} aria-hidden /><span>Balances and receipts are read straight from the chain.</span></li>
+          <li><Wallet size={16} aria-hidden /><span>FastPay objects, consensus balances, and receipts are verified straight from the chain.</span></li>
         </ul>
       </div>
       <form className="l1-gate-form" onSubmit={event => { event.preventDefault(); if (!busy && passphrase) openWallet(false); }}>
@@ -83,14 +87,14 @@ function Gate({ exists, busy, passphrase, setPassphrase, seed, setSeed, openWall
       </form>
     </Card>
     <div className="l1-howto" aria-label="How it works">
-      <div><span className="l1-step-num">1</span><span><b>Connect MetaMask</b><p>Link the Ethereum account that holds your USDC.</p></span></div>
-      <div><span className="l1-step-num">2</span><span><b>Convert USDC to PFUSDC</b><p>Deposit on Ethereum; it is credited here once proven.</p></span></div>
-      <div><span className="l1-step-num">3</span><span><b>Choose a NAVCoin</b><p>Use PFUSDC on the order book. Review available exit options before buying.</p></span></div>
+      <div><span className="l1-step-num">1</span><span><b>Wrap &amp; send via FastPay</b><p>Wrap L1 PFT into owned objects for sub-second FastPay transfers on postfiat-testnet-1.</p></span></div>
+      <div><span className="l1-step-num">2</span><span><b>Bridge USDC (Solana &amp; Ethereum)</b><p>Connect Phantom on Solana or MetaMask on Ethereum to deposit or withdraw PFUSDC.</p></span></div>
+      <div><span className="l1-step-num">3</span><span><b>Choose a NAVCoin</b><p>Use PFUSDC on the order book and review available cash-in options before buying.</p></span></div>
     </div>
   </>;
 }
 
-export default function L1WalletView({ accountId, isAccountCurrent }) {
+export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacyWallet = null }) {
   const profileRoute = useProfileLocation();
   const [tab, setTab] = useState("Home");
   const [selectedCoin, setSelectedCoin] = useState(null);
@@ -153,23 +157,46 @@ export default function L1WalletView({ accountId, isAccountCurrent }) {
       setBackupDue(false);
     } catch (failure) { setError(failure.message); }
   }
-  const client = useMemo(() => ({ accountId, address, unlocked: Boolean(address), chainId: CHAIN_ID, getBalances: () => core.getBalances(), ensureEverydayAppointed: () => core.ensureEverydayAppointed(), quote: intent => core.quote(intent), sign: (intent, quote) => core.sign(intent, quote), submit: (signed, options) => core.submit(signed, options), call: (method, params) => core.call(method, params), subscribe: handler => core.subscribe(handler) }), [accountId, address, core]);
+  const client = useMemo(() => ({
+    accountId,
+    address,
+    unlocked: Boolean(address),
+    chainId: CHAIN_ID,
+    getBalances: () => core.getBalances(),
+    getFastPayBalance: () => core.getFastPayBalance(),
+    ensureEverydayAppointed: () => core.ensureEverydayAppointed(),
+    wrapToFastPay: amountAtoms => core.wrapToFastPay(amountAtoms),
+    sendFastPay: params => core.sendFastPay(params),
+    mergeFastPay: () => core.mergeFastPay(),
+    unwrapFromFastPay: (amountAtoms, toAddress) => core.unwrapFromFastPay(amountAtoms, toAddress),
+    quote: intent => core.quote(intent),
+    sign: (intent, quote) => core.sign(intent, quote),
+    submit: (signed, options) => core.submit(signed, options),
+    call: (method, params) => core.call(method, params),
+    subscribe: handler => core.subscribe(handler),
+  }), [accountId, address, core]);
   const gallery = useGallery(client);
   const assetConfig = gallery.coins?.find(coin => coin.asset_id === selectedAssetId) || null;
   const symbol = assetConfig?.symbol || 'NAVCoin';
   if (profileRoute) return <Profile slug={profileRoute.slug || "b24"} epoch={profileRoute.epoch} />;
-  if (!accountId) return <div className="route-scroll"><div className="l1w"><Card><ViewHeader eyebrow="Post Fiat L1" title="L1 wallet" subtitle="Sign in to open your L1 wallet." /></Card></div></div>;
+  if (!accountId) return <div className="route-scroll"><div className="l1w"><Card>
+    <ViewHeader eyebrow="Post Fiat L1 · FastPay" title="L1 wallet" subtitle="Sign in to view your available balance in PFT, PFUSDC, and NAVCoins, send FastPay transfers, bridge USDC, and review activity." />
+    {onOpenLegacyWallet && <div className="l1-row" style={{ marginTop: 12 }}><button type="button" className="l1-btn is-sm" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Legacy XRPL wallet (r… / ZOZ migration)</button></div>}
+  </Card></div></div>;
   const Tab = tabs[tab];
   const view = tab === ISSUER.id ? ISSUER : VIEWS.find(item => item.id === tab);
   return <L1WalletContext.Provider value={client}><div className="route-scroll"><div className="l1w">
     <Experimental />
     <header className="l1-head">
-      <div><div className="l1-eyebrow">Post Fiat · quantum-resistant L1</div><h1>L1 wallet</h1></div>
-      {address && <div className="l1-head-side">
-        <span className="l1-network" title="Post Fiat network"><span className="l1-dot" aria-hidden />{client.chainId}</span>
-        <IdChip value={address} label="wallet address" testId="l1-address" />
-        <WalletMenu onBackup={downloadBackup} onLock={() => { core.lock(); setAddress(null); }} />
-      </div>}
+      <div><div className="l1-eyebrow">Post Fiat · FastPay &amp; quantum-resistant L1</div><h1>L1 wallet</h1></div>
+      <div className="l1-head-side">
+        {onOpenLegacyWallet && <button type="button" className="l1-btn is-sm is-ghost" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Legacy XRPL</button>}
+        {address && <>
+          <span className="l1-network" title="Post Fiat network"><span className="l1-dot" aria-hidden />{client.chainId}</span>
+          <IdChip value={address} label="wallet address" testId="l1-address" />
+          <WalletMenu onBackup={downloadBackup} onLock={() => { core.lock(); setAddress(null); }} onOpenLegacyWallet={onOpenLegacyWallet} />
+        </>}
+      </div>
     </header>
     {error && <div style={{ marginBottom: 16 }}><Notice tone="danger" role="alert">{error}</Notice></div>}
     {!address ? <Gate {...{ exists, busy, passphrase, setPassphrase, seed, setSeed, openWallet, restoreBackup }} /> : <>

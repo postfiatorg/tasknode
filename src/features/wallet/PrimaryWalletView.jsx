@@ -1,0 +1,53 @@
+import { lazy, Suspense, useState } from "react";
+import { ArrowLeft, History } from "lucide-react";
+
+const L1WalletView = lazy(() => import("./l1/L1WalletView.jsx"));
+const WalletView = lazy(() => import("./WalletView").then((module) => ({ default: module.WalletView })));
+
+export default function PrimaryWalletView({
+  l1Enabled,
+  l1AccountId,
+  isAccountCurrent,
+  legacyProps,
+}) {
+  const [showLegacy, setShowLegacy] = useState(false);
+
+  if (!l1Enabled) {
+    return (
+      <Suspense fallback={<div className="status-banner">Loading wallet</div>}>
+        <WalletView {...legacyProps} />
+      </Suspense>
+    );
+  }
+
+  if (showLegacy) {
+    return (
+      <div className="l1-legacy-wrap">
+        <div className="l1-legacy-bar" role="region" aria-label="Legacy XRPL wallet notice">
+          <span>
+            <History size={14} aria-hidden />
+            <strong>Legacy XRPL wallet</strong> — read-only <code>r…</code> lookup &amp; ZOZ NFT migration.
+          </span>
+          <button type="button" className="l1-btn is-sm is-primary" onClick={() => setShowLegacy(false)}>
+            <ArrowLeft size={14} aria-hidden />
+            Back to L1 / FastPay wallet
+          </button>
+        </div>
+        <Suspense fallback={<div className="status-banner">Loading legacy wallet</div>}>
+          <WalletView {...legacyProps} />
+        </Suspense>
+      </div>
+    );
+  }
+
+  return (
+    <Suspense fallback={<div className="status-banner">Loading wallet</div>}>
+      <L1WalletView
+        key={l1AccountId || "signed-out"}
+        accountId={l1AccountId}
+        isAccountCurrent={isAccountCurrent}
+        onOpenLegacyWallet={() => setShowLegacy(true)}
+      />
+    </Suspense>
+  );
+}

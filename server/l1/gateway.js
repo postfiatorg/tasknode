@@ -154,7 +154,7 @@ export function registerL1Gateway(server, { getSession, getTerminalSession = nul
             if ((proxyToken && payload.includes(proxyToken)) || (relay && payload.includes(relay.token))) { client.close(1011, 'Unsafe L1 proxy response'); return; }
             const response = JSON.parse(payload), submitted = submissions.get(response.id);
             submissions.delete(response.id);
-            if (submitted && response.ok === false && response.error?.code === 'proxy_connection_error' && recoverSubmit) {
+            if (submitted && submitted.method.startsWith('mempool_submit_') && response.ok === false && response.error?.code === 'proxy_connection_error' && recoverSubmit) {
               const recovered = await recoverSubmit(submitted).catch(() => null);
               if (!await current()) { client.close(1008, 'L1 session changed'); return; }
               if (recovered) payload = JSON.stringify({ version: response.version, id: response.id, ok: true, result: recovered });

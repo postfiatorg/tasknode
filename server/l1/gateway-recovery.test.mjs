@@ -24,13 +24,17 @@ test('gateway recovers only connection-failed writes, sends once and rechecks se
   const call = async (method, params) => { const reply = once(client, 'message'); send(method, params); return JSON.parse((await reply)[0]); };
   try {
     assert.equal((await call('account')).ok, false); assert.equal(recovered.length, 0);
+    assert.equal((await call('owned_objects', { owner_address: 'pf' + 'a'.repeat(64) })).ok, false); assert.equal(recovered.length, 0);
+    assert.equal((await call('owned_sign_v3', { order_json: '{"order":{}}' })).ok, false); assert.equal(recovered.length, 0);
+    assert.equal((await call('owned_sign_v3', { order_json: '{"seed_hex":"synthetic"}' })).error.code, 'l1_custody_material_rejected');
+    assert.equal((await call('wrap_owned', {})).error.code, 'l1_method_not_allowed');
     const method = 'mempool_submit_signed_offer_transaction_finality';
     assert.equal((await call(method, { error: 'rejected' })).ok, false); assert.equal(recovered.length, 0);
     assert.equal((await call(method, { signed_offer_transaction_json: '{"public":"signature"}' })).result.tx_id, 'committed');
-    assert.equal(recovered.length, 1); assert.equal(observed.length, 3, 'one upstream write per browser request');
+    assert.equal(recovered.length, 1); assert.equal(observed.length, 5, 'one upstream write per browser request');
     switchDuringRecovery = true;
     const closed = once(client, 'close'); send(method);
-    assert.equal((await closed)[0], 1008); assert.equal(observed.length, 4); assert.equal(recovered.length, 2);
+    assert.equal((await closed)[0], 1008); assert.equal(observed.length, 6); assert.equal(recovered.length, 2);
   } finally {
     client.terminate(); gateway.close(); for (const ws of upstream.clients) ws.terminate();
     await new Promise(resolve => server.close(resolve)); await new Promise(resolve => upstream.close(resolve));

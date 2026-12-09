@@ -3,7 +3,15 @@ import { initWasm } from './lib/wasm-loader.js';
 import { encryptVault, decryptVault, loadVault, saveVault } from './lib/vault.js';
 import { TxBuilder } from './lib/tx-builder.js';
 import { RpcClient, rpcResult } from './lib/rpc-client.js';
-import { assertL1CallAllowed } from './lib/rpc-methods.js';
+import { assertL1CallAllowed, L1_SUBMIT_METHODS } from './lib/rpc-methods.js';
+import {
+  aggregateFastPayBalances,
+  executeFastPayMerge,
+  executeFastPayTransfer,
+  executeUnwrapFromFastPay,
+  executeWrapToFastPay,
+  fetchOwnedObjects,
+} from './lib/fastpay.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './lib/utils.js';
 
 const APPOINT_FEE_ATOMS = 1000;
@@ -36,6 +44,7 @@ export class L1WalletCore {
   #rpc = null;
   #rootBackup = null;
   #everydayBackup = null;
+  #everydayPublicKeyHex = null;
   #keyEpoch = 0;
   #appointing = null;
   #generation = 0;
@@ -56,6 +65,7 @@ export class L1WalletCore {
     this.#generation += 1;
     this.#rootBackup = null;
     this.#everydayBackup = null;
+    this.#everydayPublicKeyHex = null;
     this.#keyEpoch = 0;
     this.#appointing = null;
     this.address = null;
@@ -75,7 +85,7 @@ export class L1WalletCore {
       try { result = await this.#rpc.call(method, params); break; }
       catch (error) {
         log.push({ method, ms: Date.now() - started, attempt, error: String(error?.message || error).slice(0, 120) }); if (log.length > 80) log.shift();
-        if (attempt >= 3 || method.startsWith('mempool_') || !/could not connect to RPC server/.test(String(error?.message))) throw error;
+        if (attempt >= 3 || method.startsWith('mempool_') || L1_SUBMIT_METHODS.has(method) || !/could not connect to RPC server/.test(String(error?.message))) throw error;
         await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
         this.assertCurrent(generation);
       }
@@ -99,15 +109,44 @@ export class L1WalletCore {
     this.#builder ||= new TxBuilder(this.#rpc, () => { this.assertCurrent(generation); this.requireUnlocked(); });
     return this.#builder;
   }
+  async getFastPayBalance() {
+    this.requireUnlocked();
+    const generation = this.#generation;
+    try {
+      const ownedObjects = await fetchOwnedObjects(
+        (method, params) => this.call(method, params),
+        { address: this.address, ownerPublicKeyHex: this.#everydayPublicKeyHex || '' },
+      );
+      this.assertCurrent(generation);
+      return { ...aggregateFastPayBalances({ consensusAtoms: 0n, ownedObjects }), fastpayAvailable: true };
+    } catch {
+      this.assertCurrent(generation);
+      return { ...aggregateFastPayBalances({ consensusAtoms: 0n, ownedObjects: [] }), fastpayAvailable: false };
+    }
+  }
   async getBalances() {
     this.requireUnlocked();
     const address = this.address;
-    const [pft, assets] = await Promise.all([this.call('account', { address }), this.call('account_lines', { account: address })]);
+    const [pft, assets, fastpay] = await Promise.all([
+      this.call('account', { address }),
+      this.call('account_lines', { account: address }),
+      this.getFastPayBalance(),
+    ]);
     const pftResult = rpcResult(pft);
     const acct = pftResult?.account || pftResult;
     const epoch = Number(acct?.root_authority?.epoch ?? 0);
     if (epoch >= 1) this.#keyEpoch = epoch;
-    return { address, pft: pftResult, assets: rpcResult(assets) };
+    const aggregated = aggregateFastPayBalances({
+      consensusAtoms: acct?.balance ?? 0,
+      ownedObjects: fastpay.ownedObjects,
+    });
+    return {
+      address,
+      pft: pftResult,
+      assets: rpcResult(assets),
+      ...aggregated,
+      fastpayAvailable: fastpay.fastpayAvailable,
+    };
   }
   async ensureEverydayAppointed() {
     this.requireUnlocked();
@@ -184,6 +223,57 @@ export class L1WalletCore {
     return builder.sign(intent, quote, this.address, { everydayBackup: this.#everydayBackup, keyEpoch: this.#keyEpoch }, wasm);
   }
   submit(handle, options) { return this.builder().submit(handle, options); }
+  async #prepareEverydayContext() {
+    this.requireUnlocked();
+    const generation = this.#generation;
+    if (this.#keyEpoch < 1) {
+      const appointed = await this.ensureEverydayAppointed();
+      if (!appointed.appointed) {
+        throw new Error('Starter PFT is still arriving to activate your post-quantum everyday key. Please wait a moment and try again.');
+      }
+    }
+    const wasm = await initWasm();
+    this.assertCurrent(generation);
+    return {
+      generation,
+      wasm,
+      call: (method, params) => this.call(method, params),
+      address: this.address,
+      ownerPublicKeyHex: this.#everydayPublicKeyHex,
+      everydayBackup: this.#everydayBackup,
+      keyEpoch: this.#keyEpoch,
+    };
+  }
+  async wrapToFastPay(amountAtoms) {
+    const ctx = await this.#prepareEverydayContext();
+    const result = await executeWrapToFastPay({ ...ctx, amountAtoms });
+    this.assertCurrent(ctx.generation);
+    return result;
+  }
+  async sendFastPay({ to = '', recipientPubkeyHex = '', amountAtoms, memo = null }) {
+    const ctx = await this.#prepareEverydayContext();
+    const ownedObjects = await fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex });
+    this.assertCurrent(ctx.generation);
+    const result = await executeFastPayTransfer({ ...ctx, recipientAddress: to, recipientPubkeyHex, amountAtoms, ownedObjects, memo });
+    this.assertCurrent(ctx.generation);
+    return result;
+  }
+  async mergeFastPay() {
+    const ctx = await this.#prepareEverydayContext();
+    const ownedObjects = await fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex });
+    this.assertCurrent(ctx.generation);
+    const result = await executeFastPayMerge({ ...ctx, ownedObjects });
+    this.assertCurrent(ctx.generation);
+    return result;
+  }
+  async unwrapFromFastPay(amountAtoms, toAddress = this.address) {
+    const ctx = await this.#prepareEverydayContext();
+    const ownedObjects = await fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex });
+    this.assertCurrent(ctx.generation);
+    const result = await executeUnwrapFromFastPay({ ...ctx, toAddress: toAddress || ctx.address, amountAtoms, ownedObjects });
+    this.assertCurrent(ctx.generation);
+    return result;
+  }
   async subscribe(handler) {
     this.requireUnlocked();
     const generation = this.#generation;
@@ -232,6 +322,7 @@ export class L1WalletCore {
     });
     this.#rootBackup = result.root_backup_json;
     this.#everydayBackup = result.everyday_backup_json;
+    this.#everydayPublicKeyHex = result.everyday_public_key_hex;
     this.#keyEpoch = 0;
     this.address = result.address;
     return this.address;
@@ -256,6 +347,7 @@ export class L1WalletCore {
     });
     this.#rootBackup = result.root_backup_json;
     this.#everydayBackup = result.everyday_backup_json;
+    this.#everydayPublicKeyHex = result.everyday_public_key_hex;
     this.#keyEpoch = 0;
     this.address = result.address;
     return this.address;
@@ -291,6 +383,7 @@ export class L1WalletCore {
     });
     this.#rootBackup = result.root_backup_json;
     this.#everydayBackup = result.everyday_backup_json;
+    this.#everydayPublicKeyHex = result.everyday_public_key_hex;
     this.#keyEpoch = 0;
     this.address = result.address;
     return this.address;

@@ -48,6 +48,20 @@ export function explicitReceipt(txId, result) {
     ...(Array.isArray(result) ? result : []), ...(result?.receipts || [])];
   return candidates.find(receipt => receipt?.tx_id === txId && typeof receipt.accepted === 'boolean') || null;
 }
+const FASTPAY_FAMILIES = new Set(['owned-deposit', 'fastpay-transfer', 'fastpay-unwrap']);
+const FASTPAY_PAYLOAD_CAP_BYTES = 131_072;
+export function signOptionDEverydayTx(family, unsignedPayload, backup, wasm) {
+  if (!FASTPAY_FAMILIES.has(family)) throw new Error(`Unsupported everyday FastPay family: ${family}`);
+  if (!backup || typeof backup.everydayBackup !== 'string') throw new Error('Option D everyday wallet backup is required');
+  if (!wasm?.root_wallet_sign_everyday_tx) throw new Error('Wallet WASM Option D signer is unavailable');
+  const keyEpoch = BigInt(backup.keyEpoch || 1);
+  const signed = wasm.root_wallet_sign_everyday_tx(backup.everydayBackup, keyEpoch, family, JSON.stringify(unsignedPayload));
+  const json = JSON.stringify(signed);
+  if (new TextEncoder().encode(json).length > FASTPAY_PAYLOAD_CAP_BYTES) {
+    throw new Error(`Signed ${family} payload exceeds ${FASTPAY_PAYLOAD_CAP_BYTES} byte limit`);
+  }
+  return { signed, json };
+}
 export function requireAccepted(txId, receipt) {
   if (receipt?.tx_id !== txId || typeof receipt?.accepted !== 'boolean') throw new Error(`No execution receipt for ${txId}; check activity before retrying`);
   if (!receipt.accepted) throw Object.assign(new Error(`Transaction ${txId} rejected: ${receipt.reject_reason || receipt.code || receipt.message || 'execution rejected'}`), { code: "l1_execution_rejected" });
