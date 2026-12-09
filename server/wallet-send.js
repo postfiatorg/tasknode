@@ -1,4 +1,8 @@
 import {
+  isLegacyPftlWritesDisabled,
+  legacyWriteGoneResponse,
+} from "./l1/legacy-write-gate.js";
+import {
   preparePftPaymentTransaction,
   submitSignedPftTransaction,
 } from "./pftl-submit.js";
@@ -50,13 +54,17 @@ async function requireLinkedWallet(session = null) {
   return { ok: true, linkedWallet };
 }
 
-export async function walletSendPrepare(payload = {}, method = "GET", session = null) {
+export async function walletSendPrepare(payload = {}, method = "GET", session = null, env = process.env) {
   if (method !== "POST") {
     return actionResponse({
       status: 405,
       error: "wallet_send_method_not_allowed",
       message: "Prepare PFT send with POST.",
     });
+  }
+
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse("wallet_send_prepare");
   }
 
   const boundary = await requireLinkedWallet(session);
@@ -94,13 +102,17 @@ export async function walletSendPrepare(payload = {}, method = "GET", session = 
   }
 }
 
-export async function walletSendSubmit(payload = {}, method = "GET", session = null) {
+export async function walletSendSubmit(payload = {}, method = "GET", session = null, env = process.env) {
   if (method !== "POST") {
     return actionResponse({
       status: 405,
       error: "wallet_send_method_not_allowed",
       message: "Submit PFT send with POST.",
     });
+  }
+
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse("wallet_send_submit");
   }
 
   const boundary = await requireLinkedWallet(session);

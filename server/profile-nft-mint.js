@@ -1,5 +1,9 @@
 import { withoutProfileNftFace } from "./profile-nft-display.js";
 import { pinContextIpfsJson } from "./context-ipfs.js";
+import {
+  isLegacyPftlWritesDisabled,
+  legacyWriteGoneResponse,
+} from "./l1/legacy-write-gate.js";
 import { PROFILE_NFT_IMAGE_MODEL, PROFILE_NFT_TITLE } from "../shared/profile-nft-art.js";
 import {
   pftUriToHex,
@@ -178,6 +182,10 @@ export async function profileNftMintStart({
         message: "Profile NFT minting requires POST.",
       },
     };
+  }
+
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse("profile_nft_mint");
   }
 
   if (!session?.accountId) {

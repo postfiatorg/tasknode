@@ -11,6 +11,7 @@
 // - Deterministic rulings: ONLY when explicitly flagged by the founder (read-only compute).
 
 import { canonicalJson, sha256HexAsync } from "./canonical-json.js";
+import { isL1Address, isLegacyL1Address, isOptionDAddress } from "./l1-message-protocol.js";
 import { verifyInboundNostrEvent } from "./nostr-signing-guard.js";
 
 export const GOVERNANCE_SCHEMAS = Object.freeze({
@@ -26,7 +27,13 @@ export const GOVERNANCE_SCHEMAS = Object.freeze({
 export const GOVERNANCE_CONTENT_KIND = 12;
 export const GOVERNANCE_POINTER_PUBLIC_FLAG = 0x02;
 export const GOVERNANCE_POINTER_MAX_BYTES = 256;
-export const GOVERNANCE_DEFAULT_CHAIN_ID = "postfiat-l1-v2";
+export const GOVERNANCE_OPTION_D_CHAIN_ID = "postfiat-testnet-1";
+export const GOVERNANCE_DEFAULT_CHAIN_ID = GOVERNANCE_OPTION_D_CHAIN_ID;
+export const GOVERNANCE_SUPPORTED_CHAIN_IDS = Object.freeze([
+  "postfiat-testnet-1",
+  "postfiat-l1-v2",
+  "postfiat-wan-devnet-2",
+]);
 export const GOVERNANCE_DEFAULT_DURATION_MINUTES = 30;
 export const GOVERNANCE_DEFAULT_RATE_LIMIT_SECONDS = 15;
 export const GOVERNANCE_DEFAULT_MAX_NON_FOUNDER_MESSAGES = 10;
@@ -127,6 +134,23 @@ function govError(code, detail = "", status = 400) {
 function safeText(value = "", max = 4000) {
   return String(value ?? "").trim().slice(0, max);
 }
+
+export function normalizeGovernanceAuthorityAddress(value = "") {
+  const clean = safeText(value, 128);
+  const lower = clean.toLowerCase();
+  if (isOptionDAddress(lower) || isLegacyL1Address(lower)) return lower;
+  return clean;
+}
+
+export function isGovernanceAuthorityAddress(value = "") {
+  const clean = safeText(value, 128);
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (isOptionDAddress(lower) || isLegacyL1Address(lower)) return true;
+  return lower.startsWith("pftl1") && clean.length >= 10 && !/\s/.test(clean);
+}
+
+export { isL1Address, isLegacyL1Address, isOptionDAddress };
 
 export function assertNoAutoBountyFields(value, path = "$") {
   if (Array.isArray(value)) {
@@ -461,13 +485,22 @@ export async function buildGovernancePacket({
   }
 
   const authorizedAccounts = Array.isArray(authority.authorized_accounts || authority.authorizedAccounts)
-    ? (authority.authorized_accounts || authority.authorizedAccounts).map((addr) => safeText(addr, 128)).filter(Boolean)
+    ? (authority.authorized_accounts || authority.authorizedAccounts)
+        .map((addr) => normalizeGovernanceAuthorityAddress(addr))
+        .filter(Boolean)
     : [];
   const founderNostrPubkey = safeText(authority.founder_nostr_pubkey || authority.founderNostrPubkey, 64).toLowerCase();
   const threshold = Math.max(1, Math.trunc(Number(authority.threshold || 1)));
   const totalSigners = Math.max(threshold, Math.trunc(Number(authority.total_signers || authority.totalSigners || authorizedAccounts.length || 1)));
-  if (!authorizedAccounts.length || !HEX_64_REGEX.test(founderNostrPubkey)) {
-    throw govError("GOVERNANCE_AUTHORITY_INVALID", "AuthorityBinding requires authorized_accounts and 64-hex founder_nostr_pubkey.");
+  if (
+    !authorizedAccounts.length ||
+    !authorizedAccounts.every((addr) => isGovernanceAuthorityAddress(addr)) ||
+    !HEX_64_REGEX.test(founderNostrPubkey)
+  ) {
+    throw govError(
+      "GOVERNANCE_AUTHORITY_INVALID",
+      "AuthorityBinding requires valid Option D (pf<64-hex>) or legacy L1 authorized_accounts and 64-hex founder_nostr_pubkey."
+    );
   }
 
   const resolvedSnapshotSha = safeText(snapshotSha256, 64).toLowerCase()
@@ -885,13 +918,17 @@ export async function buildGovernanceMinutes({
     previousDeliverablesStatus: previousDeliverablesReview,
   });
 
-  const normalizedApprovals = (Array.isArray(approvals) ? approvals : []).map((sig) => ({
-    signer_account: safeText(sig?.signer_account || sig?.signerAccount, 128),
-    signature_algorithm: safeText(sig?.signature_algorithm || sig?.signatureAlgorithm || "ML_DSA_65", 64),
-    signer_pubkey: safeText(sig?.signer_pubkey || sig?.signerPubkey, 8192),
-    signature: safeText(sig?.signature, 16384),
-    signed_at_unix_ms: Math.trunc(Number(sig?.signed_at_unix_ms || sig?.signedAtUnixMs || finalizedAtUnixMs)),
-  }));
+  const normalizedApprovals = (Array.isArray(approvals) ? approvals : []).map((sig) => {
+    const signerAccount = normalizeGovernanceAuthorityAddress(sig?.signer_account || sig?.signerAccount);
+    const defaultAlgorithm = isOptionDAddress(signerAccount) ? "ML_DSA_87" : "ML_DSA_65";
+    return {
+      signer_account: signerAccount,
+      signature_algorithm: safeText(sig?.signature_algorithm || sig?.signatureAlgorithm || defaultAlgorithm, 64),
+      signer_pubkey: safeText(sig?.signer_pubkey || sig?.signerPubkey, 8192),
+      signature: safeText(sig?.signature, 16384),
+      signed_at_unix_ms: Math.trunc(Number(sig?.signed_at_unix_ms || sig?.signedAtUnixMs || finalizedAtUnixMs)),
+    };
+  });
 
   const minutes = {
     schema: GOVERNANCE_SCHEMAS.MINUTES,
@@ -904,7 +941,9 @@ export async function buildGovernanceMinutes({
       signer_set_id: safeText(authority.signer_set_id || "founder-1of1-v1", 120),
       threshold: Math.max(1, Math.trunc(Number(authority.threshold || 1))),
       total_signers: Math.max(1, Math.trunc(Number(authority.total_signers || 1))),
-      authorized_accounts: Array.isArray(authority.authorized_accounts) ? authority.authorized_accounts : [],
+      authorized_accounts: Array.isArray(authority.authorized_accounts)
+        ? authority.authorized_accounts.map((addr) => normalizeGovernanceAuthorityAddress(addr)).filter(Boolean)
+        : [],
       founder_nostr_pubkey: safeText(authority.founder_nostr_pubkey, 64).toLowerCase(),
       identity_handle: safeText(authority.identity_handle, 120),
     },

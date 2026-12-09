@@ -8,6 +8,7 @@ import { executeChatStream, logChatProviderError } from "./chat-router.js";
 import { startChatStreamHeartbeat } from "./chat-stream-heartbeat.js";
 import { conversationIdForChatWrite, explicitConversationId } from "./chat-conversation-ids.js";
 import { fetchPftBalance } from "./pftl-balance.js";
+import { resolveTerminalBalance } from "./l1/terminal-balance.js";
 import { getContextDocument, saveContextDocument } from "./repositories/context.js";
 import {
   getTerminalTaskProjectionDetail,
@@ -845,16 +846,11 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
 
   if (url.pathname === "/api/terminal/tasknode/balance") {
     const wallet = await linkedWalletForSession(session);
-    if (wallet.status !== "linked" || !wallet.address) {
-      json(res, 409, {
-        ok: false,
-        error: "wallet_not_linked",
-        message: "Link a PFT wallet in Task Node before reading a balance.",
-      });
-      return true;
-    }
-    const result = await fetchPftBalance(wallet.address, {
+    const result = await resolveTerminalBalance({
+      accountId: session.accountId,
+      legacyWallet: wallet,
       force: url.searchParams.get("force") === "1",
+      fetchLegacyBalanceFn: fetchPftBalance,
     });
     json(res, result.status || (result.ok ? 200 : 502), result);
     return true;

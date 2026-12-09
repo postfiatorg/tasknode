@@ -1,5 +1,11 @@
 import https from "node:https";
 import { Client, Wallet, isValidClassicAddress } from "xrpl";
+import {
+  LEGACY_WRITE_CUTOVER_CHAIN_ID,
+  isLegacyPftlWritesDisabled,
+  legacyWriteGoneError,
+  legacyWriteGonePayload,
+} from "./l1/legacy-write-gate.js";
 import { pftlWssRejectUnauthorized } from "./pftl-wss-tls.js";
 
 const DEFAULT_PFTL_NETWORK_ID = 2025;
@@ -91,9 +97,26 @@ function faucetSeed(env = process.env) {
 }
 
 export function pftInitiationFaucetStatus(env = process.env) {
+  const amountPft = Number(env.TASKNODE_WALLET_INITIATION_PFT || 12);
+  if (isLegacyPftlWritesDisabled(env)) {
+    const gone = legacyWriteGonePayload("pftl_faucet_initiation_gift");
+    return {
+      configured: false,
+      disabled: true,
+      httpStatus: 410,
+      status: gone.error,
+      chainId: LEGACY_WRITE_CUTOVER_CHAIN_ID,
+      amountPft: Number.isFinite(amountPft) && amountPft > 0 ? Math.min(amountPft, 100) : 12,
+      amountDrops: pftToDrops(amountPft),
+      faucetAddress: null,
+      endpointsConfigured: 0,
+      networkId: configuredNetworkId(env),
+      actionRequired: gone.message,
+    };
+  }
+
   const seed = faucetSeed(env);
   const endpoints = endpointCandidates(env);
-  const amountPft = Number(env.TASKNODE_WALLET_INITIATION_PFT || 12);
   let faucetAddress = null;
   try {
     faucetAddress = seed ? Wallet.fromSeed(seed).classicAddress : null;
@@ -122,6 +145,10 @@ export async function sendPftInitiationGift({
   memo = "Task Node wallet initiation gift",
   env = process.env,
 } = {}) {
+  if (isLegacyPftlWritesDisabled(env)) {
+    throw legacyWriteGoneError("pftl_faucet_initiation_gift");
+  }
+
   const address = String(destination || "").trim();
   if (!isValidClassicAddress(address)) {
     const error = new Error("destination_wallet_invalid");

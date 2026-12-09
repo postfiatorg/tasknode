@@ -5,7 +5,10 @@
 // 3) Authoritative on-chain postfiatl1v2 pf.ptr v5 (kind = 12 GOVERNANCE) anchor verification
 
 import { canonicalJson, sha256HexAsync } from "../shared/canonical-json.js";
-import { GOVERNANCE_DEFAULT_CHAIN_ID } from "../shared/hive-governance.js";
+import {
+  GOVERNANCE_DEFAULT_CHAIN_ID,
+  normalizeGovernanceAuthorityAddress,
+} from "../shared/hive-governance.js";
 import { pinContextIpfsJson } from "./context-ipfs.js";
 import { databaseEnabled, query } from "./db/pool.js";
 import { localRpc } from "./l1/read-rpc.js";
@@ -108,19 +111,27 @@ function summarizeNavcoinSupply(reserveProof, supply, status) {
   return "unavailable";
 }
 
+function defaultGovernanceChainId(env = process.env) {
+  return (
+    String(env?.TASKNODE_GOVERNANCE_CHAIN_ID || env?.TASKNODE_L1_CHAIN_ID || GOVERNANCE_DEFAULT_CHAIN_ID).trim() ||
+    GOVERNANCE_DEFAULT_CHAIN_ID
+  );
+}
+
 export async function collectGovernanceProtocolSnapshot({
   env = process.env,
   rpc = null,
   now = () => Date.now(),
 } = {}) {
   const capturedAtUnixMs = now();
+  const fallbackChainId = defaultGovernanceChainId(env);
   let callRpc = rpc;
   if (!callRpc) {
     try {
       callRpc = localRpc(env, 10_000);
     } catch {
       return {
-        chainId: GOVERNANCE_DEFAULT_CHAIN_ID,
+        chainId: fallbackChainId,
         finalizedBlockHeight: 0,
         finalizedBlockHash: "",
         capturedAtUnixMs,
@@ -140,7 +151,7 @@ export async function collectGovernanceProtocolSnapshot({
     status?.block_height ?? status?.storage?.finalized_height ?? status?.finalized_height ?? status?.height ?? 0
   );
   const blockHash = String(status?.block_tip_hash || status?.storage?.finalized_block_hash || status?.tip_hash || "");
-  const chainId = String(status?.chain_id || GOVERNANCE_DEFAULT_CHAIN_ID);
+  const chainId = String(status?.chain_id || fallbackChainId);
   const validatorCount = Number(
     status?.active_validator_count ?? status?.validator_count ?? (Array.isArray(status?.validators) ? status.validators.length : 6)
   );
@@ -265,6 +276,7 @@ function extractMemoDataHexList(txResult) {
   const memos = [];
   const candidates = [
     txResult?.memos,
+    txResult?.order?.memos,
     txResult?.transaction?.memos,
     txResult?.tx?.memos,
     txResult?.payment_v2?.memos,
@@ -316,13 +328,20 @@ export function createGovernanceAnchorVerifier({ env = process.env, rpc = null }
       );
     }
 
-    const txSender = String(
-      txResult.sender || txResult.from || txResult.transaction?.from || txResult.unsigned?.from || ""
-    ).trim();
-    if (expectedSigner && txSender && txSender !== expectedSigner) {
+    const txSender = normalizeGovernanceAuthorityAddress(
+      txResult.sender_account ||
+        txResult.owner_account ||
+        txResult.sender ||
+        txResult.from ||
+        txResult.transaction?.from ||
+        txResult.unsigned?.from ||
+        ""
+    );
+    const normalizedExpectedSigner = normalizeGovernanceAuthorityAddress(expectedSigner);
+    if (normalizedExpectedSigner && txSender && txSender !== normalizedExpectedSigner) {
       throw runtimeError(
         "GOVERNANCE_ANCHOR_SIGNER_MISMATCH",
-        `Anchor transaction sender "${txSender}" does not match founder authority "${expectedSigner}".`,
+        `Anchor transaction sender "${txSender}" does not match founder authority "${normalizedExpectedSigner}".`,
         422
       );
     }
