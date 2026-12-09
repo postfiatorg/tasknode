@@ -6,6 +6,15 @@ import {
   stableCollaborationJson,
 } from "../../../shared/collaboration-challenge.js";
 
+function isOptionDAddr(value) {
+  if (typeof value !== "string" || value.length !== 66 || !value.startsWith("pf")) return false;
+  for (let i = 2; i < 66; i += 1) {
+    const c = value.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) return false;
+  }
+  return true;
+}
+
 function requireMnemonic(walletSecret) {
   const mnemonic = String(walletSecret?.mnemonic || "").trim();
   if (!mnemonic) throw new Error("Unlock your wallet to authorize this action.");
@@ -61,6 +70,15 @@ export async function verifyCollaborationChallengeMessage({
   return { parsed, canonical, digest };
 }
 
+function hasOptionDWalletSecret(walletSecret) {
+  return Boolean(
+    walletSecret &&
+      isOptionDAddr(String(walletSecret.l1Address || walletSecret.address || "").trim()) &&
+      walletSecret.everydayPublicKey &&
+      walletSecret.everydaySecretKey
+  );
+}
+
 export async function signedCollaborationProof({
   action,
   resourceId = "",
@@ -70,9 +88,48 @@ export async function signedCollaborationProof({
   requestImpl = requestJson,
   now = Date.now(),
 }) {
+  const expectedAccountId = String(accountId || walletSecret?.accountId || "").trim();
+  if (hasOptionDWalletSecret(walletSecret)) {
+    const l1Address = String(walletSecret.l1Address || walletSecret.address || "").trim();
+    const requestBody = JSON.stringify({ action, resourceId, payload, walletType: "option_d", l1Address });
+    const challengeResult = await requestImpl("/api/collaboration/challenge", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: requestBody,
+    });
+    if (!challengeResult.ok || !challengeResult.body?.challenge?.message) {
+      throw new Error(challengeResult.body?.error || "Could not create wallet authorization.");
+    }
+    const message = challengeResult.body.challenge.message;
+    const sent = JSON.parse(requestBody);
+    await verifyCollaborationChallengeMessage({
+      message,
+      action: sent.action,
+      resourceId: sent.resourceId,
+      payload: sent.payload,
+      accountId: expectedAccountId,
+      walletAddress: l1Address,
+      now,
+    });
+    const [{ ml_dsa87 }, { bytesToHex, toUint8Array }] = await Promise.all([
+      import("@noble/post-quantum/ml-dsa.js"),
+      import("../../../shared/l1-message-protocol.js"),
+    ]);
+    const pubBytes = toUint8Array(walletSecret.everydayPublicKey);
+    const secBytes = toUint8Array(walletSecret.everydaySecretKey);
+    const sigBytes = ml_dsa87.sign(new TextEncoder().encode(message), secBytes);
+    return {
+      challengeId: challengeResult.body.challenge.id,
+      algorithm: "ML-DSA-87",
+      address: l1Address,
+      keyEpoch: Number(walletSecret.keyEpoch || 1),
+      publicKey: bytesToHex(pubBytes),
+      signature: bytesToHex(sigBytes),
+    };
+  }
+
   const mnemonic = requireMnemonic(walletSecret);
   const wallet = walletCore.deriveWalletSummary(mnemonic);
-  const expectedAccountId = String(accountId || walletSecret?.accountId || "").trim();
   const requestBody = JSON.stringify({ action, resourceId, payload });
   const challengeResult = await requestImpl("/api/collaboration/challenge", {
     method: "POST",
@@ -104,6 +161,16 @@ export async function signedCollaborationProof({
     signature: signed.signature,
     publicKey: signed.publicKey,
   };
+}
+
+export async function sealPqDocumentGrant(options = {}) {
+  const { sealPqDocGrantBrowser } = await import("./pq-doc-grants-browser.js");
+  return sealPqDocGrantBrowser(options);
+}
+
+export async function openPqDocumentGrant(grant, options = {}) {
+  const { openPqDocGrantBrowser } = await import("./pq-doc-grants-browser.js");
+  return openPqDocGrantBrowser(grant, options);
 }
 
 export async function encryptForTaskNodeWallet(value, recipientPublicKeys, walletSecret) {

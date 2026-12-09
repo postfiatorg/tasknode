@@ -2,13 +2,22 @@ import { isHexLength, isWhitespace, replaceCharacterRuns, splitWhitespace, strip
 import { createHash } from "node:crypto";
 import sodium from "libsodium-wrappers";
 import { Wallet } from "xrpl";
-import { getLinkedWallet } from "./repositories/account-wallets.js";
+import { getLinkedL1Wallet, getLinkedWallet } from "./repositories/account-wallets.js";
 import { getContextDocument, saveContextHistoryProjection } from "./repositories/context.js";
-import { contextIpfsPinStatus, pinContextIpfsJson } from "./context-ipfs.js";
+import { contextIpfsPinStatus, pinContextIpfsJson, pinRawCidv1Block } from "./context-ipfs.js";
 import { buildPftPointerMemo, CONTENT_KIND, POINTER_FLAGS } from "./pftl-pointer.js";
 import { preparePftPointerTransaction, pftlSubmitStatus, submitSignedPftTransaction } from "./pftl-submit.js";
 import { CONTEXT_DOCUMENT_MAX_CHARS } from "../shared/context-budget.js";
 import { normalizeContextBodyForStorage } from "../shared/context-html.js";
+import {
+  CONTEXT_PQ_SCHEMA_ID,
+  CONTEXT_PQ_SCHEMA_NAME,
+  configuredPqChainId,
+  isTasknodeL1Only,
+  resolveTasknodeServiceXWingIdentity,
+  verifyContextPqRawEnvelopeUpload,
+} from "./l1/context-pq.js";
+import { POINTER_FLAG, isHexString } from "./l1/message-protocol.js";
 
 const ACTION_ID = "ink_manifest";
 const CONTEXT_POINTER_SCHEMA = 1;
@@ -68,8 +77,26 @@ function wordCount(value = "") {
 function parsePhase(payload = {}) {
   const phase = String(payload?.phase || "").trim().toLowerCase();
   if (["config", "prepare", "submit"].includes(phase)) return phase;
-  if (payload?.signedTxBlob || payload?.signed_tx_blob) return "submit";
-  if (payload?.encryptedPayload || payload?.encrypted_payload) return "prepare";
+  if (
+    payload?.signedTxBlob ||
+    payload?.signed_tx_blob ||
+    payload?.txHash ||
+    payload?.tx_hash ||
+    payload?.orderHash ||
+    payload?.order_hash
+  ) {
+    return "submit";
+  }
+  if (
+    payload?.encryptedPayload ||
+    payload?.encrypted_payload ||
+    payload?.pqEnvelopeBase64 ||
+    payload?.pq_envelope_base64 ||
+    payload?.pqEnvelopeHex ||
+    payload?.pq_envelope_hex
+  ) {
+    return "prepare";
+  }
   return "config";
 }
 
@@ -245,13 +272,27 @@ export async function contextPublishStatus(env = process.env) {
   const ipfs = contextIpfsPinStatus(env);
   const pftl = pftlSubmitStatus(env);
   const tasknodeEncryptionKey = await resolveTasknodeEncryptionKey(env).catch(() => null);
+  let pqIdentity = null;
+  try {
+    pqIdentity = resolveTasknodeServiceXWingIdentity(env);
+  } catch {
+    pqIdentity = null;
+  }
+  const l1Only = isTasknodeL1Only(env);
+  const pqConfigured = Boolean(ipfs.configured && pqIdentity?.xwingPublicKeyHex);
   return {
-    configured: Boolean(ipfs.configured && pftl.wssConfigured && tasknodeEncryptionKey?.publicKey),
+    configured: l1Only
+      ? pqConfigured
+      : Boolean((ipfs.configured && pftl.wssConfigured && tasknodeEncryptionKey?.publicKey) || pqConfigured),
+    l1Only,
+    pqConfigured,
     ipfs,
     pftl,
     tasknodeEncryptionPubkeyConfigured: Boolean(tasknodeEncryptionKey?.publicKey),
     tasknodeEncryptionKeySource: tasknodeEncryptionKey?.source || null,
     tasknodeEncryptionMessageKeyPublished: tasknodeEncryptionKey?.messageKeyPublished ?? null,
+    tasknodeXWingPubkeyConfigured: Boolean(pqIdentity?.xwingPublicKeyHex),
+    tasknodeXWingKeyId: pqIdentity?.xwingKeyIdHex || null,
   };
 }
 
@@ -282,7 +323,13 @@ export function safeTxHash(value = "") {
   return isHexLength(text,64) ? text : "";
 }
 
-async function requireSessionWallet(session) {
+function safeL1TxHash(value = "") {
+  const text = String(value || "").trim().toLowerCase();
+  if ((text.length === 64 || text.length === 96) && isHexString(text)) return text;
+  return "";
+}
+
+async function resolveSessionContextTransport(session, env = process.env) {
   if (!session?.accountId) {
     return {
       error: actionResponse({
@@ -290,6 +337,29 @@ async function requireSessionWallet(session) {
         error: "context_login_required",
         message: "Sign in before publishing context to PFT.",
         actionRequired: "Use an account login, link a PFT wallet, then publish again.",
+      }),
+    };
+  }
+
+  const chainId = configuredPqChainId(env);
+  const l1Only = isTasknodeL1Only(env);
+  const l1Wallet = await getLinkedL1Wallet({ accountId: session.accountId, chainId });
+  if (l1Wallet?.status === "linked" && l1Wallet.l1Address && l1Wallet.xwingPubkeyHex) {
+    return {
+      mode: "pq_l1",
+      chainId,
+      accountId: session.accountId,
+      l1Wallet,
+      wallet: { address: l1Wallet.l1Address },
+    };
+  }
+  if (l1Only) {
+    return {
+      error: actionResponse({
+        status: 409,
+        error: "context_l1_wallet_required",
+        message: "Link an Option D postfiat-testnet-1 wallet with an X-Wing messaging key before publishing context.",
+        actionRequired: "Bootstrap your Option D L1 wallet and X-Wing key, then publish again.",
       }),
     };
   }
@@ -307,16 +377,50 @@ async function requireSessionWallet(session) {
   }
 
   return {
+    mode: "legacy_v4",
+    chainId,
     accountId: session.accountId,
+    l1Wallet: null,
     wallet,
   };
 }
 
-async function contextPublishConfig(session) {
-  const resolved = await requireSessionWallet(session);
+async function contextPublishConfig(session, env = process.env) {
+  const resolved = await resolveSessionContextTransport(session, env);
   if (resolved.error) return resolved.error;
 
-  const tasknodeEncryptionKey = await resolveTasknodeEncryptionKey(process.env, { checkOnchain: true });
+  if (resolved.mode === "pq_l1") {
+    const pqIdentity = resolveTasknodeServiceXWingIdentity(env);
+    if (!pqIdentity?.xwingPublicKeyHex) {
+      return actionResponse({
+        status: 409,
+        error: "tasknode_xwing_key_missing",
+        message: "Task Node post-quantum X-Wing encryption key is not configured.",
+        actionRequired: "Configure TASKNODE_SERVICE_XWING_PUBKEY_HEX or a Task Node service seed before publishing PQ context.",
+      });
+    }
+    return okResponse({
+      phase: "config",
+      protocol: "pf.msg.v1",
+      pointerFormat: "v5",
+      chainId: resolved.chainId,
+      l1Address: resolved.l1Wallet.l1Address,
+      keyEpoch: resolved.l1Wallet.keyEpoch,
+      tasknodeXWingPubkeyHex: pqIdentity.xwingPublicKeyHex,
+      tasknodeXWingKeyId: pqIdentity.xwingKeyIdHex,
+      tasknodeServiceAddress: pqIdentity.serviceAccount || null,
+      pointer: {
+        kind: "CONTEXT",
+        kindCode: CONTENT_KIND.CONTEXT,
+        schema: CONTEXT_PQ_SCHEMA_ID,
+        schemaName: CONTEXT_PQ_SCHEMA_NAME,
+        flags: POINTER_FLAG.PRIVATE,
+      },
+      message: "Quantum-resistant context publishing is ready.",
+    });
+  }
+
+  const tasknodeEncryptionKey = await resolveTasknodeEncryptionKey(env, { checkOnchain: true });
   if (!tasknodeEncryptionKey?.publicKey) {
     return actionResponse({
       status: 409,
@@ -329,6 +433,8 @@ async function contextPublishConfig(session) {
 
   return okResponse({
     phase: "config",
+    protocol: "legacy_v4",
+    pointerFormat: "v4",
     tasknodeEncryptionPubkey: tasknodeEncryptionKey.publicKey,
     tasknodeEncryptionKeySource: tasknodeEncryptionKey.source,
     tasknodeEncryptionMessageKeyPublished: tasknodeEncryptionKey.messageKeyPublished,
@@ -343,9 +449,126 @@ async function contextPublishConfig(session) {
   });
 }
 
-async function prepareContextPublish({ payload, session }) {
-  const resolved = await requireSessionWallet(session);
+async function preparePqContextPublish({ payload, resolved, env = process.env, pinBlockImpl = pinRawCidv1Block }) {
+  const pqIdentity = resolveTasknodeServiceXWingIdentity(env);
+  if (!pqIdentity?.xwingPublicKeyHex) {
+    return actionResponse({
+      status: 409,
+      error: "tasknode_xwing_key_missing",
+      message: "Task Node post-quantum X-Wing encryption key is not configured.",
+      actionRequired: "Configure the Task Node X-Wing service key before publishing PQ context.",
+    });
+  }
+
+  const rawEnvelope =
+    payload?.pqEnvelopeBase64 ||
+    payload?.pq_envelope_base64 ||
+    payload?.pqEnvelopeHex ||
+    payload?.pq_envelope_hex ||
+    "";
+  const chunkInputs = Array.isArray(payload?.pqChunkBlocksBase64 || payload?.pq_chunk_blocks_base64)
+    ? payload?.pqChunkBlocksBase64 || payload?.pq_chunk_blocks_base64
+    : [];
+
+  const document = await getContextDocument({ accountId: resolved.accountId });
+  const title = cleanText(payload?.title || document.title || "Task Node Context", 120);
+  const body = normalizeContextBodyForStorage(payload?.body || document.body || "");
+  const normalizedWordCount = Number.isFinite(Number(payload?.wordCount))
+    ? Math.max(0, Math.trunc(Number(payload.wordCount)))
+    : wordCount(body);
+  const contextId = document.id || `ctx_${sha256(resolved.accountId).slice(0, 16)}`;
+  const revision = Number(document.revision || 0);
+
+  const checked = await verifyContextPqRawEnvelopeUpload({
+    rawEnvelope,
+    expectedChainId: resolved.chainId,
+    expectedSenderAccount: resolved.l1Wallet.l1Address,
+    expectedSenderPubkeyHex: resolved.l1Wallet.everydayPubkeyHex,
+    requiredTasknodeXWingKeyIdHex: pqIdentity.xwingKeyIdHex,
+    isMultipart: chunkInputs.length > 0,
+    contextId,
+  });
+  if (!checked.ok) {
+    return actionResponse({
+      status: 400,
+      error: checked.error,
+      message: "Context payload must be a valid Option D ML-DSA-87 + X-Wing pf.msg.v1 envelope encrypted to Task Node.",
+      actionRequired: "Seal the context document with your Option D L1 wallet and Task Node X-Wing key, then retry.",
+    });
+  }
+
+  const baseKeyvalues = {
+    app: "tasknodeofficial",
+    content_kind: "CONTEXT",
+    schema: CONTEXT_PQ_SCHEMA_NAME,
+    account_hash: sha256(resolved.accountId).slice(0, 24),
+    wallet_address: resolved.l1Wallet.l1Address,
+    context_id: contextId,
+  };
+  const chunkCids = [];
+  for (let i = 0; i < chunkInputs.length; i += 1) {
+    const chunkBytes = Buffer.from(String(chunkInputs[i] || ""), "base64");
+    const chunkPin = await pinBlockImpl({
+      bytes: chunkBytes,
+      name: `tasknode-context-${contextId}-chunk-${i}.bin`,
+      keyvalues: { ...baseKeyvalues, chunk_index: String(i) },
+      env,
+    });
+    chunkCids.push(chunkPin.cid);
+  }
+  const rootPin = await pinBlockImpl({
+    bytes: checked.rawEnvelopeBytes,
+    name: `tasknode-context-${sha256(`${resolved.accountId}:${revision}:${Date.now()}`).slice(0, 16)}.bin`,
+    keyvalues: { ...baseKeyvalues, mode: checked.mode },
+    env,
+  });
+
+  return okResponse({
+    phase: "prepared",
+    protocol: "pf.msg.v1",
+    pointerFormat: "v5",
+    mode: checked.mode,
+    message: "Quantum-resistant context pinned as CIDv1 raw block. Anchor the pf.ptr v5 memo on postfiat-testnet-1.",
+    cid: rootPin.cid,
+    cidBinHex: checked.cid.cidBinHex,
+    payloadSha256: rootPin.sha256 || checked.sha256,
+    sizeBytes: rootPin.sizeBytes || checked.rawEnvelopeBytes.length,
+    chunkCids,
+    pointer: checked.pointer,
+    memo: {
+      memoType: checked.memo.memo_type,
+      memoFormat: checked.memo.memo_format,
+      memoData: checked.memo.memo_data,
+      memo_type: checked.memo.memo_type,
+      memo_format: checked.memo.memo_format,
+      memo_data: checked.memo.memo_data,
+      byteLength: checked.memo.byteLength,
+    },
+    l1Anchor: {
+      chainId: resolved.chainId,
+      fromAddress: resolved.l1Wallet.l1Address,
+      destination: pqIdentity.serviceAccount || resolved.l1Wallet.l1Address,
+      memos: [{
+        memo_type: checked.memo.memo_type,
+        memo_format: checked.memo.memo_format,
+        memo_data: checked.memo.memo_data,
+      }],
+    },
+    context: {
+      id: contextId,
+      title,
+      revision,
+      wordCount: normalizedWordCount,
+    },
+  });
+}
+
+async function prepareContextPublish({ payload, session, env = process.env, pinBlockImpl = pinRawCidv1Block }) {
+  const resolved = await resolveSessionContextTransport(session, env);
   if (resolved.error) return resolved.error;
+  if (resolved.mode === "pq_l1") {
+    return preparePqContextPublish({ payload, resolved, env, pinBlockImpl });
+  }
 
   const encryptedPayload = payload?.encryptedPayload || payload?.encrypted_payload;
   if (!validateEncryptedPayload(encryptedPayload)) {
@@ -357,7 +580,7 @@ async function prepareContextPublish({ payload, session }) {
     });
   }
 
-  const tasknodeEncryptionKey = await resolveTasknodeEncryptionKey(process.env, { checkOnchain: true });
+  const tasknodeEncryptionKey = await resolveTasknodeEncryptionKey(env, { checkOnchain: true });
   if (!tasknodeEncryptionKey?.publicKey) {
     return actionResponse({
       status: 409,
@@ -412,6 +635,8 @@ async function prepareContextPublish({ payload, session }) {
 
   return okResponse({
     phase: "prepared",
+    protocol: "legacy_v4",
+    pointerFormat: "v4",
     message: "Context payload pinned. Sign the PFTL pointer transaction to publish.",
     cid: pin.cid,
     payloadSha256: pin.sha256,
@@ -441,8 +666,8 @@ async function prepareContextPublish({ payload, session }) {
   });
 }
 
-async function submitContextPublish({ payload, session }) {
-  const resolved = await requireSessionWallet(session);
+async function submitContextPublish({ payload, session, env = process.env }) {
+  const resolved = await resolveSessionContextTransport(session, env);
   if (resolved.error) return resolved.error;
 
   const cid = stripPrefix(stripPrefix(String(payload?.cid || "").trim(),"ipfs://",true),"/ipfs/",true);
@@ -455,18 +680,44 @@ async function submitContextPublish({ payload, session }) {
     });
   }
 
-  const submit = await submitSignedPftTransaction({
-    signedTxBlob: payload?.signedTxBlob || payload?.signed_tx_blob,
-    expectedAccount: resolved.wallet.address,
-  });
-  const txHash = safeTxHash(submit.txHash);
-  if (!txHash) {
-    return actionResponse({
-      status: 502,
-      error: "context_publish_tx_hash_missing",
-      message: "PFTL accepted the transaction response but did not return a hash.",
-      actionRequired: "Check the linked wallet history before retrying to avoid a duplicate pointer.",
+  let txHash = "";
+  let ledgerIndex = null;
+  let destination = payload?.transaction?.destination || null;
+  let engineResult = "tesSUCCESS";
+  let sourceTag = "pftl_cache.context_publish";
+  let pointerFormat = "v4";
+
+  if (resolved.mode === "pq_l1") {
+    txHash = safeL1TxHash(payload?.txHash || payload?.tx_hash || payload?.orderHash || payload?.order_hash);
+    if (!txHash) {
+      return actionResponse({
+        status: 400,
+        error: "context_publish_l1_tx_hash_required",
+        message: "Anchored postfiat-testnet-1 transaction or FastPay order hash is required.",
+        actionRequired: "Submit the pf.ptr v5 payment_v2 / FastPay transaction and pass its txHash or orderHash.",
+      });
+    }
+    ledgerIndex = Number(payload?.blockHeight ?? payload?.block_height ?? 0) || null;
+    engineResult = "accepted";
+    sourceTag = "l1_v5.context_publish";
+    pointerFormat = "v5";
+  } else {
+    const submit = await submitSignedPftTransaction({
+      signedTxBlob: payload?.signedTxBlob || payload?.signed_tx_blob,
+      expectedAccount: resolved.wallet.address,
     });
+    txHash = safeTxHash(submit.txHash);
+    if (!txHash) {
+      return actionResponse({
+        status: 502,
+        error: "context_publish_tx_hash_missing",
+        message: "PFTL accepted the transaction response but did not return a hash.",
+        actionRequired: "Check the linked wallet history before retrying to avoid a duplicate pointer.",
+      });
+    }
+    ledgerIndex = submit.ledgerIndex || null;
+    destination = submit.destination || destination;
+    engineResult = submit.engineResult;
   }
 
   const pointer = payload?.pointer && typeof payload.pointer === "object" ? payload.pointer : {};
@@ -476,25 +727,26 @@ async function submitContextPublish({ payload, session }) {
     source: "tasknodeofficial_context_publish",
     walletAddress: resolved.wallet.address,
     contextRevisions: [{
-      id: context.id || pointer.contextId || `pftl:${txHash}:0`,
+      id: context.id || pointer.contextId || `${pointerFormat === "v5" ? "l1" : "pftl"}:${txHash}:0`,
       cid,
       context_id: context.id || pointer.contextId || null,
       tx_hash: txHash,
       tx_timestamp: now,
-      ledger_index: submit.ledgerIndex || null,
+      ledger_index: ledgerIndex,
       memo_index: 0,
       context_version: context.revision || pointer.schema || CONTEXT_POINTER_SCHEMA,
       schema: pointer.schema || CONTEXT_POINTER_SCHEMA,
-      flags: pointer.flags ?? POINTER_FLAGS.encrypted,
+      pointer_version: pointerFormat,
+      flags: pointer.flags ?? (pointerFormat === "v5" ? POINTER_FLAG.PRIVATE : POINTER_FLAGS.encrypted),
       kind: CONTENT_KIND.CONTEXT,
       kindLabel: "CONTEXT",
       account: resolved.wallet.address,
-      destination: submit.destination || payload?.transaction?.destination || null,
+      destination,
       direction:
-        submit.destination && submit.destination === resolved.wallet.address
+        destination && destination === resolved.wallet.address
           ? "self"
           : "outbound",
-      source: "pftl_cache.context_publish",
+      source: sourceTag,
       word_count: context.wordCount ?? null,
     }],
     tasks: [],
@@ -508,15 +760,17 @@ async function submitContextPublish({ payload, session }) {
 
   return okResponse({
     phase: "submitted",
+    protocol: resolved.mode === "pq_l1" ? "pf.msg.v1" : "legacy_v4",
+    pointerFormat,
     message: "Published to PFT.",
     cid,
     txHash,
-    engineResult: submit.engineResult,
+    engineResult,
     history: saved.history || null,
   });
 }
 
-export async function contextManifestInk(payload = {}, method = "POST", session = null) {
+export async function contextManifestInk(payload = {}, method = "POST", session = null, options = {}) {
   if (method !== "POST") {
     return actionResponse({
       status: 405,
@@ -526,11 +780,19 @@ export async function contextManifestInk(payload = {}, method = "POST", session 
     });
   }
 
+  const env = options.env || process.env;
   const phase = parsePhase(payload);
   try {
-    if (phase === "config") return await contextPublishConfig(session);
-    if (phase === "prepare") return await prepareContextPublish({ payload, session });
-    return await submitContextPublish({ payload, session });
+    if (phase === "config") return await contextPublishConfig(session, env);
+    if (phase === "prepare") {
+      return await prepareContextPublish({
+        payload,
+        session,
+        env,
+        pinBlockImpl: options.pinBlockImpl || pinRawCidv1Block,
+      });
+    }
+    return await submitContextPublish({ payload, session, env });
   } catch (error) {
     return actionResponse({
       status: error?.status || 502,

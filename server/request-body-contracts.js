@@ -26,9 +26,14 @@ const proof = {
   properties: {
     challengeId: text(180),
     challenge_id: text(180),
-    signature: text(1000),
-    publicKey: text(240),
-    public_key: text(240),
+    signature: text(12_000),
+    publicKey: text(6_000),
+    public_key: text(6_000),
+    algorithm: text(40),
+    address: text(128),
+    keyEpoch: integer(1),
+    key_epoch: integer(1),
+    message: text(4000),
   },
 };
 
@@ -268,6 +273,7 @@ export const memoryDeleteBody = strictBody(8192, {
 
 export const collaborationChallengeBody = strictBody(512 * KiB, {
   action: text(80, 1), resourceId: text(240), payload: opaqueObject,
+  walletType: text(40), l1Address: text(128),
 }, { required: ["action"] });
 export const docsSetupBody = strictBody(512 * KiB, {
   encryptedRootKeyEnvelope: encryptedEnvelope, proof,
@@ -480,7 +486,13 @@ export const contextSaveBody = strictBody(64 * KiB, {
 }, { required: ["body"] });
 export const contextManifestBody = strictBody(1_200_000, {
   phase: text(40), encryptedPayload: encryptedEnvelope, encrypted_payload: encryptedEnvelope,
+  pqEnvelopeBase64: text(1_500_000), pq_envelope_base64: text(1_500_000),
+  pqEnvelopeHex: text(2_200_000), pq_envelope_hex: text(2_200_000),
+  pqChunkBlocksBase64: { type: "array", maxItems: 20, items: text(1_500_000) },
+  pq_chunk_blocks_base64: { type: "array", maxItems: 20, items: text(1_500_000) },
   signedTxBlob: text(1_000_000), signed_tx_blob: text(1_000_000), cid: text(240),
+  txHash: text(128), tx_hash: text(128), orderHash: text(128), order_hash: text(128),
+  blockHeight: integer(0), block_height: integer(0), chainId: text(80), chain_id: text(80),
   pointer: opaqueObject, transaction: opaqueObject, context: opaqueObject,
   title: text(120), body: text(1_000_000), wordCount: integer(0), revision: integer(0),
 });
@@ -539,9 +551,9 @@ export const campaignTrackerBody = strictBody(1100 * KiB, {
 });
 
 // Prompt plaintext never belongs in these HTTP contracts.
-export const promptKeyBody = strictBody(16384, { envelope: encryptedEnvelope }, { required: ["envelope"] });
+export const promptKeyBody = strictBody(65536, { envelope: encryptedEnvelope, proof }, { required: ["envelope"] });
 export const promptEventBody = strictBody(2100000, { eventId: text(36,36), documentId: text(36,36), ciphertext: encryptedEnvelope }, { required: ["eventId","documentId","ciphertext"] });
-export const promptDeviceBody = strictBody(10000, { deviceId: text(36,36), publicKey: text(44,44), label: text(100,1) }, { required: ["deviceId","publicKey","label"] });
-export const promptDeviceApprovalBody = strictBody(10000, { deviceId: text(36,36), envelope: encryptedEnvelope }, { required: ["deviceId","envelope"] });
-export const promptDeviceRevokeBody = strictBody(1000, { deviceId: text(36,36) }, { required: ["deviceId"] });
+export const promptDeviceBody = strictBody(32768, { deviceId: text(36,36), publicKey: text(2500,44), label: text(100,1) }, { required: ["deviceId","publicKey","label"] });
+export const promptDeviceApprovalBody = strictBody(65536, { deviceId: text(36,36), envelope: encryptedEnvelope, proof }, { required: ["deviceId","envelope"] });
+export const promptDeviceRevokeBody = strictBody(32768, { deviceId: text(36,36), proof }, { required: ["deviceId"] });
 export const promptDocumentBody = strictBody(2100000, { initialEvent: promptCreationEvent, documentId: text(36,36), channelHash: text(32,32), encryptedMetadata: encryptedEnvelope }, { required: ["documentId","channelHash","encryptedMetadata","initialEvent"] });

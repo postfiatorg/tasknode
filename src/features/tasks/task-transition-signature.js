@@ -31,14 +31,28 @@ async function signatureMessage({ payload = {}, role = "actor", transition = "",
   };
 }
 
-export async function buildActorTransitionSignature({
-  accountId = "",
-  linkedWalletAddress = "",
-  payload = {},
-  taskId = "",
-  transition = "",
-  walletSecret = null,
-} = {}) {
+export async function taskTransitionSignatureMessageV2(options = {}) {
+  const mod = await import("./task-transition-signature-v2.js");
+  return mod.taskTransitionSignatureMessageV2(options);
+}
+
+export async function buildActorTransitionSignatureV2(options = {}) {
+  const mod = await import("./task-transition-signature-v2.js");
+  return mod.buildActorTransitionSignatureV2(options);
+}
+
+export async function buildActorTransitionSignature(options = {}) {
+  const {
+    accountId = "",
+    linkedWalletAddress = "",
+    payload = {},
+    taskId = "",
+    transition = "",
+    walletSecret = null,
+  } = options;
+  if (walletSecret?.everydaySecretKey && walletSecret?.everydayPublicKey) {
+    return buildActorTransitionSignatureV2(options);
+  }
   if (!walletSecret?.mnemonic || walletSecret.accountId !== accountId || walletSecret.address !== linkedWalletAddress) {
     return null;
   }

@@ -19,6 +19,9 @@ import {
   updateDocument,
   updateDocumentTaskLink,
 } from "./repositories/collaboration.js";
+import { verifyCollaborationChallengeProof } from "./repositories/collaboration-proofs.js";
+
+export { verifyCollaborationChallengeProof };
 import {
   bindNostrIdentity,
   getNostrIdentity,
@@ -138,6 +141,8 @@ export async function handleCollaborationRoute({ json, readJson, req, res, sessi
       action: payload.action,
       resourceId: payload.resourceId,
       payload: payload.payload,
+      walletType: payload.walletType,
+      l1Address: payload.l1Address,
     }));
     return true;
   }

@@ -28,11 +28,11 @@ resource membership, or other context beyond a generic identity class.
 | `reinstatement_status` | `/api/me/reinstatement` | `GET` | `session` | — | — |
 | `reinstatement_operator_queue` | `/api/operator/blacklist` | `GET` | `session` | — | — |
 | `reinstatement_override` | `/api/operator/blacklist//…` | `POST` | `session` | strict JSON ≤ 12000 bytes | 50 / 600s |
-| `prompt_key` | `/api/docs/prompts/key` | `GET` `POST` | `handler` | strict JSON ≤ 16384 bytes | 600 / 600s |
+| `prompt_key` | `/api/docs/prompts/key` | `GET` `POST` | `handler` | strict JSON ≤ 65536 bytes | 600 / 600s |
 | `prompt_history` | `/api/docs/prompts/history` | `GET` `POST` | `handler` | strict JSON ≤ 2100000 bytes | 600 / 600s |
-| `prompt_devices` | `/api/docs/prompts/devices` | `GET` `POST` | `handler` | strict JSON ≤ 10000 bytes | 600 / 600s |
-| `prompt_devices_approve` | `/api/docs/prompts/devices/approve` | `POST` | `handler` | strict JSON ≤ 10000 bytes | 600 / 600s |
-| `prompt_devices_revoke` | `/api/docs/prompts/devices/revoke` | `POST` | `handler` | strict JSON ≤ 1000 bytes | 600 / 600s |
+| `prompt_devices` | `/api/docs/prompts/devices` | `GET` `POST` | `handler` | strict JSON ≤ 32768 bytes | 600 / 600s |
+| `prompt_devices_approve` | `/api/docs/prompts/devices/approve` | `POST` | `handler` | strict JSON ≤ 65536 bytes | 600 / 600s |
+| `prompt_devices_revoke` | `/api/docs/prompts/devices/revoke` | `POST` | `handler` | strict JSON ≤ 32768 bytes | 600 / 600s |
 | `prompt_documents` | `/api/docs/prompts/documents` | `GET` `POST` | `handler` | strict JSON ≤ 2100000 bytes | 600 / 600s |
 | `prompt_device-key` | `/api/docs/prompts/device-key` | `GET` | `handler` | — | 600 / 600s |
 | `prompt_config` | `/api/docs/prompts/config` | `GET` | `handler` | — | 600 / 600s |

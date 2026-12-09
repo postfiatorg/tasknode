@@ -7,8 +7,9 @@ import {
   getAccountProfileVisibility,
   listDiscoverableAccountWalletIdentities,
 } from "./account-profiles.js";
-import { getLinkedWallet as getDurableLinkedWallet } from "./account-wallets.js";
+import { getLinkedL1Wallet, getLinkedWallet as getDurableLinkedWallet } from "./account-wallets.js";
 import { accountMessageKey, publicKeyBase64FromMessageKey } from "../context-publish.js";
+import { PQ_DOC_GRANT_SCHEMA, validateDocsEnvelopeForStorage } from "../l1/pq-doc-grants.js";
 import { nonFixtureTaskProjectionSql } from "./task-projection-integrity.js";
 import { consumeCollaborationProof } from "./collaboration-proofs.js";
 import { buildCollaborationIdentitySuggestions } from "./collaboration-identity-suggestions.js";
@@ -166,19 +167,23 @@ export async function suggestCollaborationIdentities({ viewerAccountId = "", inp
 }
 
 export async function recipientEncryptionIdentity({ accountId = "" } = {}) {
-  const wallet = await getDurableLinkedWallet({ accountId });
-  if (!wallet?.address) return { ok: false, status: 409, error: "recipient_wallet_required" };
-  let publicKey = safeText(wallet.tasknodeEncryptionPubkey, 500);
-  if (!publicKey) {
+  const [wallet, l1Wallet] = await Promise.all([
+    getDurableLinkedWallet({ accountId }),
+    getLinkedL1Wallet({ accountId }),
+  ]);
+  const hasL1XWing = Boolean(l1Wallet?.status === "linked" && l1Wallet.l1Address && l1Wallet.xwingPubkeyHex);
+  if (!wallet?.address && !hasL1XWing) return { ok: false, status: 409, error: "recipient_wallet_required" };
+  let publicKey = safeText(wallet?.tasknodeEncryptionPubkey, 500);
+  if (!publicKey && wallet?.address) {
     const messageKey = await accountMessageKey(wallet.address).catch(() => "");
     if (messageKey) publicKey = publicKeyBase64FromMessageKey(messageKey);
   }
-  if (!publicKey) return { ok: false, status: 409, error: "recipient_encryption_key_required" };
+  if (!publicKey && !hasL1XWing) return { ok: false, status: 409, error: "recipient_encryption_key_required" };
+  const { l1Address, xwingPubkeyHex, xwingKeyId, keyEpoch } = l1Wallet || {};
   return {
-    ok: true,
-    accountId,
-    walletAddress: wallet.address,
+    ok: true, accountId, walletAddress: wallet?.address || l1Address,
     encryptionPublicKey: publicKey,
+    ...(hasL1XWing ? { l1Address, xwingPublicKeyHex: xwingPubkeyHex, xwingKeyId, keyEpoch } : {}),
     identity: await identityDocument(accountId),
   };
 }
@@ -209,18 +214,17 @@ export async function getDocsAccount({ accountId = "" } = {}) {
 export async function setupDocsAccount({ accountId = "", encryptedRootKeyEnvelope = {}, proof = {} } = {}) {
   ensureDatabase();
   const envelope = safeObject(encryptedRootKeyEnvelope);
-  if (!envelope.ciphertext || !safeArray(envelope.recipients).length) {
-    return { ok: false, status: 400, error: "docs_root_key_envelope_invalid" };
-  }
   const payload = { encryptedRootKeyEnvelope: envelope };
   return transaction(async (client) => {
-    const verified = await consumeCollaborationProof({
-      client,
-      accountId,
-      action: "docs_setup",
-      payload,
-      proof,
+    const verified = await consumeCollaborationProof({ client, accountId, action: "docs_setup", payload, proof });
+    const l1Wallet = verified.algorithm === "ML-DSA-87" ? await getLinkedL1Wallet({ accountId }) : null;
+    const validEnv = await validateDocsEnvelopeForStorage(envelope, {
+      expectedSchema: PQ_DOC_GRANT_SCHEMA.ROOT_KEY,
+      expectedSenderAccount: l1Wallet?.l1Address || "",
+      expectedSenderPubkeyHex: l1Wallet?.everydayPubkeyHex || "",
+      expectedRecipientKeyIdHex: l1Wallet?.xwingKeyId || "",
     });
+    if (!validEnv.ok) return { ok: false, status: 400, error: "docs_root_key_envelope_invalid" };
     const existing = await client.query(`SELECT account_id FROM docs_accounts WHERE account_id = $1`, [accountId]);
     if (existing.rows.length) {
       return { ok: false, status: 409, error: "docs_already_initialized" };
@@ -529,34 +533,28 @@ export async function shareDocument({
   const role = safeText(accessRole, 20).toLowerCase();
   if (!["viewer", "editor"].includes(role)) return { ok: false, status: 400, error: "docs_share_role_invalid" };
   const envelope = safeObject(encryptedCapabilityEnvelope);
-  if (!envelope.ciphertext || !safeArray(envelope.recipients).length) {
-    return { ok: false, status: 400, error: "docs_share_envelope_invalid" };
-  }
-  const payload = {
-    documentId,
-    recipientAccountId,
-    recipientWalletAddress,
-    accessRole: role,
-    encryptedCapabilityEnvelope: envelope,
-  };
+  const payload = { documentId, recipientAccountId, recipientWalletAddress, accessRole: role, encryptedCapabilityEnvelope: envelope };
   return transaction(async (client) => {
-    const verified = await consumeCollaborationProof({
-      client,
-      accountId,
-      action: "docs_share",
-      resourceId: documentId,
-      payload,
-      proof,
-    });
+    const verified = await consumeCollaborationProof({ client, accountId, action: "docs_share", resourceId: documentId, payload, proof });
     const document = await client.query(
       `SELECT * FROM docs_documents WHERE document_id = $1 AND owner_account_id = $2 AND status = 'active' FOR UPDATE`,
       [documentId, accountId]
     );
     if (!document.rows.length) return { ok: false, status: 404, error: "docs_document_not_found" };
-    const recipient = await getDurableLinkedWallet({ accountId: recipientAccountId });
-    if (!recipient?.address || recipient.address !== recipientWalletAddress || recipientAccountId === accountId) {
-      return { ok: false, status: 409, error: "docs_share_recipient_changed" };
-    }
+    const [recipient, recipientL1, senderL1] = await Promise.all([
+      getDurableLinkedWallet({ accountId: recipientAccountId }),
+      getLinkedL1Wallet({ accountId: recipientAccountId }),
+      verified.algorithm === "ML-DSA-87" ? getLinkedL1Wallet({ accountId }) : Promise.resolve(null),
+    ]);
+    const recipientMatches = (recipient?.address && recipient.address === recipientWalletAddress) || (recipientL1?.l1Address && recipientL1.l1Address === recipientWalletAddress);
+    if (!recipientMatches || recipientAccountId === accountId) return { ok: false, status: 409, error: "docs_share_recipient_changed" };
+    const validEnv = await validateDocsEnvelopeForStorage(envelope, {
+      expectedSchema: PQ_DOC_GRANT_SCHEMA.SHARE_CAPABILITY,
+      expectedSenderAccount: senderL1?.l1Address || "",
+      expectedSenderPubkeyHex: senderL1?.everydayPubkeyHex || "",
+      expectedRecipientKeyIdHex: recipientL1?.xwingKeyId || "",
+    });
+    if (!validEnv.ok) return { ok: false, status: 400, error: "docs_share_envelope_invalid" };
     const grantId = randomUUID();
     const inserted = await client.query(
       `INSERT INTO docs_access_grants (
