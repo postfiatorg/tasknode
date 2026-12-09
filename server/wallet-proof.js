@@ -3,6 +3,7 @@ import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import {
   ML_DSA_87_PUBLIC_KEY_BYTES,
   ML_DSA_87_SIGNATURE_BYTES,
+  isHexString,
   isOptionDAddress,
   toBytes,
   verifyMessageKeyBinding,
@@ -40,7 +41,7 @@ function normalizePubkeyHex(value) {
 function decodeHexField(value) {
   if (value instanceof Uint8Array) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
   const text = String(value || "").trim();
-  if (!text || text.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(text)) return Buffer.alloc(0);
+  if (!text || text.length % 2 !== 0 || !isHexString(text)) return Buffer.alloc(0);
   return Buffer.from(text, "hex");
 }
 

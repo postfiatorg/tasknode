@@ -27,6 +27,7 @@ import {
   encodeManifestChunkBytes,
   encodeMessageKeyBindingBytes,
   encodeTextMessageBytes,
+  isHexString,
   validatePointerFlags,
 } from "../../shared/l1-message-protocol.js";
 import {
@@ -200,7 +201,7 @@ export function buildFastPayPointerMemo(pointerInput = {}) {
 function decodeHexTextSafe(value = "") {
   const text = String(value || "").trim();
   if (!text) return "";
-  if (text.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(text)) {
+  if (text.length % 2 === 0 && isHexString(text)) {
     return Buffer.from(text, "hex").toString("utf8");
   }
   return text;
@@ -219,7 +220,7 @@ export function decodeAnyPointerMemo(memo = {}) {
 
 function chainHashBytes(value) {
   if (value == null || value === "") return Buffer.alloc(0);
-  if (typeof value === "string" && !/^[0-9a-f]{96}$/i.test(value)) throw new Error("invalid_chain_hash");
+  if (typeof value === "string" && (value.length !== 96 || !isHexString(value))) throw new Error("invalid_chain_hash");
   if (typeof value !== "string" && !(value instanceof Uint8Array)) throw new Error("invalid_chain_hash");
   const bytes = toBytes(value);
   if (bytes.length && bytes.length !== CHAIN_HASH_BYTES) throw new Error("invalid_chain_hash");

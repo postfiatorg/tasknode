@@ -3,6 +3,8 @@ import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import sodium from "libsodium-wrappers";
 import {
+  ADDRESS_DERIVATION_DOMAIN,
+  ADDRESS_PREFIX,
   AEAD_KEY_BYTES,
   AEAD_NONCE_BYTES,
   AEAD_TAG_BYTES,
@@ -27,7 +29,6 @@ import {
   VISIBILITY,
   XWING_CIPHERTEXT_BYTES,
   XWING_PUBKEY_BYTES,
-  addressFromPublicKey,
   computeCekCommitmentBytes,
   computeKeyBindingPreimageBytes,
   computeMessageAadContextBytes,
@@ -119,6 +120,13 @@ export {
   sha3_384Bytes,
   toBytes,
 };
+
+export function addressFromPublicKey(publicKey) {
+  const digest = sha3_384Bytes(
+    Buffer.concat([Buffer.from(ADDRESS_DERIVATION_DOMAIN, "utf8"), Buffer.from([0]), toBytes(publicKey)])
+  );
+  return `${ADDRESS_PREFIX}${digest.subarray(0, 20).toString("hex")}`;
+}
 
 export function envelopeSigningPreimage(opts = {}) {
   return Buffer.from(envelopeSigningPreimageBytes(opts));

@@ -4,6 +4,7 @@ import {
   ML_DSA_87_PUBLIC_KEY_BYTES,
   XWING_PUBKEY_BYTES,
   computeRecipientKeyId,
+  isLowerHexString,
   isOptionDAddress,
 } from "../l1/message-protocol.js";
 import {
@@ -253,14 +254,14 @@ function validateL1LinkInput(options = {}) {
 
   if (!accountId) return { ok: false, status: 401, error: "wallet_login_required" };
   if (!isOptionDAddress(l1Address)) return { ok: false, status: 400, error: "option_d_l1_address_invalid" };
-  if (!/^[0-9a-f]+$/.test(everydayPubkeyHex) || everydayPubkeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2) {
+  if (!isLowerHexString(everydayPubkeyHex) || everydayPubkeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2) {
     return { ok: false, status: 400, error: "option_d_everyday_pubkey_invalid" };
   }
   if (!Number.isInteger(keyEpoch) || keyEpoch < 1) {
     return { ok: false, status: 400, error: "option_d_key_epoch_invalid" };
   }
   if (xwingPubkeyHex) {
-    if (!/^[0-9a-f]+$/.test(xwingPubkeyHex) || xwingPubkeyHex.length !== XWING_PUBKEY_BYTES * 2) {
+    if (!isLowerHexString(xwingPubkeyHex) || xwingPubkeyHex.length !== XWING_PUBKEY_BYTES * 2) {
       return { ok: false, status: 400, error: "option_d_xwing_pubkey_invalid" };
     }
     const derivedKeyId = computeRecipientKeyId(Buffer.from(xwingPubkeyHex, "hex")).toString("hex");
@@ -268,10 +269,10 @@ function validateL1LinkInput(options = {}) {
       return { ok: false, status: 400, error: "option_d_xwing_key_id_mismatch" };
     }
     xwingKeyId = derivedKeyId;
-  } else if (xwingKeyId && !/^[0-9a-f]{64}$/.test(xwingKeyId)) {
+  } else if (xwingKeyId && (xwingKeyId.length !== 64 || !isLowerHexString(xwingKeyId))) {
     return { ok: false, status: 400, error: "option_d_xwing_key_id_invalid" };
   }
-  if (xwingBindSigHex && !/^[0-9a-f]+$/.test(xwingBindSigHex)) {
+  if (xwingBindSigHex && !isLowerHexString(xwingBindSigHex)) {
     return { ok: false, status: 400, error: "option_d_xwing_bind_sig_invalid" };
   }
 

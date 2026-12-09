@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { isHexString, stripIpfsPrefix, stripTrailingEquals } from "../../shared/l1-message-protocol.js";
 
 const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const BASE32_LOOKUP = Object.freeze(
@@ -11,7 +12,7 @@ export function toBytes(input) {
   if (typeof input === "string") {
     const clean = input.trim();
     if (!clean) return Buffer.alloc(0);
-    if (clean.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(clean)) return Buffer.from(clean, "hex");
+    if (clean.length % 2 === 0 && isHexString(clean)) return Buffer.from(clean, "hex");
     return Buffer.from(clean, "utf8");
   }
   return Buffer.alloc(0);
@@ -70,7 +71,7 @@ export function base32LowerEncode(bytes) {
 }
 
 export function base32LowerDecode(text) {
-  const clean = String(text || "").trim().toLowerCase().replace(/=+$/, "");
+  const clean = stripTrailingEquals(String(text || "").trim().toLowerCase());
   let bits = 0;
   let value = 0;
   const out = [];
@@ -110,7 +111,7 @@ export function cidBinToMultibase(cidBin) {
 }
 
 export function cidMultibaseToBin(multibase) {
-  const clean = String(multibase || "").trim().replace(/^ipfs:\/\//i, "").replace(/^\/ipfs\//i, "");
+  const clean = stripIpfsPrefix(multibase);
   if (!clean.startsWith("b")) throw new Error("unsupported_cid_multibase_prefix");
   const bin = base32LowerDecode(clean.slice(1));
   if (bin.length !== 36 || bin[0] !== 0x01 || bin[1] !== 0x55 || bin[2] !== 0x12 || bin[3] !== 0x20) {

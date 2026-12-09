@@ -1,12 +1,126 @@
 // Browser + Node pure-JS codec and cryptographic preimage helpers for Post Fiat L1v2
 // `postfiat.message.v1` (`pf.msg.v1` / `pf.ptr` v5), supporting Option D (`pf<64-hex>` +
 // ML-DSA-87) alongside legacy read-only ML-DSA-65 (`pf<40-hex>`).
-import { hkdf } from "@noble/hashes/hkdf.js";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { sha3_384 } from "@noble/hashes/sha3.js";
+// Zero external dependencies so browser and runtime closures stay minimal.
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+
+// FIPS 180-4 SHA-256 (pure JS, zero dependencies).
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256(input) {
+  const data = input instanceof Uint8Array ? input : toUint8Array(input);
+  const len = data.length;
+  const totalLen = (((len + 9 + 63) >>> 6) << 6);
+  const padded = new Uint8Array(totalLen);
+  padded.set(data, 0);
+  padded[len] = 0x80;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const view = new DataView(padded.buffer);
+  view.setUint32(totalLen - 8, bitLenHi, false);
+  view.setUint32(totalLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < totalLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ ((~e) & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false);
+  outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false);
+  outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false);
+  outView.setUint32(20, h5, false);
+  outView.setUint32(24, h6, false);
+  outView.setUint32(28, h7, false);
+  return out;
+}
+
+function hmacSha256(key, msg) {
+  let k = key instanceof Uint8Array ? key : toUint8Array(key);
+  if (k.length > 64) k = sha256(k);
+  const ipad = new Uint8Array(64);
+  const opad = new Uint8Array(64);
+  for (let i = 0; i < 64; i += 1) {
+    const b = i < k.length ? k[i] : 0;
+    ipad[i] = b ^ 0x36;
+    opad[i] = b ^ 0x5c;
+  }
+  return sha256(concatUint8Arrays([opad, sha256(concatUint8Arrays([ipad, msg]))]));
+}
+
+function hkdfSha256Pure(ikm, salt, info, length = 32) {
+  const saltBytes = salt && salt.length ? salt : new Uint8Array(32);
+  const prk = hmacSha256(saltBytes, ikm);
+  const blocks = [];
+  let prev = new Uint8Array(0);
+  let counter = 1;
+  while (blocks.length * 32 < length) {
+    prev = hmacSha256(prk, concatUint8Arrays([prev, info, new Uint8Array([counter])]));
+    blocks.push(prev);
+    counter += 1;
+  }
+  return concatUint8Arrays(blocks).subarray(0, length);
+}
 
 export const POINTER_MEMO_TYPE = "pf.ptr";
 export const POINTER_MEMO_FORMAT_V5 = "v5";
@@ -138,6 +252,43 @@ const BASE32_LOOKUP = Object.freeze(
 );
 const MAX_U64 = (1n << 64n) - 1n;
 
+export function isHexString(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    const digit = code >= 48 && code <= 57;
+    const upper = code >= 65 && code <= 70;
+    const lower = code >= 97 && code <= 102;
+    if (!digit && !upper && !lower) return false;
+  }
+  return true;
+}
+
+export function isLowerHexString(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    const digit = code >= 48 && code <= 57;
+    const lower = code >= 97 && code <= 102;
+    if (!digit && !lower) return false;
+  }
+  return true;
+}
+
+export function stripTrailingEquals(value) {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 61) end -= 1;
+  return value.slice(0, end);
+}
+
+export function stripIpfsPrefix(value) {
+  let text = String(value || "").trim();
+  const lower = text.toLowerCase();
+  if (lower.startsWith("ipfs://")) text = text.slice(7);
+  if (text.toLowerCase().startsWith("/ipfs/")) text = text.slice(6);
+  return text;
+}
+
 export function toUint8Array(input) {
   if (input instanceof Uint8Array) {
     return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
@@ -145,7 +296,7 @@ export function toUint8Array(input) {
   if (typeof input === "string") {
     const clean = input.trim();
     if (!clean) return new Uint8Array(0);
-    if (clean.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(clean)) {
+    if (clean.length % 2 === 0 && isHexString(clean)) {
       const out = new Uint8Array(clean.length / 2);
       for (let i = 0; i < out.length; i += 1) {
         out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
@@ -200,21 +351,15 @@ export function compareBytes(left, right) {
 }
 
 export function isOptionDAddress(value) {
-  return typeof value === "string" && /^pf[0-9a-f]{64}$/.test(value);
+  return typeof value === "string" && value.length === 66 && value.startsWith("pf") && isLowerHexString(value.slice(2));
 }
 
 export function isLegacyL1Address(value) {
-  return typeof value === "string" && /^pf[0-9a-f]{40}$/.test(value);
+  return typeof value === "string" && value.length === 42 && value.startsWith("pf") && isLowerHexString(value.slice(2));
 }
 
 export function isL1Address(value) {
   return isOptionDAddress(value) || isLegacyL1Address(value);
-}
-
-export function addressFromPublicKey(publicKey) {
-  const domain = textEncoder.encode(ADDRESS_DERIVATION_DOMAIN);
-  const digest = sha3_384(concatUint8Arrays([domain, new Uint8Array([0]), toUint8Array(publicKey)]));
-  return `${ADDRESS_PREFIX}${bytesToHex(digest.subarray(0, 20))}`;
 }
 
 export function validatePointerFlags(flags) {
@@ -251,7 +396,7 @@ export function base32LowerEncode(bytes) {
 }
 
 export function base32LowerDecode(text) {
-  const clean = String(text || "").trim().toLowerCase().replace(/=+$/, "");
+  const clean = stripTrailingEquals(String(text || "").trim().toLowerCase());
   if (!clean) throw new Error("invalid_base32_empty");
   let bits = 0;
   let value = 0;
@@ -295,7 +440,7 @@ export function cidBinToMultibase(cidBin) {
 }
 
 export function cidMultibaseToBin(multibase) {
-  const clean = String(multibase || "").trim().replace(/^ipfs:\/\//i, "").replace(/^\/ipfs\//i, "");
+  const clean = stripIpfsPrefix(multibase);
   if (!clean.startsWith("b")) throw new Error("unsupported_cid_multibase_prefix");
   const bin = base32LowerDecode(clean.slice(1));
   if (bin.length !== CIDV1_RAW_BYTES || !constantTimeEqual(bin.subarray(0, 4), CIDV1_RAW_PREFIX)) {
@@ -313,7 +458,7 @@ export function verifyRawCidV1Bytes(blockBytes, { expectedCidBin = null, expecte
     }
   }
   if (expectedMultibaseCid) {
-    const clean = String(expectedMultibaseCid).trim().replace(/^ipfs:\/\//i, "").replace(/^\/ipfs\//i, "");
+    const clean = stripIpfsPrefix(expectedMultibaseCid);
     const decoded = cidMultibaseToBin(clean);
     if (!constantTimeEqual(computed.cidBin, decoded) || clean !== computed.multibaseCid) {
       throw new Error("ipfs_cidv1_raw_multibase_mismatch");
@@ -535,7 +680,7 @@ export function deriveXWingWrapKekBytes({
   if (aad.length !== 32) throw new Error("aad_context_must_be_32_bytes");
   if (kid.length !== 32) throw new Error("recipient_key_id_must_be_32_bytes");
   const info = concatUint8Arrays([textEncoder.encode(`${kdfInfo || DOMAIN_XWING_WRAP_INFO}\0`), kid]);
-  return hkdf(sha256, ss, aad, info, 32);
+  return hkdfSha256Pure(ss, aad, info, 32);
 }
 
 export function computeKeyBindingPreimageBytes({
