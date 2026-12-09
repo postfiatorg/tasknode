@@ -4,7 +4,15 @@ import { query } from "./db/pool.js";
 import { getTaskDetail } from "./repositories/tasks.js";
 import { resolveTasknodeEncryptionKey } from "./context-publish.js";
 import { signTaskTransition } from "./task-transition-signatures.js";
-import { assertVerifiedFastPayReceipt, isFastPayPayoutsEnabled, isL1Address } from "./l1/fastpay-payout.js";
+import {
+  DEFAULT_FASTPAY_CHAIN_ID,
+  assertVerifiedFastPayReceipt,
+  isFastPayPayoutsEnabled,
+  isL1Address,
+  isL1OnlyMode,
+  signFastPayRewardTransition,
+} from "./l1/fastpay-payout.js";
+import { resolveFastPayRecipient } from "./l1/fastpay-config.js";
 import {
   agentDecisionsEnabled,
   boardForTask,
@@ -385,7 +393,32 @@ export async function processVerificationResponse(row, {
   parkClaim = clearWorkerClaim,
   fastpayDriver = null,
   env = process.env,
+  deps = {},
 } = {}) {
+  const {
+    getTaskDetailFn = getTaskDetail,
+    networkTaskRewardBadgePolicyFn = networkTaskRewardBadgePolicy,
+    acquireReviewPublicationLockFn = acquireReviewPublicationLock,
+    releaseReviewPublicationLockFn = releaseReviewPublicationLock,
+    callOpenAiJsonFn = callOpenAiJson,
+    assertNotBlacklistedFn = assertNotBlacklisted,
+    assertMergedPrForPaymentFn = assertMergedPrForPayment,
+    claimRewardPaymentGuardFn = claimRewardPaymentGuard,
+    updateRewardPaymentGuardFn = updateRewardPaymentGuard,
+    markRewardPaymentSubmittedFn = markRewardPaymentSubmitted,
+    markRewardPaymentRetryWaitFn = markRewardPaymentRetryWait,
+    markRewardPaymentSubmitUnknownFn = markRewardPaymentSubmitUnknown,
+    directWriteReviewTransitionFn = directWriteReviewTransition,
+    markReviewPublicationPublishedFn = markReviewPublicationPublished,
+    markReviewPublicationRetryWaitFn = markReviewPublicationRetryWait,
+    markReviewPublicationErrorFn = markReviewPublicationError,
+    markWorkerPublishedFn = markWorkerPublished,
+    syncTaskWalletsFn = syncTaskWallets,
+    publishAuthorityPointerFn = publishAuthorityPointer,
+    agentDecisionsEnabledFn = agentDecisionsEnabled,
+    getLinkedL1WalletFn = undefined,
+    findLinkedL1WalletOwnerFn = undefined,
+  } = deps;
   const workerName = "reward_scoring";
   if (String(row.task_id).startsWith("task_reinstate_")) return { ok: true, skipped: true, reason: "unpaid_reinstatement" };
   // Blacklisted accounts are never paid. Check before any wallet sync, evidence
@@ -401,26 +434,57 @@ export async function processVerificationResponse(row, {
     logger.info?.("task_reward_scoring_parked_blacklisted", { taskId: row.task_id, reasonCode: blacklisted.reason_code || "" });
     return { ok: true, taskId: row.task_id, skipped: true, reason: "account_blacklisted_parked" };
   }
-  const tasknodeKey = await resolveTasknodeEncryptionKey(process.env, { checkOnchain: true });
-  if (!tasknodeKey?.publicKey) throw new Error("tasknode_encryption_key_missing");
-  const authorityWallet = walletFromSeed(authoritySeed(), "task_authority_seed_missing");
-  const rewardWallet = walletFromSeed(rewardSeed(), "task_reward_seed_missing");
-  const preflightPaymentGuard = rewardPaymentGuard(row.metadata_json);
-  if (rewardPaymentGuardCanSkipPreflightSync(preflightPaymentGuard)) {
-    logger.info?.("task_reward_pre_submit_retry_sync_skipped", {
-      taskId: row.task_id,
-      reason: "prior_attempt_definitely_not_submitted",
-    });
-  } else {
-    await syncTaskWallets({
-      accountId: row.account_id,
-      subjectWallet: row.subject_wallet,
-      authorityWallet: authorityWallet.classicAddress,
-      allocationWallet: rewardWallet.classicAddress,
-      taskId: row.task_id,
-    });
+  const l1Only = isL1OnlyMode(env);
+  const fastpayEnabled = isFastPayPayoutsEnabled(env);
+  const fastpayRecipient = (fastpayEnabled || l1Only)
+    ? await resolveFastPayRecipient({
+        row,
+        accountId: row.account_id,
+        walletAddress: row.subject_wallet,
+        chainId: fastpayDriver?.chainId || DEFAULT_FASTPAY_CHAIN_ID,
+        env,
+        ...(getLinkedL1WalletFn ? { getLinkedL1WalletFn } : {}),
+        ...(findLinkedL1WalletOwnerFn ? { findLinkedL1WalletOwnerFn } : {}),
+      })
+    : { recipientAccount: "", recipientPubkeyHex: "", recipientXWingPublicKey: null, serviceXWingPublicKey: null };
+  const useFastPay = Boolean(
+    fastpayEnabled &&
+    fastpayDriver &&
+    isL1Address(fastpayRecipient.recipientAccount)
+  );
+  if (l1Only && !useFastPay) {
+    const err = new Error(!fastpayDriver ? "fastpay_driver_required_in_l1_only_mode" : "fastpay_l1_recipient_wallet_required");
+    err.submissionAttempted = false;
+    throw err;
   }
-  const detail = await getTaskDetail({
+  let tasknodeKey = null;
+  let authorityWallet = null;
+  let rewardWallet = null;
+  if (!useFastPay) {
+    tasknodeKey = await resolveTasknodeEncryptionKey(env, { checkOnchain: true });
+    if (!tasknodeKey?.publicKey) throw new Error("tasknode_encryption_key_missing");
+    authorityWallet = walletFromSeed(authoritySeed(env), "task_authority_seed_missing");
+    rewardWallet = walletFromSeed(rewardSeed(env), "task_reward_seed_missing");
+    const preflightPaymentGuard = rewardPaymentGuard(row.metadata_json);
+    if (rewardPaymentGuardCanSkipPreflightSync(preflightPaymentGuard)) {
+      logger.info?.("task_reward_pre_submit_retry_sync_skipped", {
+        taskId: row.task_id,
+        reason: "prior_attempt_definitely_not_submitted",
+      });
+    } else {
+      await syncTaskWalletsFn({
+        accountId: row.account_id,
+        subjectWallet: row.subject_wallet,
+        authorityWallet: authorityWallet.classicAddress,
+        allocationWallet: rewardWallet.classicAddress,
+        taskId: row.task_id,
+      });
+    }
+  }
+  const authorityWalletAddress = authorityWallet?.classicAddress || fastpayDriver?.senderAccount || "";
+  const rewardWalletAddress = rewardWallet?.classicAddress || fastpayDriver?.senderAccount || "";
+  const effectiveAuthorityWallet = authorityWallet || { classicAddress: authorityWalletAddress };
+  const detail = await getTaskDetailFn({
     accountId: row.account_id,
     walletAddress: row.subject_wallet,
     taskId: row.task_id,
@@ -436,7 +500,7 @@ export async function processVerificationResponse(row, {
   const existingRewardReview = existingRewardReviewEvent(detail);
   if (existingRewardReview) {
     const publishedRef = timelineEventPublishedRef(existingRewardReview);
-    await markWorkerPublished({
+    await markWorkerPublishedFn({
       taskId: row.task_id,
       workerName,
       published: publishedRef,
@@ -450,13 +514,15 @@ export async function processVerificationResponse(row, {
 
   const existingPaymentGuard = rewardPaymentGuard(row.metadata_json);
   if (rewardPaymentGuardBlocksRetry(existingPaymentGuard)) {
-    await syncTaskWallets({
-      accountId: row.account_id,
-      subjectWallet: row.subject_wallet,
-      authorityWallet: authorityWallet.classicAddress,
-      allocationWallet: rewardWallet.classicAddress,
-    });
-    const refreshedDetail = await getTaskDetail({
+    if (!useFastPay) {
+      await syncTaskWalletsFn({
+        accountId: row.account_id,
+        subjectWallet: row.subject_wallet,
+        authorityWallet: authorityWallet.classicAddress,
+        allocationWallet: rewardWallet.classicAddress,
+      });
+    }
+    const refreshedDetail = await getTaskDetailFn({
       accountId: row.account_id,
       walletAddress: row.subject_wallet,
       taskId: row.task_id,
@@ -464,7 +530,7 @@ export async function processVerificationResponse(row, {
     const refreshedRewardReview = existingRewardReviewEvent(refreshedDetail);
     if (refreshedRewardReview) {
       const publishedRef = timelineEventPublishedRef(refreshedRewardReview);
-      await markWorkerPublished({ taskId: row.task_id, workerName, published: publishedRef });
+      await markWorkerPublishedFn({ taskId: row.task_id, workerName, published: publishedRef });
       logger.info?.("task_reward_already_indexed_after_guard_sync", {
         taskId: row.task_id,
         txHash: publishedRef.txHash,
@@ -487,19 +553,19 @@ export async function processVerificationResponse(row, {
       verification: processedVerification,
     });
     const offerPft = Number(taskOffer?.reward_offer?.amount_estimate_pft || row.reward_offer_pft || 0);
-    const badgePolicy = await networkTaskRewardBadgePolicy(row).catch(() => ({}));
+    const badgePolicy = await networkTaskRewardBadgePolicyFn(row).catch(() => ({}));
 
     // Board Manager v2: network-task rewards are decided by the board agent
     // and re-clamped here at publication. Without a pending decision the
     // task waits; model auto-scoring only applies to non-board tasks.
-    const agentBoardId = agentDecisionsEnabled()
+    const agentBoardId = agentDecisionsEnabledFn()
       ? await boardForTask(row.task_id).catch(() => "")
       : "";
     const agentReviewDecision = agentBoardId
       ? await pendingAgentDecision({ taskId: row.task_id, kind: "review" })
       : null;
     if (agentBoardId && !agentReviewDecision) {
-      await clearWorkerClaim({
+      await parkClaim({
         taskId: row.task_id,
         workerName,
         error: "awaiting_agent_review_decision",
@@ -530,10 +596,10 @@ export async function processVerificationResponse(row, {
         initialSubmission,
         verificationResponse,
         discordEvidence,
-        authorityWallet,
+        authorityWallet: effectiveAuthorityWallet,
         logger,
       });
-      await clearWorkerClaim({
+      await parkClaim({
         taskId: row.task_id,
         workerName,
         error: "discord_announcement_evidence_missing",
@@ -547,7 +613,7 @@ export async function processVerificationResponse(row, {
       };
     }
 
-    publicationLock = await acquireReviewPublicationLock({
+    publicationLock = await acquireReviewPublicationLockFn({
       taskId: row.task_id,
       workerName,
       metadata: {
@@ -559,7 +625,7 @@ export async function processVerificationResponse(row, {
     if (!publicationLock.acquired) {
       const publishedRef = publicationLockPublishedRef(publicationLock.row);
       if (publishedRef) {
-        await markWorkerPublished({ taskId: row.task_id, workerName, published: publishedRef });
+        await markWorkerPublishedFn({ taskId: row.task_id, workerName, published: publishedRef });
       }
       logger.info?.("task_reward_scoring_publication_lock_exists", {
         taskId: row.task_id,
@@ -606,7 +672,7 @@ export async function processVerificationResponse(row, {
         },
       };
     } else {
-      const scoring = await callOpenAiJson({
+      const scoring = await callOpenAiJsonFn({
         promptPath: REWARD_PROMPT_PATH,
         promptVersion: REWARD_PROMPT_VERSION,
         responseFormat: rewardResponseFormat,
@@ -648,10 +714,10 @@ export async function processVerificationResponse(row, {
       initialSubmission,
       verificationRequest,
       verificationResponse,
-      authorityWalletAddress: authorityWallet.classicAddress,
-      rewardWalletAddress: rewardWallet.classicAddress,
+      authorityWalletAddress,
+      rewardWalletAddress,
     });
-    const prePublishDetail = await getTaskDetail({
+    const prePublishDetail = await getTaskDetailFn({
       accountId: row.account_id,
       walletAddress: row.subject_wallet,
       taskId: row.task_id,
@@ -659,13 +725,13 @@ export async function processVerificationResponse(row, {
     const preExistingRewardReview = existingRewardReviewEvent(prePublishDetail);
     if (preExistingRewardReview) {
       const publishedRef = timelineEventPublishedRef(preExistingRewardReview);
-      await markReviewPublicationPublished({
+      await markReviewPublicationPublishedFn({
         taskId: row.task_id,
         workerName,
         published: publishedRef,
         metadata: { source: "existing_indexed_event" },
       });
-      await markWorkerPublished({
+      await markWorkerPublishedFn({
         taskId: row.task_id,
         workerName,
         published: publishedRef,
@@ -677,12 +743,26 @@ export async function processVerificationResponse(row, {
       return { ok: true, taskId: row.task_id, skipped: true, reason: "reward_already_indexed_before_publish" };
     }
 
-    const rewardSignature = signTaskTransition({
-      payload: baseRewardPayload,
-      signerWallet: rewardWallet,
-      role: "pf_reward_authority",
-      transition: "rewarded",
-    });
+    const rewardSignature = rewardWallet
+      ? signTaskTransition({
+          payload: baseRewardPayload,
+          signerWallet: rewardWallet,
+          role: "pf_reward_authority",
+          transition: "rewarded",
+        })
+      : typeof fastpayDriver?.signTransition === "function"
+        ? fastpayDriver.signTransition({
+            payload: baseRewardPayload,
+            role: "pf_reward_authority",
+            transition: "rewarded",
+          })
+        : signFastPayRewardTransition({
+            payload: baseRewardPayload,
+            role: "pf_reward_authority",
+            transition: "rewarded",
+            payoutAccount: rewardWalletAddress,
+            keyEpoch: fastpayDriver?.keyEpoch || 1,
+          });
     const rewardPayload = attachRewardForensics({
       detail: prePublishDetail,
       rewardPayload: baseRewardPayload,
@@ -692,12 +772,12 @@ export async function processVerificationResponse(row, {
     const rewardForensicDigest = `sha256:${sha256(rewardPayload.reward_forensics || {})}`;
 
     // Blacklisted accounts are never paid (value accountability policy).
-    await assertNotBlacklisted({ accountId: row.account_id, walletAddress: row.subject_wallet, action: "reward" });
+    await assertNotBlacklistedFn({ accountId: row.account_id, walletAddress: row.subject_wallet, action: "reward" });
     // Network tasks pay only for a PR merged into the default branch. A reject
     // (zero economic reward) pays nothing, so it must publish without a merged
     // PR; asserting here used to leave rejects retrying forever as "pending".
-    if (economicRewardPft > 0) await assertMergedPrForPayment({ taskId: row.task_id });
-    const paymentGuard = await claimRewardPaymentGuard({
+    if (economicRewardPft > 0) await assertMergedPrForPaymentFn({ taskId: row.task_id });
+    const paymentGuard = await claimRewardPaymentGuardFn({
       taskId: row.task_id,
       rewardPayload,
       rewardPft: economicRewardPft,
@@ -707,29 +787,31 @@ export async function processVerificationResponse(row, {
     }
 
     publicationAttempted = true;
-    const useFastPay = Boolean(
-      isFastPayPayoutsEnabled(env) &&
-      fastpayDriver &&
-      isL1Address(row.l1_recipient_account || row.subject_wallet)
-    );
     if (useFastPay) {
       const fastpayReceipt = await fastpayDriver.executePayout({
         payoutId: row.task_id,
         taskId: row.task_id,
-        recipientAccount: row.l1_recipient_account || row.subject_wallet,
-        recipientPubkeyHex: row.l1_recipient_pubkey_hex || "",
-        recipientXWingPublicKey: row.recipient_xwing_public_key,
-        serviceXWingPublicKey: row.service_xwing_public_key || null,
+        recipientAccount: fastpayRecipient.recipientAccount,
+        recipientPubkeyHex: fastpayRecipient.recipientPubkeyHex,
+        recipientXWingPublicKey: fastpayRecipient.recipientXWingPublicKey,
+        serviceXWingPublicKey: fastpayRecipient.serviceXWingPublicKey || null,
         amountAtoms: rewardAmountDrops,
         summary: score.reason || "Task Node reward payout",
-        onPrepared: ({ orderHash, lockId }) => updateRewardPaymentGuard({
+        onPrepared: ({ orderHash, lockId, cid }) => updateRewardPaymentGuardFn({
           taskId: row.task_id,
-          patch: { lane: "fastpay", order_hash: orderHash, fastpay_lock_id: lockId },
+          patch: {
+            lane: "fastpay",
+            order_hash: orderHash,
+            fastpay_lock_id: lockId,
+            cid: cid || "",
+            recipient_account: fastpayRecipient.recipientAccount,
+            amount_atoms: rewardAmountDrops,
+          },
         }),
       });
       // Paid only on a verified certificate (or a validated fallback); anything else is submit_unknown.
       assertVerifiedFastPayReceipt(fastpayReceipt);
-      await updateRewardPaymentGuard({
+      await updateRewardPaymentGuardFn({
         taskId: row.task_id,
         patch: {
           lane: fastpayReceipt.lane,
@@ -751,7 +833,7 @@ export async function processVerificationResponse(row, {
         engineResult: fastpayReceipt.lane === "fastpay" ? "fastpay_certified" : "consensus_validated",
       };
     } else {
-      reward = await publishAuthorityPointer({
+      reward = await publishAuthorityPointerFn({
         payload: rewardPayload,
         contentKind: "REWARD",
         destination: row.subject_wallet,
@@ -760,11 +842,11 @@ export async function processVerificationResponse(row, {
         tasknodeKey,
         accountId: row.account_id,
         amountDrops: rewardAmountDrops,
-        onPrepared: (transactionReceipt) => updateRewardPaymentGuard({ taskId: row.task_id, patch: { transaction_receipt: transactionReceipt } }),
+        onPrepared: (transactionReceipt) => updateRewardPaymentGuardFn({ taskId: row.task_id, patch: { transaction_receipt: transactionReceipt } }),
       });
     }
-    await markRewardPaymentSubmitted({ taskId: row.task_id, reward });
-    const recordedReward = await directWriteReviewTransition({
+    await markRewardPaymentSubmittedFn({ taskId: row.task_id, reward });
+    const recordedReward = await directWriteReviewTransitionFn({
       row,
       transition: "rewarded",
       payload: {
@@ -802,7 +884,7 @@ export async function processVerificationResponse(row, {
       directWriteTxHash: recordedReward.event.sourceTxHash,
       directWriteCid: recordedReward.event.sourceCid,
     };
-    await markReviewPublicationPublished({
+    await markReviewPublicationPublishedFn({
       taskId: row.task_id,
       workerName,
       published: publishedRef,
@@ -820,7 +902,7 @@ export async function processVerificationResponse(row, {
         terminal_schema: "pf.reward.v1",
       },
     });
-    await markWorkerPublished({ taskId: row.task_id, workerName, published: publishedRef });
+    await markWorkerPublishedFn({ taskId: row.task_id, workerName, published: publishedRef });
     logger.info?.("task_reward_outcome_published_and_direct_written", {
       taskId: row.task_id,
       rewardTxHash: reward.txHash,
@@ -845,7 +927,7 @@ export async function processVerificationResponse(row, {
   } catch (error) {
     if (publicationAttempted) {
       if (submissionDefinitelyNotAttempted(error)) {
-        const retry = await markReviewPublicationRetryWait({
+        const retry = await markReviewPublicationRetryWaitFn({
           taskId: row.task_id,
           workerName,
           error: error?.message || String(error),
@@ -854,13 +936,13 @@ export async function processVerificationResponse(row, {
             submission_stage: safeText(error?.submissionStage, 80),
           },
         }).catch(() => null);
-        await markRewardPaymentRetryWait({
+        await markRewardPaymentRetryWaitFn({
           taskId: row.task_id,
           error: error?.message || error,
           retryAfter: retry?.retryAfter || "",
         }).catch(() => null);
       } else {
-        await markReviewPublicationError({
+        await markReviewPublicationErrorFn({
           taskId: row.task_id,
           workerName,
           error: error?.message || String(error),
@@ -872,13 +954,13 @@ export async function processVerificationResponse(row, {
             reward_cid: reward?.cid || "",
           },
         }).catch(() => null);
-        await markRewardPaymentSubmitUnknown({
+        await markRewardPaymentSubmitUnknownFn({
           taskId: row.task_id,
           error: error?.message || error,
         }).catch(() => null);
       }
     } else if (publicationLock?.acquired) {
-      await releaseReviewPublicationLock({ taskId: row.task_id, workerName }).catch(() => null);
+      await releaseReviewPublicationLockFn({ taskId: row.task_id, workerName }).catch(() => null);
     }
     throw error;
   }

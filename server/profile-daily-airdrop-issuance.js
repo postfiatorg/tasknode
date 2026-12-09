@@ -23,6 +23,13 @@ import {
   dailyAirdropPftToDrops as pftToDrops,
   stableDailyAirdropJson as stableJson,
 } from "./profile-daily-airdrop-payload.js";
+import {
+  isFastPayAirdropRow,
+  issueDailyAirdropViaFastPay,
+  reconcileDailyAirdropViaFastPay,
+  resolveDailyAirdropFastPayDriver,
+  shouldUseDailyAirdropFastPay,
+} from "./l1/fastpay-daily-airdrop.js";
 
 export {
   dailyAirdropIssuanceBlocksRetry,
@@ -73,10 +80,12 @@ export async function claimDailyAirdropIssuanceForPublish({
   runId = "",
   allowDryRunPromotion = false,
   expectedRecoveryDigest = "",
+  fastpayDriver = undefined,
+  env = process.env,
 } = {}) {
   const normalizedAccount = safeText(accountId, 180);
   if (!normalizedAccount) throw new Error("daily_airdrop_account_required");
-  const rewardWallet = walletFromSeed(rewardSeed(), "daily_airdrop_reward_seed_missing");
+  const activeFastPayDriver = resolveDailyAirdropFastPayDriver({ fastpayDriver, env });
   return transaction(async (client) => {
     const runResult = await client.query(
       `SELECT *
@@ -100,8 +109,16 @@ export async function claimDailyAirdropIssuanceForPublish({
     }
     const amountPft = Number(run.daily_airdrop_pft || 0);
     if (!Number.isFinite(amountPft) || amountPft <= 0) throw new Error("daily_airdrop_amount_not_positive");
-    const recipientWallet = safeText(run.input_snapshot?.airdrop_recipient?.wallet_address, 120);
+    const recipientWallet = safeText(
+      run.input_snapshot?.airdrop_recipient?.wallet_address || run.input_snapshot?.airdrop_recipient?.l1_address,
+      120
+    );
     if (!recipientWallet) throw new Error("daily_airdrop_recipient_missing");
+    const useFastPay = shouldUseDailyAirdropFastPay({ recipientWallet, fastpayDriver: activeFastPayDriver, env });
+    if (useFastPay && !activeFastPayDriver) throw new Error("daily_airdrop_fastpay_driver_required");
+    const rewardWallet = useFastPay
+      ? { classicAddress: activeFastPayDriver.senderAccount, isFastPay: true }
+      : walletFromSeed(rewardSeed(env), "daily_airdrop_reward_seed_missing");
     const submittedConflict = await client.query(
       `SELECT id
          FROM profile_daily_airdrop_issuances
@@ -706,13 +723,10 @@ async function dailyAirdropReconcileSyncWatermarks({
   };
 }
 
-export async function reconcileDailyAirdropIssuance({
-  runId = "",
-  issuanceId = "",
-  allowDemote = false,
-  forceDemoteStaleSync = false,
-  fetchImpl = fetch,
-} = {}, { syncWallets = dailyAirdropReconcileSyncWatermarks } = {}) {
+export async function reconcileDailyAirdropIssuance(
+  { runId = "", issuanceId = "", allowDemote = false, forceDemoteStaleSync = false, fetchImpl = fetch, env = process.env } = {},
+  { syncWallets = dailyAirdropReconcileSyncWatermarks, queryFastPayOrder = null, verifyFastPayCertificate = undefined } = {}
+) {
   const runFilter = safeText(runId, 120);
   const issueFilter = safeText(issuanceId, 120);
   if (!runFilter && !issueFilter) throw new Error("daily_airdrop_reconcile_target_required");
@@ -729,8 +743,21 @@ export async function reconcileDailyAirdropIssuance({
   const row = target.rows[0] || null;
   if (!row) throw new Error("daily_airdrop_issuance_missing");
   const status = normalizeDailyAirdropIssuanceStatus(row);
-  if (status === "submitted") {
-    return { ok: true, alreadySubmitted: true, issuance: normalizeIssuance(row) };
+  if (status === "submitted") return { ok: true, alreadySubmitted: true, issuance: normalizeIssuance(row) };
+  if (isFastPayAirdropRow(row, env)) {
+    return reconcileDailyAirdropViaFastPay({
+      row,
+      status,
+      env,
+      queryFastPayOrder,
+      ...(verifyFastPayCertificate ? { verifyFastPayCertificate } : {}),
+      markIssuanceSubmitted,
+      updateReconciliationJson: (id, reconciliation) => query(
+        "UPDATE profile_daily_airdrop_issuances SET reconciliation_json = $2::jsonb, reconciled_at = now(), updated_at = now() WHERE id = $1",
+        [id, JSON.stringify(reconciliation)]
+      ),
+      normalizeIssuance,
+    });
   }
   const amountDrops = safeText(row.amount_drops, 80);
   const sourceWallet = safeText(row.source_wallet, 120);
@@ -850,15 +877,24 @@ export async function reconcileDailyAirdropIssuance({
   return { ok: true, found: false, status, issuance: normalizeIssuance(row), reconciliation, syncWatermarks };
 }
 
-export async function issueLatestDailyAirdrop({ accountId, runId = "", allowDryRunPromotion = false, expectedRecoveryDigest = "" } = {}) {
-  const claim = await claimDailyAirdropIssuanceForPublish({ accountId, runId, allowDryRunPromotion, expectedRecoveryDigest });
+export async function issueLatestDailyAirdrop({
+  accountId,
+  runId = "",
+  allowDryRunPromotion = false,
+  expectedRecoveryDigest = "",
+  fastpayDriver = undefined,
+  env = process.env,
+  deps = {},
+} = {}) {
+  const activeFastPayDriver = resolveDailyAirdropFastPayDriver({ fastpayDriver, env });
+  const claimFn = deps.claimIssuance || claimDailyAirdropIssuanceForPublish;
+  const submittingFn = deps.markIssuanceSubmitting || markIssuanceSubmitting;
+  const submittedFn = deps.markIssuanceSubmitted || markIssuanceSubmitted;
+  const failureFn = deps.markFailure || markDailyAirdropIssuancePublishFailure;
+  const observabilityFn = deps.recordObservability || recordUserObservabilityEvent;
+  const claim = await claimFn({ accountId, runId, allowDryRunPromotion, expectedRecoveryDigest, fastpayDriver: activeFastPayDriver, env });
   if (claim.alreadySubmitted) {
-    return {
-      ok: true,
-      alreadySubmitted: true,
-      runId: claim.run.id,
-      issuance: normalizeIssuance(claim.issuance),
-    };
+    return { ok: true, alreadySubmitted: true, runId: claim.run.id, issuance: normalizeIssuance(claim.issuance) };
   }
 
   const amountPft = Number(claim.issuance.amount_pft || 0);
@@ -873,85 +909,40 @@ export async function issueLatestDailyAirdrop({ accountId, runId = "", allowDryR
 
   let submissionAttempted = false;
   try {
-    const tasknodeKey = await resolveTasknodeEncryptionKey(process.env, { checkOnchain: true });
+    const useFastPay = Boolean(
+      claim.rewardWallet?.isFastPay || shouldUseDailyAirdropFastPay({ recipientWallet, fastpayDriver: activeFastPayDriver, env })
+    );
+    if (useFastPay) {
+      return await issueDailyAirdropViaFastPay({
+        claim, accountId, amountPft, recipientWallet, payload, fastpayDriver: activeFastPayDriver, env,
+        markIssuanceSubmitting: submittingFn, markIssuanceSubmitted: submittedFn,
+        recordUserObservabilityEvent: observabilityFn, pftToDrops, sha256,
+        getLinkedL1WalletFn: deps.getLinkedL1WalletFn, findLinkedL1WalletOwnerFn: deps.findLinkedL1WalletOwnerFn,
+      });
+    }
+    const tasknodeKey = await resolveTasknodeEncryptionKey(env, { checkOnchain: true });
     if (!tasknodeKey?.publicKey) throw new Error("tasknode_encryption_key_missing");
-    const recipientPublicKeys = await taskPayloadRecipientPublicKeys({
-      tasknodeKey,
-      accountId,
-      walletAddress: recipientWallet,
-    });
-    const encryptedPayload = await encryptTasknodePayload({
-      plaintext: stableJson(payload),
-      recipientPublicKeys,
-    });
+    const recipientPublicKeys = await taskPayloadRecipientPublicKeys({ tasknodeKey, accountId, walletAddress: recipientWallet });
+    const encryptedPayload = await encryptTasknodePayload({ plaintext: stableJson(payload), recipientPublicKeys });
     const pin = await pinContextIpfsJson({
       payload: encryptedPayload,
       name: `tasknode-pf-daily-airdrop-v1-${claim.run.id}`,
-      keyvalues: {
-        app: "tasknodeofficial",
-        content_kind: "REWARD",
-        schema: payload.schema,
-        account_id: claim.run.account_id,
-        run_id: claim.run.id,
-        recipient_wallet: recipientWallet,
-      },
+      keyvalues: { app: "tasknodeofficial", content_kind: "REWARD", schema: payload.schema, account_id: claim.run.account_id, run_id: claim.run.id, recipient_wallet: recipientWallet },
     });
-    const pointerMemo = buildPftPointerMemo({
-      cid: pin.cid,
-      kind: "REWARD",
-      schema: AIRDROP_POINTER_SCHEMA,
-      flags: POINTER_FLAGS.encrypted,
-      contextId: claim.run.id,
-    });
-    const prepared = await preparePftPointerTransaction({
-      account: claim.rewardWallet.classicAddress,
-      destination: recipientWallet,
-      pointerMemo,
-      amountDrops: pftToDrops(amountPft),
-    });
+    const pointerMemo = buildPftPointerMemo({ cid: pin.cid, kind: "REWARD", schema: AIRDROP_POINTER_SCHEMA, flags: POINTER_FLAGS.encrypted, contextId: claim.run.id });
+    const prepared = await preparePftPointerTransaction({ account: claim.rewardWallet.classicAddress, destination: recipientWallet, pointerMemo, amountDrops: pftToDrops(amountPft) });
     const signed = claim.rewardWallet.sign(prepared.txJson);
     const signedTxHash = safeText(signed.hash || signed.tx_hash || "", 120);
-    await markIssuanceSubmitting({
-      issuanceId: claim.issuance.id,
-      signedTxHash,
-      attemptCount: claim.issuance.attempt_count,
-      cid: pin.cid,
-      digest: `sha256:${pin.sha256}`,
-    });
+    await submittingFn({ issuanceId: claim.issuance.id, signedTxHash, attemptCount: claim.issuance.attempt_count, cid: pin.cid, digest: `sha256:${pin.sha256}` });
     submissionAttempted = true;
-    const submitted = await submitSignedPftTransaction({
-      signedTxBlob: signed.tx_blob,
-      expectedAccount: claim.rewardWallet.classicAddress,
-      expectedDestination: recipientWallet,
-      expectedAmountDrops: pftToDrops(amountPft),
-    });
-    const issuance = await markIssuanceSubmitted({
-      issuanceId: claim.issuance.id,
-      cid: pin.cid,
-      digest: `sha256:${pin.sha256}`,
-      txHash: submitted.txHash,
-      ledgerIndex: submitted.ledgerIndex,
-    });
+    const submitted = await submitSignedPftTransaction({ signedTxBlob: signed.tx_blob, expectedAccount: claim.rewardWallet.classicAddress, expectedDestination: recipientWallet, expectedAmountDrops: pftToDrops(amountPft) });
+    const issuance = await submittedFn({ issuanceId: claim.issuance.id, cid: pin.cid, digest: `sha256:${pin.sha256}`, txHash: submitted.txHash, ledgerIndex: submitted.ledgerIndex });
     await Promise.all([
-      syncPftlWalletTransactions({
-        walletAddress: claim.rewardWallet.classicAddress,
-        accountId: claim.run.account_id,
-        role: "daily_airdrop_reward",
-        limit: 80,
-        maxPages: 1,
-        syncKind: "daily_airdrop_issuance",
-      }),
-      syncPftlWalletTransactions({
-        walletAddress: recipientWallet,
-        accountId: claim.run.account_id,
-        role: "user",
-        limit: 80,
-        maxPages: 1,
-        syncKind: "daily_airdrop_issuance",
-      }),
+      syncPftlWalletTransactions({ walletAddress: claim.rewardWallet.classicAddress, accountId: claim.run.account_id, role: "daily_airdrop_reward", limit: 80, maxPages: 1, syncKind: "daily_airdrop_issuance" }),
+      syncPftlWalletTransactions({ walletAddress: recipientWallet, accountId: claim.run.account_id, role: "user", limit: 80, maxPages: 1, syncKind: "daily_airdrop_issuance" }),
     ]).catch(() => null);
     await runPftlCacheReducerOnce({ batchLimit: 20 }).catch(() => null);
-    await recordUserObservabilityEvent({
+    await observabilityFn({
       eventType: "user.profile.daily_airdrop_issued",
       accountId: claim.run.account_id || accountId,
       walletAddress: recipientWallet,
@@ -962,32 +953,13 @@ export async function issueLatestDailyAirdrop({ accountId, runId = "", allowDryR
       sourceRoute: "server/profile-daily-airdrop-issuance.js::issueLatestDailyAirdrop",
       resultStatus: "submitted",
       reasonCode: "daily_airdrop_issuance",
-      metadata: {
-        runId: claim.run.id,
-        issuanceId: claim.issuance.id,
-        sourceWallet: claim.rewardWallet.classicAddress,
-        payloadDigest: `sha256:${pin.sha256}`,
-        ledgerIndex: submitted.ledgerIndex || null,
-        alreadySubmitted: false,
-      },
-      metrics: {
-        amountPft,
-      },
+      metadata: { runId: claim.run.id, issuanceId: claim.issuance.id, sourceWallet: claim.rewardWallet.classicAddress, payloadDigest: `sha256:${pin.sha256}`, ledgerIndex: submitted.ledgerIndex || null, alreadySubmitted: false },
+      metrics: { amountPft },
     }).catch(() => {});
-    return {
-      ok: true,
-      alreadySubmitted: false,
-      runId: claim.run.id,
-      issuance,
-      payload,
-    };
+    return { ok: true, alreadySubmitted: false, runId: claim.run.id, issuance, payload };
   } catch (error) {
-    await markDailyAirdropIssuancePublishFailure({
-      issuanceId: claim.issuance.id,
-      error,
-      submissionAttempted,
-      attemptCount: claim.issuance.attempt_count,
-    }).catch(() => null);
+    const attempted = submissionAttempted || error?.submissionAttempted === true;
+    await failureFn({ issuanceId: claim.issuance.id, error, submissionAttempted: attempted, attemptCount: claim.issuance.attempt_count }).catch(() => null);
     throw error;
   }
 }

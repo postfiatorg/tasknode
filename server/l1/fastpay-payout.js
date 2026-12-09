@@ -1,4 +1,3 @@
-import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import {
   BODY_ENCODING,
   CONTENT_KIND,
@@ -6,189 +5,50 @@ import {
   POINTER_FLAG,
   POINTER_TARGET,
   SCHEMA_ID,
+  SIGNATURE_ALGORITHM,
   TASK_REWARD_BADGE_LABEL,
   VISIBILITY,
-  addressFromPublicKey,
   buildFastPayPointerMemo,
   decodeAnyPointerMemo,
   decodeRewardNotice,
   encodeRewardNotice,
   encryptPrivateEnvelope,
-  hashHexDomain,
+  isLowerHexString,
   verifyEnvelopeRaw,
 } from "./message-protocol.js";
+import { pinRawCidv1Block } from "../context-ipfs.js";
+import {
+  DEFAULT_FASTPAY_CHAIN_ID,
+  FASTPAY_OPTION_D_MAX_INPUTS,
+  FASTPAY_ORDER_RECOVERY_SCHEMA_V1,
+  OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
+  OWNED_NATIVE_ASSET,
+  PFT_ATOMS_PER_PFT,
+  assertDurableFastPayStore,
+  fastpayMinimumFeeAtoms,
+  fastpayTransferLockIdV1,
+  fastpayTransferOrderDigestV3,
+  isFastPayConsensusFallbackEnabled,
+  isFastPayPayoutsEnabled,
+  isHexOfLength,
+  isL1Address,
+  isLowerHexOfLength,
+  isOptionDAddress,
+  ownedTransferV3SigningBytes,
+  resolveFastPaySigner,
+  safeText,
+  signFastPayRewardTransition,
+  signOwnedTransferOrderV3,
+  validateFastPayCommitteeBounds,
+  validateFastPayOrderBounds,
+  verifyOwnedTransferV3Signature,
+} from "./fastpay-order.js";
 
-export const FASTPAY_TRANSFER_ORDER_DOMAIN = "postfiat.fastpay.transfer-order.v3";
-export const FASTPAY_LOCK_ID_DOMAIN_V1 = "postfiat.fastpay.lock-id.v1";
-export const FASTPAY_ORDER_RECOVERY_SCHEMA_V1 = "postfiat-fastpay-order-recovery-v1";
-export const OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2 = "postfiat-owned-certificate-domain-v2";
-export const OWNED_TRANSFER_CONTEXT_V3 = "postfiat-l1-v2/owned-transfer/v3";
-export const OWNED_NATIVE_ASSET = "PFT";
-export const FASTPAY_MIN_BASE_FEE_ATOMS = 25n;
-export const FASTPAY_FEE_BYTE_QUANTUM = 512n;
-export const FASTPAY_FEE_PER_BYTE_QUANTUM_ATOMS = 1n;
-export const FASTPAY_FEE_PER_NEW_OBJECT_ATOMS = 1_000n;
-export const FASTPAY_FEE_PER_INPUT_ATOMS = 1n;
-export const PFT_ATOMS_PER_PFT = 1_000_000n;
-
-function truthyEnv(value = "") {
-  return ["1", "true", "yes", "on"].includes(String(value || "").trim().toLowerCase());
-}
-
-function safeText(value = "", max = 2000) {
-  return String(value ?? "").trim().slice(0, max);
-}
-
-export function isFastPayPayoutsEnabled(env = process.env) {
-  return truthyEnv(env?.TASKNODE_FASTPAY_PAYOUTS_ENABLED);
-}
-
-export function isProductionFastPayEnvironment(env = process.env) {
-  if (truthyEnv(env?.TASKNODE_FASTPAY_REQUIRE_DURABLE_STORE)) return true;
-  const mode = safeText(env?.TASKNODE_ENV || env?.NODE_ENV, 40).toLowerCase();
-  return mode === "production" || mode === "prod";
-}
-
-export function assertDurableFastPayStore(store, env = process.env) {
-  if (isProductionFastPayEnvironment(env) && store?.durable !== true) {
-    throw new Error("fastpay_durable_store_required_in_production");
-  }
-}
-
-// Off unless switched on: paying by another lane is safe only after a proved cancel.
-export function isFastPayConsensusFallbackEnabled(env = process.env) {
-  return truthyEnv(env?.TASKNODE_FASTPAY_CONSENSUS_FALLBACK_ENABLED);
-}
-
-export function isL1Address(value = "") {
-  return /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(safeText(value, 120));
-}
-
-// Sui-inspired minimum FastPay fee formula (Train A Contract Section 2.2):
-//   25 + ceil(weight_bytes / 512) * 1 + max(0, outputs - inputs) * 1000 + inputs * 1
-export function fastpayMinimumFeeAtoms({ weightBytes = 512, inputsConsumed = 1, outputsCreated = 2 } = {}) {
-  const maxU64 = (1n << 64n) - 1n;
-  const counts = [weightBytes, inputsConsumed, outputsCreated];
-  for (const count of counts) {
-    if ((typeof count !== "bigint" && !Number.isSafeInteger(count)) || count < 0 || count > maxU64) {
-      throw new RangeError("FastPay fee counts must be unsigned 64-bit integers");
-    }
-  }
-  const [w, inputs, outputs] = counts.map((count) => BigInt(count));
-  const byteQuanta = (w + FASTPAY_FEE_BYTE_QUANTUM - 1n) / FASTPAY_FEE_BYTE_QUANTUM;
-  const byteFee = byteQuanta * FASTPAY_FEE_PER_BYTE_QUANTUM_ATOMS;
-  const netNewObjects = outputs > inputs ? outputs - inputs : 0n;
-  const newObjectFee = netNewObjects * FASTPAY_FEE_PER_NEW_OBJECT_ATOMS;
-  const inputFee = inputs * FASTPAY_FEE_PER_INPUT_ATOMS;
-  const total = FASTPAY_MIN_BASE_FEE_ATOMS + byteFee + newObjectFee + inputFee;
-  if (total > maxU64) throw new RangeError("FastPay minimum fee exceeds u64");
-  return total;
-}
-
-// Byte ports of Train A (postfiatl1v2 1d41d5bf4): fastpay_transfer_lock_preimage_v1
-// (crates/types/src/fastpay_recovery_types.rs), owned_transfer_v3_signing_bytes and
-// fastpay_transfer_order_digest_v3 (crates/execution/src/owned_transfer_recovery.rs).
-// Pinned against a Rust-printed vector in fixtures/fastpay-owned-transfer-v3-vector.json.
-function u64le(value) {
-  const out = Buffer.alloc(8);
-  out.writeBigUInt64LE(BigInt(value));
-  return out;
-}
-
-function u32le(value) {
-  const out = Buffer.alloc(4);
-  out.writeUInt32LE(Number(value));
-  return out;
-}
-
-function lenText(value = "") {
-  const bytes = Buffer.from(String(value), "utf8");
-  return Buffer.concat([u64le(bytes.length), bytes]);
-}
-
-export function fastpayTransferLockPreimageV1(order = {}) {
-  const { domain = {}, recovery = {} } = order;
-  const inputs = Array.isArray(order.inputs) ? order.inputs : [];
-  const outputs = Array.isArray(order.outputs) ? order.outputs : [];
-  const memos = Array.isArray(order.memos) ? order.memos : [];
-  return Buffer.concat([
-    Buffer.from("postfiat.fastpay.transfer-lock-preimage.v1\0", "utf8"),
-    lenText(domain.schema),
-    lenText(domain.chain_id),
-    lenText(domain.genesis_hash),
-    u32le(domain.protocol_version),
-    lenText(domain.registry_id),
-    u64le(recovery.committee_epoch),
-    u64le(recovery.valid_from_height),
-    u64le(recovery.expires_at_height),
-    u64le(recovery.recovery_closes_at_height),
-    u64le(inputs.length),
-    ...inputs.flatMap((input) => [lenText(input.id), u64le(input.version)]),
-    u64le(outputs.length),
-    ...outputs.flatMap((output) => [lenText(output.owner_pubkey_hex), u64le(output.value), lenText(output.asset)]),
-    u64le(order.fee),
-    u64le(order.nonce),
-    u64le(memos.length),
-    ...memos.flatMap((memo) => [lenText(memo.memo_type), lenText(memo.memo_format), lenText(memo.memo_data)]),
-  ]);
-}
-
-export function fastpayTransferLockIdV1(order = {}) {
-  return hashHexDomain(FASTPAY_LOCK_ID_DOMAIN_V1, fastpayTransferLockPreimageV1(order));
-}
-
-export function ownedTransferV3SigningBytes(order = {}) {
-  const preimage = fastpayTransferLockPreimageV1(order);
-  return Buffer.concat([
-    Buffer.from("postfiat.owned-transfer.v3\0", "utf8"),
-    u64le(preimage.length),
-    preimage,
-    lenText(order.recovery?.lock_id),
-  ]);
-}
-
-export function fastpayTransferOrderDigestV3(order = {}) {
-  return hashHexDomain(FASTPAY_TRANSFER_ORDER_DOMAIN, ownedTransferV3SigningBytes(order));
-}
-
-// The order hash is the chain's order digest; it is what queries and the chain's index use.
-export function computeFastPayOrderHash(orderOrBytes) {
-  if (Buffer.isBuffer(orderOrBytes) || orderOrBytes instanceof Uint8Array) {
-    return hashHexDomain(FASTPAY_TRANSFER_ORDER_DOMAIN, orderOrBytes);
-  }
-  return fastpayTransferOrderDigestV3(orderOrBytes);
-}
-
-// SignedOwnedTransferOrderV3 {order, owner_pubkey_hex, owner_signature_hex}, signed with the
-// Task Node's ML-DSA-65 wallet code under OWNED_TRANSFER_CONTEXT_V3.
-export function signOwnedTransferOrderV3(order, signer) {
-  if (!signer?.publicKey || !signer?.secretKey) throw new Error("fastpay_owner_signer_required");
-  const signature = ml_dsa65.sign(ownedTransferV3SigningBytes(order), Uint8Array.from(signer.secretKey), {
-    context: Buffer.from(OWNED_TRANSFER_CONTEXT_V3, "utf8"),
-  });
-  return {
-    order,
-    owner_pubkey_hex: Buffer.from(signer.publicKey).toString("hex"),
-    owner_signature_hex: Buffer.from(signature).toString("hex"),
-  };
-}
-
-export function verifyOwnedTransferV3Signature(signed = {}) {
-  const pubkey = safeText(signed?.owner_pubkey_hex, 8192);
-  const signature = safeText(signed?.owner_signature_hex, 16384);
-  if (!/^[0-9a-f]+$/.test(pubkey) || !/^[0-9a-f]+$/.test(signature) || !signed?.order) return false;
-  try {
-    return ml_dsa65.verify(Buffer.from(signature, "hex"), ownedTransferV3SigningBytes(signed.order), Buffer.from(pubkey, "hex"), {
-      context: Buffer.from(OWNED_TRANSFER_CONTEXT_V3, "utf8"),
-    });
-  } catch {
-    return false;
-  }
-}
+export * from "./fastpay-order.js";
 
 // Spoof-proof Explorer / Task Node "Task reward" badge verification (Pillar 2 Section 4).
 // Shows "Task reward" ONLY when:
-//   1. Raw-byte ML-DSA-65 signature is valid
+//   1. Raw-byte ML-DSA-87 (Option D) or legacy ML-DSA-65 signature is valid
 //   2. Envelope sender matches txSignerAccount (when supplied)
 //   3. Envelope sender_pubkey matches the pinned official Task Node payout key
 //   4. Header schema_name == "pf.reward.v1" and visibility == VISIBILITY_PRIVATE (not SEALED)
@@ -198,9 +58,17 @@ export function classifyRewardBadge({
   officialPayoutPubkeyHex = "",
   officialPayoutAccount = "",
 } = {}) {
-  if (!txSignerAccount || !officialPayoutPubkeyHex) return { badge: "Private message", verified: false, reason: "missing_reward_anchor_or_key" };
+  if (!txSignerAccount || !officialPayoutPubkeyHex) {
+    return { badge: "Private message", verified: false, reason: "missing_reward_anchor_or_key" };
+  }
+  const pinnedPubkey = safeText(officialPayoutPubkeyHex, 8192).toLowerCase();
+  const pinnedAccount = safeText(officialPayoutAccount, 120).toLowerCase();
+  if (!pinnedPubkey && !pinnedAccount) {
+    return { badge: "Private message", verified: false, reason: "official_payout_key_unconfigured" };
+  }
   const verified = verifyEnvelopeRaw(rawEnvelopeBytes, {
     expectedSenderAccount: txSignerAccount || "",
+    expectedSenderPubkeyHex: pinnedPubkey,
   });
   if (!verified.ok) {
     return { badge: "Private message", verified: false, reason: verified.reason };
@@ -210,11 +78,6 @@ export function classifyRewardBadge({
   }
   if (verified.header.visibility !== VISIBILITY.PRIVATE) {
     return { badge: "Private message", verified: false, reason: "reward_visibility_must_be_private" };
-  }
-  const pinnedPubkey = safeText(officialPayoutPubkeyHex, 8192).toLowerCase();
-  const pinnedAccount = safeText(officialPayoutAccount, 120).toLowerCase();
-  if (!pinnedPubkey && !pinnedAccount) {
-    return { badge: "Private message", verified: false, reason: "official_payout_key_unconfigured" };
   }
   if (pinnedPubkey && verified.senderPubkeyHex !== pinnedPubkey) {
     return { badge: "Private message", verified: false, reason: "sender_pubkey_not_official_payout_key" };
@@ -229,13 +92,14 @@ export function classifyRewardBadge({
     schemaName: verified.header.schemaName,
     senderAccount: verified.derivedAccount,
     senderPubkeyHex: verified.senderPubkeyHex,
+    signatureAlgorithm: verified.signatureAlgorithm,
     cid: verified.cid.multibaseCid,
     taskId: verified.header.taskId,
   };
 }
 
 export async function buildFastPayRewardEnvelopeAndMemo({
-  chainId = "postfiat-wan-devnet-2",
+  chainId = DEFAULT_FASTPAY_CHAIN_ID,
   rewardId = "",
   taskId = "",
   recipientAccount = "",
@@ -244,12 +108,12 @@ export async function buildFastPayRewardEnvelopeAndMemo({
   summary = "",
   recipients = [],
   payoutSigner,
+  payoutAccount = "",
+  keyEpoch = null,
+  signatureAlgorithm = 0,
   createdAtUnixMs = Date.now(),
 } = {}) {
-  if (!payoutSigner?.publicKey || !payoutSigner?.secretKey) {
-    throw new Error("fastpay_payout_signer_required");
-  }
-  const senderAccount = addressFromPublicKey(payoutSigner.publicKey);
+  const signer = resolveFastPaySigner(payoutSigner, { payoutAccount, keyEpoch, signatureAlgorithm });
   const noticeBytes = encodeRewardNotice({
     rewardId,
     taskId,
@@ -270,14 +134,16 @@ export async function buildFastPayRewardEnvelopeAndMemo({
       kind: CONTENT_KIND.REWARD,
       visibility: VISIBILITY.PRIVATE,
       bodyEncoding: BODY_ENCODING.PROTOBUF,
-      senderAccount,
+      senderAccount: signer.senderAccount,
       createdAtUnixMs,
       taskId,
     },
     plaintextBodyBytes: noticeBytes,
     recipients,
-    signerPublicKey: payoutSigner.publicKey,
-    signerSecretKey: payoutSigner.secretKey,
+    signerPublicKey: signer.publicKey,
+    signerSecretKey: signer.secretKey,
+    signatureAlgorithm: signer.algorithm,
+    emitCekCommitment: true,
   });
 
   const memo = buildFastPayPointerMemo({
@@ -290,11 +156,15 @@ export async function buildFastPayRewardEnvelopeAndMemo({
   });
 
   return {
-    senderAccount,
-    senderPubkeyHex: Buffer.from(payoutSigner.publicKey).toString("hex"),
+    chainId,
+    senderAccount: signer.senderAccount,
+    senderPubkeyHex: signer.senderPubkeyHex,
+    signatureAlgorithm: signer.algorithm,
+    keyEpoch: signer.keyEpoch,
     rawEnvelopeBytes: encrypted.rawEnvelopeBytes,
     cid: encrypted.cid.multibaseCid,
     cidBinHex: encrypted.cid.cidBinHex,
+    cekCommitmentHex: encrypted.cekCommitment.toString("hex"),
     memo,
     badge: TASK_REWARD_BADGE_LABEL,
     pointerVersion: "v5",
@@ -320,6 +190,15 @@ export class InMemoryFastPayPayoutStore {
   getPayout(payoutId) {
     const rec = this.payouts.get(payoutId);
     return rec ? { ...rec } : null;
+  }
+
+  getPayoutByOrderHash(orderHash) {
+    const hash = safeText(orderHash, 128).toLowerCase();
+    if (!hash) return null;
+    for (const rec of this.payouts.values()) {
+      if (safeText(rec?.orderHash, 128).toLowerCase() === hash) return { ...rec };
+    }
+    return null;
   }
 
   savePayout(payoutId, record) {
@@ -376,22 +255,48 @@ export class InMemoryFastPayPayoutStore {
   }
 }
 
-// Crash-safe FastPay payout driver (Pillar 2 Section 3):
+function defaultRawCidv1PinFn(env) {
+  return async ({ rawEnvelopeBytes, cid, taskId = "", payoutId = "", schema = "pf.reward.v1" }) => {
+    const pinned = await pinRawCidv1Block(rawEnvelopeBytes, {
+      name: `tasknode-pf-reward-${safeText(taskId || payoutId, 48) || "envelope"}.bin`,
+      keyvalues: {
+        app: "tasknodeofficial",
+        content_kind: "REWARD",
+        schema,
+        task_id: safeText(taskId, 180),
+        payout_id: safeText(payoutId, 180),
+      },
+      env,
+    });
+    if (pinned.cid !== cid) {
+      throw new Error(`fastpay_pin_cid_mismatch:${pinned.cid}:${cid}`);
+    }
+    return { ok: true, cid: pinned.cid, provider: pinned.provider, sha256: pinned.sha256 };
+  };
+}
+
+// Crash-safe FastPay payout driver (Option D ML-DSA-87 + key_epoch + pf<64-hex> default;
+// preserves backward compatibility when legacy ML-DSA-65 signer options are passed):
 // 1. Persists (payout_id, object_id, order_hash, signed_order_bytes) BEFORE validator submission.
-// 2. Retries ALWAYS query / resubmit the EXACT persisted order_hash (zero equivocation, zero double-pay).
-// 3. Falls back to consensus payment_v2 only when switched on and only after the FastPay lock is
-//    proved cancelled; the leased object returns to the pool at its post-cancel version.
-// 4. Async IPFS pinning runs in parallel so IPFS I/O never stalls FastPay finality.
+// 2. Enforces fast-lanes-v1.md v1.2 bounds (N<=7/q=5, max 16 inputs, 131,072 B cap, Sui fee floor).
+// 3. Retries ALWAYS query / resubmit the EXACT persisted order_hash (zero equivocation, zero double-pay).
+// 4. Falls back to consensus payment_v2 only when switched on and only after the FastPay lock is proved cancelled.
+// 5. Async IPFS raw-CIDv1 pinning runs in parallel so IPFS I/O never stalls FastPay finality.
 export function createFastPayPayoutDriver({
-  chainId = "postfiat-wan-devnet-2",
+  chainId = DEFAULT_FASTPAY_CHAIN_ID,
   store,
   payoutSigner,
+  payoutAccount = "",
+  keyEpoch = null,
+  signatureAlgorithm = 0,
+  serviceXWingPublicKey = null,
   submitFastPayOrder,
   queryFastPayOrder,
   verifyFastPayCertificate = null,
   verifyFastPayLockCancellation = null,
   submitConsensusFallback = null,
   pinEnvelope = null,
+  useRawCidv1Pin = false,
   fastpayDomain = null,
   fastpayRecoveryWindow = null,
   signOwnedTransferOrder = null,
@@ -399,13 +304,15 @@ export function createFastPayPayoutDriver({
 } = {}) {
   if (!store) throw new Error("fastpay_payout_store_required");
   assertDurableFastPayStore(store, env);
-  if (!payoutSigner?.publicKey || !payoutSigner?.secretKey) throw new Error("fastpay_payout_signer_required");
+  const signer = resolveFastPaySigner(payoutSigner, { payoutAccount, keyEpoch, signatureAlgorithm });
   if (typeof submitFastPayOrder !== "function") throw new Error("fastpay_submit_fn_required");
-  const senderAccount = addressFromPublicKey(payoutSigner.publicKey);
-  const senderPubkeyHex = Buffer.from(payoutSigner.publicKey).toString("hex");
+  const { senderAccount, senderPubkeyHex } = signer;
+  const resolvedPinFn = typeof pinEnvelope === "function"
+    ? pinEnvelope
+    : useRawCidv1Pin
+      ? defaultRawCidv1PinFn(env)
+      : null;
 
-  // A payout counts as paid only on a certificate the injected verifier accepts
-  // for this exact order hash. Refusals, empty answers and bare flags are unknown.
   async function verifyChainResult(res, persisted, source) {
     if (!res || typeof res !== "object") return { ok: false, reason: "no_answer" };
     if (res.ok === false || res.accepted === false || res.refused === true || res.rejected === true || res.error) {
@@ -417,7 +324,7 @@ export function createFastPayPayoutDriver({
     if (answeredHash && answeredHash !== persisted.orderHash) return { ok: false, reason: "order_hash_mismatch" };
     const certificate = res.certificate ?? null;
     const certificateDigest = safeText(res.certificateDigest || res.certificate_digest, 128).toLowerCase();
-    if (!certificate && !/^[0-9a-f]{96}$/.test(certificateDigest)) return { ok: false, reason: "no_certificate" };
+    if (!certificate && !isLowerHexOfLength(certificateDigest, 96)) return { ok: false, reason: "no_certificate" };
     if (typeof verifyFastPayCertificate !== "function") return { ok: false, reason: "certificate_verifier_missing" };
     const verdict = await Promise.resolve()
       .then(() => verifyFastPayCertificate({
@@ -430,17 +337,14 @@ export function createFastPayPayoutDriver({
       .catch(() => false);
     if (verdict !== true && verdict?.ok !== true) return { ok: false, reason: "certificate_not_verified" };
     const digest = safeText(verdict?.certificateDigest || certificateDigest, 128).toLowerCase();
-    if (!/^[0-9a-f]{96}$/.test(digest)) return { ok: false, reason: "certificate_digest_missing" };
+    if (!isLowerHexOfLength(digest, 96)) return { ok: false, reason: "certificate_digest_missing" };
     return { ok: true, certificateDigest: digest };
   }
 
-  // The lock is cancelled only on a cancelled fence or a recovery certificate for
-  // this lock id that the injected verifier accepts, returning the leased object
-  // at a later version. One "never certified" answer proves nothing.
   async function provenLockCancellation(res, persisted) {
     const cancellation = res?.cancellation;
     const lockId = safeText(persisted.lockId, 128).toLowerCase();
-    if (!cancellation || !/^[0-9a-f]{96}$/.test(lockId)) return null;
+    if (!cancellation || !isLowerHexOfLength(lockId, 96)) return null;
     if (!["cancelled_fence", "recovery_certificate"].includes(cancellation.kind)) return null;
     if (safeText(cancellation.lockId || cancellation.lock_id, 128).toLowerCase() !== lockId) return null;
     const recovered = cancellation.recoveredObject || cancellation.recovered_object;
@@ -461,10 +365,10 @@ export function createFastPayPayoutDriver({
   }
 
   function scheduleAsyncPin(rawEnvelopeBytes, cid, meta) {
-    if (typeof pinEnvelope !== "function") return Promise.resolve({ ok: true, cid, skipped: true });
+    if (typeof resolvedPinFn !== "function") return Promise.resolve({ ok: true, cid, skipped: true });
     const payoutId = meta?.payoutId || "";
     return Promise.resolve()
-      .then(() => pinEnvelope({ rawEnvelopeBytes, cid, ...meta }))
+      .then(() => resolvedPinFn({ rawEnvelopeBytes, cid, ...meta }))
       .then(async (res) => {
         if (res && res.ok === false) {
           const errMsg = safeText(res.error || "pin_failed", 500);
@@ -515,11 +419,12 @@ export function createFastPayPayoutDriver({
     recipientAccount,
     recipientPubkeyHex = "",
     recipientXWingPublicKey,
-    serviceXWingPublicKey = null,
+    serviceXWingPublicKey: callServiceXWingKey = null,
     amountAtoms,
     summary = "",
     awaitPin = false,
     onPrepared = null,
+    extraInputs = null,
   } = {}) {
     if (!isFastPayPayoutsEnabled(env)) {
       throw new Error("fastpay_payouts_disabled");
@@ -527,10 +432,12 @@ export function createFastPayPayoutDriver({
     const id = safeText(payoutId || taskId, 180);
     if (!id) throw new Error("fastpay_payout_id_required");
     if (!isL1Address(recipientAccount)) throw new Error("fastpay_invalid_recipient_account");
+    if (signer.isOptionD && !isOptionDAddress(recipientAccount)) {
+      throw new Error("fastpay_option_d_recipient_address_required");
+    }
     const payAtoms = BigInt(amountAtoms);
     if (payAtoms <= 0n) throw new Error("fastpay_positive_amount_required");
 
-    // Step 0: Idempotent check on durable store.
     const existing = await store.getPayout(id);
     if (existing?.status === "fallback_unknown") {
       const error = new Error("fastpay_fallback_outcome_unknown");
@@ -551,13 +458,12 @@ export function createFastPayPayoutDriver({
     let persisted = existing;
     let pinPromise = null;
 
-    // Step 1: If no order has been persisted yet, build envelope/memo, lease object,
-    // sign order, and DURABLY persist BEFORE touching validators.
     if (!persisted || !persisted.orderHash || !persisted.signedOrderBytesHex) {
       try {
         const recipients = [{ account: recipientAccount, xwingPublicKey: recipientXWingPublicKey }];
-        if (serviceXWingPublicKey) {
-          recipients.push({ account: senderAccount, xwingPublicKey: serviceXWingPublicKey });
+        const resolvedServiceKey = callServiceXWingKey || serviceXWingPublicKey;
+        if (resolvedServiceKey) {
+          recipients.push({ account: senderAccount, xwingPublicKey: resolvedServiceKey });
         }
         const artifact = await buildFastPayRewardEnvelopeAndMemo({
           chainId,
@@ -569,9 +475,13 @@ export function createFastPayPayoutDriver({
           summary,
           recipients,
           payoutSigner,
+          payoutAccount: senderAccount,
+          keyEpoch: signer.keyEpoch,
+          signatureAlgorithm: signer.algorithm,
         });
 
-        if (!/^[0-9a-f]+$/.test(safeText(recipientPubkeyHex, 8192).toLowerCase())) {
+        const cleanRecipientPubkey = safeText(recipientPubkeyHex, 8192).toLowerCase();
+        if (!cleanRecipientPubkey || !isLowerHexString(cleanRecipientPubkey)) {
           throw new Error("fastpay_recipient_pubkey_required");
         }
         const domain = {
@@ -586,6 +496,11 @@ export function createFastPayPayoutDriver({
         }
         if (typeof fastpayRecoveryWindow !== "function") throw new Error("fastpay_recovery_window_required");
         const window = await fastpayRecoveryWindow({ chainId: domain.chain_id });
+        const committeeSize = window?.committee_size ?? window?.committeeSize ?? null;
+        const committeeQuorum = window?.quorum ?? window?.committee_quorum ?? null;
+        if (committeeSize !== null || committeeQuorum !== null) {
+          validateFastPayCommitteeBounds({ committeeSize, quorum: committeeQuorum });
+        }
         const recoveryBase = {
           schema: FASTPAY_ORDER_RECOVERY_SCHEMA_V1,
           committee_epoch: Number(window?.committee_epoch || 0),
@@ -594,17 +509,31 @@ export function createFastPayPayoutDriver({
           expires_at_height: Number(window?.expires_at_height || 0),
           recovery_closes_at_height: Number(window?.recovery_closes_at_height || 0),
         };
-        if (!recoveryBase.committee_epoch || !recoveryBase.valid_from_height || !(recoveryBase.expires_at_height >= recoveryBase.valid_from_height) || !(recoveryBase.recovery_closes_at_height > recoveryBase.expires_at_height)) {
+        if (
+          !recoveryBase.committee_epoch ||
+          !recoveryBase.valid_from_height ||
+          !(recoveryBase.expires_at_height >= recoveryBase.valid_from_height) ||
+          !(recoveryBase.recovery_closes_at_height > recoveryBase.expires_at_height)
+        ) {
           throw new Error("fastpay_recovery_window_invalid");
         }
         const memos = [{ memo_type: artifact.memo.memo_type, memo_format: artifact.memo.memo_format, memo_data: artifact.memo.memo_data }];
         const buildOrder = (leasedObj, withChange) => {
-          const outputs = [{ owner_pubkey_hex: safeText(recipientPubkeyHex, 8192).toLowerCase(), value: Number(payAtoms), asset: OWNED_NATIVE_ASSET }];
+          const outputs = [{ owner_pubkey_hex: cleanRecipientPubkey, value: Number(payAtoms), asset: OWNED_NATIVE_ASSET }];
           if (withChange) outputs.push({ owner_pubkey_hex: senderPubkeyHex, value: 0, asset: OWNED_NATIVE_ASSET });
+          const inputs = [{ id: leasedObj.objectId, version: Number(leasedObj.version || 0) }];
+          if (Array.isArray(extraInputs) && extraInputs.length) {
+            for (const extra of extraInputs) {
+              inputs.push({ id: safeText(extra.id || extra.objectId, 200), version: Number(extra.version || 0) });
+            }
+          }
+          if (inputs.length > FASTPAY_OPTION_D_MAX_INPUTS) {
+            throw new Error(`fastpay_order_inputs_exceed_cap:${inputs.length}`);
+          }
           const draft = {
             domain,
             recovery: { ...recoveryBase },
-            inputs: [{ id: leasedObj.objectId, version: Number(leasedObj.version || 0) }],
+            inputs,
             outputs,
             fee: 0,
             nonce: Number(leasedObj.nonce || 0) + 1,
@@ -648,10 +577,13 @@ export function createFastPayPayoutDriver({
           const exactFee = BigInt(order.fee);
           const finalChangeAtoms = changeAtoms;
 
-          // The owner signature must be real: a hook may sign elsewhere, but nothing is sent without a valid one.
           const signedOrder = typeof signOwnedTransferOrder === "function"
             ? await signOwnedTransferOrder(order)
-            : signOwnedTransferOrderV3(order, payoutSigner);
+            : signOwnedTransferOrderV3(order, payoutSigner, {
+                payoutAccount: senderAccount,
+                keyEpoch: signer.keyEpoch,
+                signatureAlgorithm: signer.algorithm,
+              });
           if (
             !verifyOwnedTransferV3Signature(signedOrder) ||
             signedOrder.owner_pubkey_hex !== senderPubkeyHex ||
@@ -661,10 +593,17 @@ export function createFastPayPayoutDriver({
             throw new Error("fastpay_owner_signature_invalid");
           }
           const signedOrderBytes = Buffer.from(JSON.stringify(signedOrder), "utf8");
+          try {
+            validateFastPayOrderBounds(order, { signedOrderBytes, committeeSize, quorum: committeeQuorum });
+          } catch (boundError) {
+            await store.releaseObjectLease({ objectId: leased.objectId, objectVersion: leased.version, payoutId: id });
+            throw boundError;
+          }
           const orderHash = fastpayTransferOrderDigestV3(order);
           const recordToPersist = {
             payoutId: id,
             taskId: taskId || id,
+            chainId: domain.chain_id,
             lane: "fastpay",
             status: "order_persisted",
             objectId: leased.objectId,
@@ -678,6 +617,7 @@ export function createFastPayPayoutDriver({
             signedOrderBytesHex: signedOrderBytes.toString("hex"),
             cid: artifact.cid,
             cidBinHex: artifact.cidBinHex,
+            cekCommitmentHex: artifact.cekCommitmentHex,
             memo: artifact.memo,
             rawEnvelopeHex: artifact.rawEnvelopeBytes.toString("hex"),
             amountAtoms: payAtoms.toString(),
@@ -685,6 +625,8 @@ export function createFastPayPayoutDriver({
             recipientAccount,
             senderAccount,
             senderPubkeyHex,
+            signatureAlgorithm: signer.algorithm,
+            keyEpoch: signer.keyEpoch,
             badge: TASK_REWARD_BADGE_LABEL,
             pointerVersion: "v5",
           };
@@ -702,14 +644,12 @@ export function createFastPayPayoutDriver({
             persisted = await store.savePayout(id, recordToPersist);
           }
         }
-        // Kick off async IPFS pinning AFTER the durable outbox & order commit so a crash never loses the pin job.
         pinPromise = scheduleAsyncPin(
           Buffer.from(persisted.rawEnvelopeHex || artifact.rawEnvelopeBytes.toString("hex"), "hex"),
           persisted.cid || artifact.cid,
           { taskId: persisted.taskId || taskId || id, payoutId: id, schema: "pf.reward.v1" }
         );
       } catch (error) {
-        // Nothing was sent: the reward may retry instead of being parked as submit_unknown.
         if (error && error.submissionAttempted === undefined) error.submissionAttempted = false;
         throw error;
       }
@@ -722,7 +662,7 @@ export function createFastPayPayoutDriver({
     }
 
     if (typeof queryFastPayOrder === "function" && persisted.status !== "order_persisted") {
-      const checked = await queryFastPayOrder(persisted.orderHash).catch(() => null);
+      const checked = await queryFastPayOrder(persisted.orderHash, { lockId: persisted.lockId || "" }).catch(() => null);
       const checkedVerdict = await verifyChainResult(checked, persisted, "query");
       if (checkedVerdict.ok) {
         const receipt = buildConfirmedReceipt(persisted, { ...checked, certificateDigest: checkedVerdict.certificateDigest }, "fastpay");
@@ -734,7 +674,14 @@ export function createFastPayPayoutDriver({
 
     if (typeof onPrepared === "function") {
       try {
-        await onPrepared({ orderHash: persisted.orderHash, lockId: persisted.lockId || "" });
+        await onPrepared({
+          orderHash: persisted.orderHash,
+          lockId: persisted.lockId || "",
+          cid: persisted.cid || "",
+          recipientAccount: persisted.recipientAccount || recipientAccount,
+          senderAccount: persisted.senderAccount || senderAccount,
+          amountAtoms: persisted.amountAtoms || payAtoms.toString(),
+        });
       } catch (error) {
         if (error && error.submissionAttempted === undefined) error.submissionAttempted = false;
         throw error;
@@ -744,7 +691,14 @@ export function createFastPayPayoutDriver({
       const claim = await store.claimSubmission(id);
       if (!claim.claimed) {
         if (claim.payout?.status === "confirmed") {
-          return { ...claim.payout.receipt, idempotentReplay: true, orderHash: claim.payout.orderHash, lane: claim.payout.lane, badge: TASK_REWARD_BADGE_LABEL, pointerVersion: "v5" };
+          return {
+            ...claim.payout.receipt,
+            idempotentReplay: true,
+            orderHash: claim.payout.orderHash,
+            lane: claim.payout.lane,
+            badge: TASK_REWARD_BADGE_LABEL,
+            pointerVersion: "v5",
+          };
         }
         const err = new Error(claim.reason === "fallback_unknown" ? "fastpay_fallback_outcome_unknown" : "fastpay_payout_in_progress");
         err.submissionAttempted = claim.reason === "fallback_unknown";
@@ -770,7 +724,9 @@ export function createFastPayPayoutDriver({
       return { ...receipt, idempotentReplay: false };
     } catch (submitError) {
       await store.savePayout(id, { ...persisted, status: "submit_unknown", lastError: submitError?.message || "fastpay_submit_failed" });
-      const statusCheck = typeof queryFastPayOrder === "function" ? await queryFastPayOrder(persisted.orderHash).catch(() => null) : null;
+      const statusCheck = typeof queryFastPayOrder === "function"
+        ? await queryFastPayOrder(persisted.orderHash, { lockId: persisted.lockId || "" }).catch(() => null)
+        : null;
       const statusVerdict = await verifyChainResult(statusCheck, persisted, "query");
       if (statusVerdict.ok) {
         const receipt = buildConfirmedReceipt(persisted, { ...statusCheck, certificateDigest: statusVerdict.certificateDigest }, "fastpay");
@@ -807,7 +763,7 @@ export function createFastPayPayoutDriver({
           cid: persisted.cid,
           originalOrderHash: persisted.orderHash,
         });
-        if (fallbackRes?.validated !== true || !/^[0-9a-f]{96}$/i.test(fallbackRes?.txHash || "") || fallbackRes?.ok === false) {
+        if (fallbackRes?.validated !== true || !isHexOfLength(fallbackRes?.txHash || "", 96) || fallbackRes?.ok === false) {
           throw unverifiedError("consensus_fallback_not_validated");
         }
         const receipt = {
@@ -838,16 +794,35 @@ export function createFastPayPayoutDriver({
   }
 
   return {
+    chainId,
     senderAccount,
     senderPubkeyHex,
+    signatureAlgorithm: signer.algorithm,
+    keyEpoch: signer.keyEpoch,
+    isOptionD: signer.isOptionD,
+    serviceXWingPublicKey,
+    store,
+    queryFastPayOrder: typeof queryFastPayOrder === "function" ? queryFastPayOrder : null,
+    verifyFastPayCertificate: typeof verifyFastPayCertificate === "function" ? verifyFastPayCertificate : null,
+    signTransition: ({ payload, role = "pf_reward_authority", transition = "rewarded" } = {}) =>
+      signFastPayRewardTransition({
+        payload,
+        role,
+        transition,
+        signer: payoutSigner,
+        payoutAccount: senderAccount,
+        keyEpoch: signer.keyEpoch,
+      }),
     executePayout,
   };
 }
 
-// The reward path calls this before it writes a FastPay reward as paid.
 export function assertVerifiedFastPayReceipt(receipt = {}) {
-  const digestOk = receipt?.lane === "fastpay" && /^[0-9a-f]{96}$/.test(receipt.certificateDigest || "") && /^[0-9a-f]{96}$/.test(receipt.orderHash || "");
-  const fallbackOk = receipt?.lane === "consensus_pft" && /^[0-9a-f]{96}$/i.test(receipt.txHash || "");
+  const digestOk =
+    receipt?.lane === "fastpay" &&
+    isLowerHexOfLength(receipt.certificateDigest || "", 96) &&
+    isLowerHexOfLength(receipt.orderHash || "", 96);
+  const fallbackOk = receipt?.lane === "consensus_pft" && isHexOfLength(receipt.txHash || "", 96);
   if (receipt?.ok !== true || receipt?.verified !== true || !(digestOk || fallbackOk)) {
     const error = new Error("fastpay_receipt_not_verified");
     error.submissionAttempted = true;
@@ -861,12 +836,14 @@ function buildConfirmedReceipt(persisted, chainRes = {}, lane = "fastpay") {
     ok: true,
     verified: true,
     lane,
+    chainId: persisted.chainId || DEFAULT_FASTPAY_CHAIN_ID,
     txHash: persisted.orderHash,
     orderHash: persisted.orderHash,
     certificateDigest: safeText(chainRes.certificateDigest || chainRes.certificate_digest, 128),
-    fastpayLockId: safeText(chainRes.lockId || chainRes.fastpay_lock_id, 128),
+    fastpayLockId: safeText(chainRes.lockId || chainRes.fastpay_lock_id || persisted.lockId, 128),
     blockHeight: Number(chainRes.blockHeight || chainRes.block_height || 0),
     cid: persisted.cid,
+    cekCommitmentHex: persisted.cekCommitmentHex || "",
     memo: persisted.memo,
     badge: TASK_REWARD_BADGE_LABEL,
     pointerVersion: "v5",
@@ -875,11 +852,11 @@ function buildConfirmedReceipt(persisted, chainRes = {}, lane = "fastpay") {
     recipientAccount: persisted.recipientAccount,
     senderAccount: persisted.senderAccount,
     senderPubkeyHex: persisted.senderPubkeyHex,
+    signatureAlgorithm: persisted.signatureAlgorithm || SIGNATURE_ALGORITHM.ML_DSA_87,
+    keyEpoch: persisted.keyEpoch || 0,
   };
 }
 
-// Unified dual-era reward history reader: seamlessly normalizes both FastPay v5
-// (postfiatl1v2, keyed by order_hash) and legacy XRPL v4 (pf.ptr v4) reward history rows.
 export function normalizeUnifiedRewardHistoryRow(row = {}, { officialPayoutPubkeyHex = "", officialPayoutAccount = "" } = {}) {
   const memos = Array.isArray(row.memos) ? row.memos : Array.isArray(row.tx?.Memos) ? row.tx.Memos : [];
   let decodedPointer = null;

@@ -46,10 +46,17 @@ export { taskReviewWorkerInternals } from "./task-review-reward.js";
 
 import { reconcileRewardPayments } from "./task-reward-reconciliation.js";
 import { recoverAbandonedReviewPublications } from "./task-review-recovery.js";
+import { createConfiguredFastPayDriver } from "./l1/fastpay-config.js";
 
 let timer = null;
 
-export async function processTaskReviewQueueOnce({ limit = 1, logger = console } = {}) {
+export async function processTaskReviewQueueOnce({
+  limit = 1,
+  logger = console,
+  fastpayDriver = undefined,
+  env = process.env,
+} = {}) {
+  const resolvedFastPayDriver = fastpayDriver !== undefined ? fastpayDriver : createConfiguredFastPayDriver(env);
   const recovery = await recoverAbandonedReviewPublications();
   if (recovery.recovered.length) logger.info?.("task_review_abandoned_reservations_recovered", recovery);
   const results = [];
@@ -73,7 +80,7 @@ export async function processTaskReviewQueueOnce({ limit = 1, logger = console }
   const responses = await claimVerificationResponses({ limit });
   for (const row of responses) {
     try {
-      results.push(await processVerificationResponse(row, { logger }));
+      results.push(await processVerificationResponse(row, { logger, fastpayDriver: resolvedFastPayDriver, env }));
     } catch (error) {
       const message = safeText(error?.message || error, 1000);
       // A blacklisted account can never be paid: park it instead of retrying.
@@ -88,7 +95,10 @@ export async function processTaskReviewQueueOnce({ limit = 1, logger = console }
       results.push({ ok: false, taskId: row.task_id, phase: "reward_scoring", error: message });
     }
   }
-  const reconciliation = await reconcileRewardPayments({ apply: true });
+  const reconciliation = await reconcileRewardPayments(
+    { apply: true, env },
+    { fastpayDriver: resolvedFastPayDriver }
+  );
   if (reconciliation.outcomes.length) logger.info?.("task_reward_reconciliation", reconciliation);
   return { ok: true, claimed: submitted.length + responses.length, results, reconciliation };
 }
@@ -98,6 +108,8 @@ export function startTaskReviewWorker({
   intervalMs = Number(process.env.TASKNODE_TASK_REVIEW_WORKER_INTERVAL_MS || 20000),
   batchLimit = Number(process.env.TASKNODE_TASK_REVIEW_WORKER_BATCH_LIMIT || 1),
   logger = console,
+  fastpayDriver = undefined,
+  env = process.env,
 } = {}) {
   const permission = taskReviewPublisherPermission({ enabled });
   if (timer || !permission.enabled) {
@@ -118,7 +130,7 @@ export function startTaskReviewWorker({
     if (running) return;
     running = true;
     try {
-      await runTrackedWork("task_review", () => processTaskReviewQueueOnce({ limit: safeBatch, logger }));
+      await runTrackedWork("task_review", () => processTaskReviewQueueOnce({ limit: safeBatch, logger, fastpayDriver, env }));
     } catch (error) {
       logger.warn?.("task_review_worker_tick_failed", { error: error?.message || String(error) });
     } finally {

@@ -1,0 +1,542 @@
+import { readFileSync } from "node:fs";
+import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import { databaseEnabled } from "../db/pool.js";
+import { pinRawCidv1Block } from "../context-ipfs.js";
+import {
+  findLinkedL1WalletOwner,
+  getLinkedL1Wallet,
+} from "../repositories/account-wallets.js";
+import {
+  ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_87_PUBLIC_KEY_BYTES,
+  SIGNATURE_ALGORITHM,
+  XWING_PUBKEY_BYTES,
+  isHexString,
+  isLowerHexString,
+} from "./message-protocol.js";
+import { localRpc } from "./read-rpc.js";
+import {
+  DEFAULT_FASTPAY_CHAIN_ID,
+  FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE,
+  FASTPAY_OPTION_D_QUORUM,
+  OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
+  fastpayTransferOrderDigestV3,
+  isFastPayPayoutsEnabled,
+  isL1Address,
+  isLowerHexOfLength,
+  isOptionDAddress,
+  safeText,
+  validateFastPayCommitteeBounds,
+} from "./fastpay-order.js";
+import { createFastPayPayoutDriver } from "./fastpay-payout.js";
+import { PostgresFastPayPayoutStore } from "./fastpay-payout-postgres.js";
+
+function hexToBytesOrNull(value = "", expectedBytes = 0) {
+  if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
+    const buf = Buffer.from(value);
+    if (expectedBytes && buf.length !== expectedBytes) return null;
+    return buf;
+  }
+  const clean = safeText(value, 16384).toLowerCase();
+  if (!clean || clean.length % 2 !== 0 || !isLowerHexString(clean)) return null;
+  const buf = Buffer.from(clean, "hex");
+  if (expectedBytes && buf.length !== expectedBytes) return null;
+  return buf;
+}
+
+export function loadFastPayPayoutSignerFromEnv(env = process.env) {
+  const keyFile = safeText(env?.TASKNODE_FASTPAY_PAYOUT_KEY_FILE, 512);
+  const envAccount = safeText(env?.TASKNODE_FASTPAY_PAYOUT_ACCOUNT, 120);
+  const envEpochRaw = safeText(env?.TASKNODE_FASTPAY_PAYOUT_KEY_EPOCH, 20);
+  const envEpoch = envEpochRaw ? Number(envEpochRaw) : 0;
+
+  if (keyFile) {
+    const raw = JSON.parse(readFileSync(keyFile, "utf8"));
+    const scheme = safeText(raw.scheme || raw.algorithm || raw.algorithm_id || "ML-DSA-87", 40).toUpperCase();
+    const isLegacy65 = scheme === "ML-DSA-65" || scheme === "ML_DSA_65";
+    const account = safeText(envAccount || raw.root_address || raw.rootAddress || raw.address, 120);
+    const keyEpoch = Number(envEpoch || raw.key_epoch || raw.keyEpoch || raw.epoch || (isLegacy65 ? 0 : 1));
+    let publicKey = hexToBytesOrNull(raw.public_key_hex || raw.publicKeyHex || raw.public_hex);
+    let secretKey = hexToBytesOrNull(raw.private_key_hex || raw.secret_key_hex || raw.secretKeyHex);
+    if (!publicKey || !secretKey) {
+      const seedBytes = Array.isArray(raw.seed)
+        ? Uint8Array.from(raw.seed)
+        : hexToBytesOrNull(raw.seed_hex || raw.seedHex, 32);
+      if (!seedBytes || seedBytes.length !== 32) {
+        throw new Error("fastpay_payout_key_file_seed_invalid");
+      }
+      const kp = isLegacy65 ? ml_dsa65.keygen(seedBytes) : ml_dsa87.keygen(seedBytes);
+      publicKey = Buffer.from(kp.publicKey);
+      secretKey = Buffer.from(kp.secretKey);
+      const expectedHex = safeText(raw.public_hex || raw.public_key_hex, 8192).toLowerCase();
+      if (expectedHex && publicKey.toString("hex") !== expectedHex) {
+        throw new Error("fastpay_payout_key_file_pubkey_mismatch");
+      }
+    }
+    return {
+      account,
+      publicKey,
+      secretKey,
+      publicKeyHex: publicKey.toString("hex"),
+      algorithm: isLegacy65 ? SIGNATURE_ALGORITHM.ML_DSA_65 : SIGNATURE_ALGORITHM.ML_DSA_87,
+      keyEpoch,
+    };
+  }
+
+  const pubHex = safeText(env?.TASKNODE_FASTPAY_PAYOUT_PUBLIC_KEY_HEX, 8192);
+  const secHex = safeText(env?.TASKNODE_FASTPAY_PAYOUT_SECRET_KEY_HEX, 16384);
+  const seedHex = safeText(env?.TASKNODE_FASTPAY_PAYOUT_SEED_HEX, 128);
+  const algName = safeText(env?.TASKNODE_FASTPAY_SIGNATURE_ALGORITHM || "ML-DSA-87", 40).toUpperCase();
+  const isLegacy65 = algName === "ML-DSA-65" || algName === "ML_DSA_65";
+
+  if (pubHex && secHex) {
+    const publicKey = hexToBytesOrNull(pubHex);
+    const secretKey = hexToBytesOrNull(secHex);
+    if (!publicKey || !secretKey) throw new Error("fastpay_payout_keypair_hex_invalid");
+    const inferred65 = isLegacy65 || publicKey.length === ML_DSA_65_PUBLIC_KEY_BYTES;
+    const expectedPubLen = inferred65 ? ML_DSA_65_PUBLIC_KEY_BYTES : ML_DSA_87_PUBLIC_KEY_BYTES;
+    if (publicKey.length !== expectedPubLen) throw new Error("fastpay_payout_pubkey_length_invalid");
+    return {
+      account: envAccount,
+      publicKey,
+      secretKey,
+      publicKeyHex: publicKey.toString("hex"),
+      algorithm: inferred65 ? SIGNATURE_ALGORITHM.ML_DSA_65 : SIGNATURE_ALGORITHM.ML_DSA_87,
+      keyEpoch: envEpoch || (inferred65 ? 0 : 1),
+    };
+  }
+
+  if (seedHex) {
+    const seedBytes = hexToBytesOrNull(seedHex, 32);
+    if (!seedBytes) throw new Error("fastpay_payout_seed_hex_invalid");
+    const kp = isLegacy65 ? ml_dsa65.keygen(seedBytes) : ml_dsa87.keygen(seedBytes);
+    const publicKey = Buffer.from(kp.publicKey);
+    const secretKey = Buffer.from(kp.secretKey);
+    return {
+      account: envAccount,
+      publicKey,
+      secretKey,
+      publicKeyHex: publicKey.toString("hex"),
+      algorithm: isLegacy65 ? SIGNATURE_ALGORITHM.ML_DSA_65 : SIGNATURE_ALGORITHM.ML_DSA_87,
+      keyEpoch: envEpoch || (isLegacy65 ? 0 : 1),
+    };
+  }
+
+  return null;
+}
+
+export function createFastPayL1RpcClient(
+  env = process.env,
+  { fetchImpl = fetch, rpcUrl = "", timeoutMs = 15_000 } = {}
+) {
+  const configuredUrl = safeText(
+    rpcUrl || env?.TASKNODE_FASTPAY_RPC_URL || env?.TASKNODE_L1_RPC_URL || env?.L1_RPC_URL,
+    512
+  );
+  if (configuredUrl) {
+    let parsed;
+    try {
+      parsed = new URL(configuredUrl);
+    } catch {
+      throw new Error("fastpay_l1_rpc_url_invalid");
+    }
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      const token = safeText(env?.TASKNODE_FASTPAY_RPC_TOKEN || env?.L1_RELAY_TOKEN, 16384);
+      let reqId = 0;
+      return async (method, params = {}) => {
+        reqId += 1;
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const response = await fetchImpl(parsed.toString(), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            version: "postfiat-local-rpc-v1",
+            id: `fastpay-${reqId}`,
+            method,
+            params,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!response.ok) {
+          throw new Error(`fastpay_l1_rpc_http_${response.status}`);
+        }
+        const body = await response.json();
+        if (body && body.ok === false) {
+          throw new Error(safeText(body.error?.code || body.error?.message || body.error || "fastpay_l1_rpc_error", 160));
+        }
+        return body && typeof body === "object" && "result" in body ? body.result : body;
+      };
+    }
+  }
+  if (env?.L1_HISTORY_RPC_URL || env?.L1_RELAY_URL) {
+    return localRpc(env, timeoutMs);
+  }
+  return null;
+}
+
+function normalizeCertificateDigest(value = "") {
+  const clean = safeText(value, 128).toLowerCase();
+  return isLowerHexOfLength(clean, 96) ? clean : "";
+}
+
+function normalizeChainHash(value = "") {
+  const clean = safeText(value, 128).toLowerCase();
+  return isLowerHexOfLength(clean, 96) ? clean : "";
+}
+
+function extractFenceCancellation(fenceRes, expectedLockId = "") {
+  if (!fenceRes || typeof fenceRes !== "object") return null;
+  const rawState = safeText(fenceRes.status || fenceRes.state || fenceRes.decision_kind, 60).toLowerCase();
+  const cancelledNode = fenceRes.cancellation || fenceRes.decision?.Cancelled || fenceRes.decision?.cancelled || null;
+  const isCancelled = rawState === "cancelled" || rawState === "cancelled_fence" || Boolean(cancelledNode);
+  if (!isCancelled) return null;
+  const lockId = normalizeChainHash(
+    cancelledNode?.lock_id || cancelledNode?.lockId || fenceRes.lock_id || fenceRes.lockId || expectedLockId
+  );
+  const recovered = cancelledNode?.recovered_object || cancelledNode?.recoveredObject || fenceRes.recovered_object || null;
+  const kind = safeText(cancelledNode?.kind || fenceRes.cancellation_kind, 60) || "cancelled_fence";
+  return {
+    kind: kind === "recovery_certificate" ? "recovery_certificate" : "cancelled_fence",
+    lockId,
+    recoveredObject: recovered,
+  };
+}
+
+// Queries L1 RPC (`owned_certificate`, `owned_fence_status`, and `tx`) to resolve a persisted
+// FastPay `order_hash` (and optional `lock_id`) without double-paying.
+export async function queryL1FastPayOrderStatus({
+  orderHash = "",
+  lockId = "",
+  rpc = null,
+  env = process.env,
+  fetchImpl = fetch,
+} = {}) {
+  const cleanOrderHash = normalizeChainHash(orderHash);
+  const cleanLockId = normalizeChainHash(lockId);
+  if (!cleanOrderHash) throw new Error("fastpay_reconcile_order_hash_invalid");
+  const client = typeof rpc === "function" ? rpc : createFastPayL1RpcClient(env, { fetchImpl });
+  if (!client) throw new Error("fastpay_l1_rpc_unconfigured");
+
+  if (cleanLockId) {
+    const certRes = await client("owned_certificate", { lock_id: cleanLockId }).catch(() => null);
+    if (certRes && typeof certRes === "object") {
+      const cert = certRes.certificate || (certRes.order ? certRes : null);
+      const certDigest = normalizeCertificateDigest(certRes.certificate_digest || certRes.certificateDigest);
+      const resOrderHash = normalizeChainHash(
+        certRes.order_hash || certRes.order_digest || certRes.orderHash || (cert?.order ? fastpayTransferOrderDigestV3(cert.order) : "")
+      );
+      if ((certRes.found !== false) && (certDigest || cert) && (!resOrderHash || resOrderHash === cleanOrderHash)) {
+        return {
+          confirmed: true,
+          source: "owned_certificate",
+          orderHash: resOrderHash || cleanOrderHash,
+          lockId: cleanLockId,
+          certificate: cert,
+          certificateDigest: certDigest,
+          blockHeight: Number(certRes.block_height || certRes.blockHeight || certRes.anchored_height || 0),
+          changeObject: certRes.change_object || certRes.changeObject || null,
+        };
+      }
+    }
+
+    const fenceRes = await client("owned_fence_status", { lock_id: cleanLockId }).catch(() => null);
+    if (fenceRes && typeof fenceRes === "object") {
+      const fenceState = safeText(fenceRes.status || fenceRes.state, 60).toLowerCase();
+      const confirmedNode = fenceRes.decision?.Confirmed || fenceRes.confirmed || null;
+      const certDigest = normalizeCertificateDigest(
+        fenceRes.certificate_digest || fenceRes.certificateDigest || confirmedNode?.certificate_digest
+      );
+      const resOrderHash = normalizeChainHash(
+        fenceRes.order_digest || fenceRes.order_hash || fenceRes.orderHash || confirmedNode?.order_digest || confirmedNode?.order_hash
+      );
+      if (["anchored", "confirmed", "certified"].includes(fenceState) || Boolean(confirmedNode)) {
+        if (!resOrderHash || resOrderHash === cleanOrderHash) {
+          return {
+            confirmed: true,
+            source: "owned_fence_status",
+            orderHash: resOrderHash || cleanOrderHash,
+            lockId: cleanLockId,
+            certificate: fenceRes.certificate || null,
+            certificateDigest: certDigest,
+            blockHeight: Number(fenceRes.block_height || fenceRes.blockHeight || fenceRes.anchored_height || 0),
+            changeObject: fenceRes.change_object || fenceRes.changeObject || null,
+          };
+        }
+      }
+      const cancellation = extractFenceCancellation(fenceRes, cleanLockId);
+      if (cancellation) {
+        return {
+          confirmed: false,
+          certified: false,
+          source: "owned_fence_status",
+          orderHash: cleanOrderHash,
+          lockId: cleanLockId,
+          reason: "cancelled",
+          cancellation,
+        };
+      }
+    }
+  }
+
+  const txRes = await client("tx", { tx_id: cleanOrderHash }).catch(() => null);
+  if (txRes && typeof txRes === "object") {
+    const txHash = normalizeChainHash(txRes.tx_id || txRes.order_hash || txRes.order_digest || txRes.hash);
+    const certDigest = normalizeCertificateDigest(txRes.certificate_digest || txRes.certificateDigest);
+    const accepted =
+      txRes.accepted === true ||
+      txRes.validated === true ||
+      txRes.confirmed === true ||
+      ["confirmed", "finalized", "anchored", "accepted"].includes(safeText(txRes.status, 40).toLowerCase());
+    if (accepted && txHash === cleanOrderHash) {
+      return {
+        confirmed: true,
+        source: "tx",
+        orderHash: txHash,
+        txHash,
+        lockId: normalizeChainHash(txRes.lock_id || txRes.fastpay_lock_id || cleanLockId),
+        certificate: txRes.certificate || null,
+        certificateDigest: certDigest,
+        blockHeight: Number(txRes.block_height || txRes.blockHeight || txRes.height || 0),
+        changeObject: txRes.change_object || txRes.changeObject || null,
+      };
+    }
+  }
+
+  return { confirmed: false, certified: false, orderHash: cleanOrderHash, lockId: cleanLockId, reason: "not_found" };
+}
+
+export function verifyOptionDFastPayCertificate({
+  orderHash = "",
+  order = null,
+  certificate = null,
+  certificateDigest = "",
+  committeeSize = FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE,
+  quorum = FASTPAY_OPTION_D_QUORUM,
+} = {}) {
+  const cleanOrderHash = normalizeChainHash(orderHash);
+  const cleanDigest = normalizeCertificateDigest(certificateDigest || certificate?.certificate_digest || certificate?.certificateDigest);
+  if (!cleanOrderHash || !cleanDigest) return { ok: false, reason: "missing_order_or_certificate_digest" };
+  try {
+    validateFastPayCommitteeBounds({ committeeSize, quorum });
+  } catch (error) {
+    return { ok: false, reason: error?.message || "committee_bounds_invalid" };
+  }
+  if (certificate && typeof certificate === "object") {
+    if (certificate.order) {
+      const computed = fastpayTransferOrderDigestV3(certificate.order);
+      if (computed !== cleanOrderHash) return { ok: false, reason: "certificate_order_digest_mismatch" };
+    } else if (order) {
+      const computed = fastpayTransferOrderDigestV3(order);
+      if (computed !== cleanOrderHash) return { ok: false, reason: "order_digest_mismatch" };
+    }
+    if (Array.isArray(certificate.votes)) {
+      const voters = new Set();
+      for (const vote of certificate.votes) {
+        const id = safeText(vote?.validator_id || vote?.validatorId, 160);
+        if (!id || voters.has(id)) return { ok: false, reason: "duplicate_or_missing_validator_vote" };
+        voters.add(id);
+      }
+      if (voters.size > FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE) {
+        return { ok: false, reason: "certificate_votes_exceed_option_d_cap" };
+      }
+      if (voters.size < quorum) {
+        return { ok: false, reason: "certificate_quorum_not_met" };
+      }
+    }
+  }
+  return { ok: true, certificateDigest: cleanDigest };
+}
+
+export async function pinFastPayEnvelopeRawCidv1({
+  rawEnvelopeBytes,
+  cid,
+  taskId = "",
+  payoutId = "",
+  schema = "pf.reward.v1",
+  skipReplication = false,
+  env = process.env,
+  fetchImpl = fetch,
+} = {}) {
+  const pinned = await pinRawCidv1Block(rawEnvelopeBytes, {
+    name: `tasknode-${safeText(schema, 40).split(".").join("-")}-${safeText(taskId || payoutId, 48) || "envelope"}.bin`,
+    keyvalues: {
+      app: "tasknodeofficial",
+      content_kind: "REWARD",
+      schema: safeText(schema, 80),
+      task_id: safeText(taskId, 180),
+      payout_id: safeText(payoutId, 180),
+    },
+    skipReplication,
+    env,
+    fetchImpl,
+  });
+  if (cid && pinned.cid !== cid) {
+    throw new Error(`fastpay_raw_pin_cid_mismatch:${pinned.cid}:${cid}`);
+  }
+  return { ok: true, cid: pinned.cid, provider: pinned.provider, sha256: pinned.sha256, sizeBytes: pinned.sizeBytes };
+}
+
+export async function resolveFastPayRecipient({
+  row = {},
+  accountId = "",
+  walletAddress = "",
+  chainId = DEFAULT_FASTPAY_CHAIN_ID,
+  env = process.env,
+  getLinkedL1WalletFn = getLinkedL1Wallet,
+  findLinkedL1WalletOwnerFn = findLinkedL1WalletOwner,
+} = {}) {
+  const explicitAccount = safeText(row.l1_recipient_account || row.l1RecipientAccount, 120);
+  const subjectWallet = safeText(walletAddress || row.subject_wallet || row.recipient_wallet, 120);
+  let recipientAccount = explicitAccount || (isL1Address(subjectWallet) ? subjectWallet : "");
+  let recipientPubkeyHex = safeText(row.l1_recipient_pubkey_hex || row.l1RecipientPubkeyHex, 8192).toLowerCase();
+  let recipientXWingPublicKey = hexToBytesOrNull(
+    row.recipient_xwing_public_key || row.recipientXWingPublicKey,
+    XWING_PUBKEY_BYTES
+  );
+  let linkedWallet = null;
+
+  const targetAccountId = safeText(accountId || row.account_id, 180);
+  const needsLookup = !recipientAccount || !recipientPubkeyHex || !recipientXWingPublicKey;
+  if (needsLookup && targetAccountId && typeof getLinkedL1WalletFn === "function") {
+    const linked = await getLinkedL1WalletFn({ accountId: targetAccountId, chainId }).catch(() => null);
+    if (linked?.status === "linked" && isOptionDAddress(linked.l1Address)) {
+      linkedWallet = linked;
+      if (!recipientAccount) recipientAccount = linked.l1Address;
+      if (!recipientPubkeyHex && linked.everydayPubkeyHex) recipientPubkeyHex = linked.everydayPubkeyHex.toLowerCase();
+      if (!recipientXWingPublicKey && linked.xwingPubkeyHex) {
+        recipientXWingPublicKey = hexToBytesOrNull(linked.xwingPubkeyHex, XWING_PUBKEY_BYTES);
+      }
+    }
+  }
+  if ((!recipientPubkeyHex || !recipientXWingPublicKey) && isOptionDAddress(recipientAccount) && typeof findLinkedL1WalletOwnerFn === "function") {
+    const owner = await findLinkedL1WalletOwnerFn({ l1Address: recipientAccount, chainId }).catch(() => null);
+    if (owner?.wallet?.status === "linked") {
+      linkedWallet = linkedWallet || owner.wallet;
+      if (!recipientPubkeyHex && owner.wallet.everydayPubkeyHex) {
+        recipientPubkeyHex = owner.wallet.everydayPubkeyHex.toLowerCase();
+      }
+      if (!recipientXWingPublicKey && owner.wallet.xwingPubkeyHex) {
+        recipientXWingPublicKey = hexToBytesOrNull(owner.wallet.xwingPubkeyHex, XWING_PUBKEY_BYTES);
+      }
+    }
+  }
+
+  const serviceXWingPublicKey = hexToBytesOrNull(
+    row.service_xwing_public_key || row.serviceXWingPublicKey || env?.TASKNODE_FASTPAY_SERVICE_XWING_PUBLIC_KEY_HEX,
+    XWING_PUBKEY_BYTES
+  );
+
+  return {
+    recipientAccount,
+    recipientPubkeyHex,
+    recipientXWingPublicKey,
+    serviceXWingPublicKey,
+    keyEpoch: Number(linkedWallet?.keyEpoch || 0),
+    linkedWallet,
+  };
+}
+
+function fastpayDomainFromEnv(env = process.env, chainId = DEFAULT_FASTPAY_CHAIN_ID) {
+  const genesisHash = safeText(env?.TASKNODE_FASTPAY_GENESIS_HASH || env?.TASKNODE_L1_GENESIS_HASH, 128).toLowerCase();
+  const registryId = safeText(env?.TASKNODE_FASTPAY_REGISTRY_ID, 128).toLowerCase();
+  const protocolVersion = Number(env?.TASKNODE_FASTPAY_PROTOCOL_VERSION || 1);
+  if (!genesisHash || !registryId) return null;
+  return {
+    schema: safeText(env?.TASKNODE_FASTPAY_DOMAIN_SCHEMA || OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2, 120),
+    chain_id: chainId,
+    genesis_hash: genesisHash,
+    protocol_version: protocolVersion,
+    registry_id: registryId,
+  };
+}
+
+export function createConfiguredFastPayDriver(env = process.env, db = null, overrides = {}) {
+  if (!overrides.forceEnabled && !isFastPayPayoutsEnabled(env)) {
+    return null;
+  }
+  const payoutSigner = overrides.payoutSigner || loadFastPayPayoutSignerFromEnv(env);
+  if (!payoutSigner) {
+    if (overrides.requireConfigured) throw new Error("fastpay_payout_signer_not_configured");
+    return null;
+  }
+  const chainId = safeText(overrides.chainId || env?.TASKNODE_FASTPAY_CHAIN_ID || DEFAULT_FASTPAY_CHAIN_ID, 120);
+  const store = overrides.store || (db || databaseEnabled() ? new PostgresFastPayPayoutStore({ pool: db || null }) : null);
+  if (!store) {
+    if (overrides.requireConfigured) throw new Error("fastpay_payout_store_not_configured");
+    return null;
+  }
+
+  const rpc = overrides.rpc || createFastPayL1RpcClient(env, { fetchImpl: overrides.fetchImpl });
+  const fastpayDomain = overrides.fastpayDomain || fastpayDomainFromEnv(env, chainId);
+  const fastpayRecoveryWindow = overrides.fastpayRecoveryWindow || (rpc
+    ? async () => {
+        const status = await rpc("status", {});
+        const committee = await rpc("fastpay_recovery_committee", {}).catch(() => null);
+        const height = Number(status?.block_height || status?.height || 1);
+        const committeeEpoch = Number(committee?.committee_epoch || committee?.epoch || env?.TASKNODE_FASTPAY_COMMITTEE_EPOCH || 1);
+        const committeeSize = Number(committee?.committee_size || committee?.members?.length || FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE);
+        const quorum = Number(committee?.quorum || FASTPAY_OPTION_D_QUORUM);
+        validateFastPayCommitteeBounds({ committeeSize, quorum });
+        const validitySpan = Math.min(10_000, Math.max(10, Number(env?.TASKNODE_FASTPAY_VALIDITY_SPAN_BLOCKS || 100)));
+        const recoverySpan = Math.min(10_000, Math.max(10, Number(env?.TASKNODE_FASTPAY_RECOVERY_SPAN_BLOCKS || 100)));
+        return {
+          committee_epoch: committeeEpoch,
+          committee_size: committeeSize,
+          quorum,
+          valid_from_height: height,
+          expires_at_height: height + validitySpan,
+          recovery_closes_at_height: height + validitySpan + recoverySpan,
+        };
+      }
+    : null);
+
+  const submitFastPayOrder = overrides.submitFastPayOrder || (rpc
+    ? async ({ orderHash, signedOrder }) => {
+        const method = safeText(env?.TASKNODE_FASTPAY_SUBMIT_RPC_METHOD || "owned_transfer_submit_v3", 120);
+        const res = await rpc(method, { order_hash: orderHash, signed_order: signedOrder });
+        return res && typeof res === "object" ? res : {};
+      }
+    : null);
+
+  if (!submitFastPayOrder) {
+    if (overrides.requireConfigured) throw new Error("fastpay_l1_rpc_not_configured");
+    return null;
+  }
+
+  const queryFastPayOrder = overrides.queryFastPayOrder || (rpc
+    ? (orderHash, opts = {}) => queryL1FastPayOrderStatus({ orderHash, lockId: opts?.lockId || "", rpc, env })
+    : null);
+
+  const verifyFastPayCertificate = overrides.verifyFastPayCertificate || ((args) => verifyOptionDFastPayCertificate(args));
+  const serviceXWingPublicKey = hexToBytesOrNull(
+    overrides.serviceXWingPublicKey || env?.TASKNODE_FASTPAY_SERVICE_XWING_PUBLIC_KEY_HEX,
+    XWING_PUBKEY_BYTES
+  );
+  const pinEnvelope = overrides.pinEnvelope || ((args) => pinFastPayEnvelopeRawCidv1({ ...args, env, fetchImpl: overrides.fetchImpl || fetch }));
+
+  return createFastPayPayoutDriver({
+    chainId,
+    store,
+    payoutSigner,
+    payoutAccount: overrides.payoutAccount || payoutSigner.account || safeText(env?.TASKNODE_FASTPAY_PAYOUT_ACCOUNT, 120),
+    keyEpoch: overrides.keyEpoch ?? payoutSigner.keyEpoch,
+    signatureAlgorithm: overrides.signatureAlgorithm ?? payoutSigner.algorithm,
+    serviceXWingPublicKey,
+    fastpayDomain,
+    fastpayRecoveryWindow,
+    submitFastPayOrder,
+    queryFastPayOrder,
+    verifyFastPayCertificate,
+    verifyFastPayLockCancellation: overrides.verifyFastPayLockCancellation || null,
+    submitConsensusFallback: overrides.submitConsensusFallback || null,
+    pinEnvelope,
+    signOwnedTransferOrder: overrides.signOwnedTransferOrder || null,
+    env,
+  });
+}
+
+export function isValidHexDigest(value = "", length = 96) {
+  const clean = safeText(value, length + 8);
+  return clean.length === length && isHexString(clean);
+}

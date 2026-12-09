@@ -169,6 +169,17 @@ export class PostgresFastPayPayoutStore {
     return rowToPayout(res.rows[0]);
   }
 
+  async getPayoutByOrderHash(orderHash) {
+    this.assertDatabaseReady();
+    const hash = safeText(orderHash, 128).toLowerCase();
+    if (!hash) return null;
+    const res = await this.db.query(
+      "SELECT * FROM l1_fastpay_payouts WHERE order_hash = $1 LIMIT 1",
+      [hash]
+    );
+    return rowToPayout(res.rows[0]);
+  }
+
   async leaseObject({ payoutId, minAtoms, ownerToken = "" } = {}) {
     this.assertDatabaseReady();
     const id = safeText(payoutId, 180);

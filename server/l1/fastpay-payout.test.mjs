@@ -948,3 +948,47 @@ test("the outer envelope rejects unknown fields and enforces the raw byte ceilin
   assert.throws(() => decodeEnvelopeRaw(Buffer.from("f00101", "hex")), /unknown_envelope_field/);
   assert.throws(() => decodeEnvelopeRaw(Buffer.alloc(1_048_577)), /envelope_too_large/);
 });
+
+test("Option D ML-DSA-87 + key_epoch + pf<64-hex> + postfiat-testnet-1 payout and fast-lanes v1.2 bounds", async () => {
+  const { SIGNATURE_ALGORITHM, generateMlDsa87Keypair } = await import("./message-protocol.js");
+  const fp = await import("./fastpay-payout.js");
+  const rootAddr = (label) => `pf${seed32(label).toString("hex")}`;
+  const payout = generateMlDsa87Keypair(seed32("optd-payout"), { account: rootAddr("optd-payout-root") });
+  const recip = generateMlDsa87Keypair(seed32("optd-recip"), { account: rootAddr("optd-recip-root") });
+  const kem = generateXWingKeypair(seed32("optd-recip-kem"));
+  const built = await buildFastPayRewardEnvelopeAndMemo({
+    rewardId: "rew-optd-1", taskId: "task-optd-1", recipientAccount: recip.account, amountAtoms: 15_000_000n,
+    summary: "Option D reward", recipients: [{ account: recip.account, xwingPublicKey: kem.publicKey }],
+    payoutSigner: { ...payout, keyEpoch: 3 },
+  });
+  assert.equal(built.chainId, "postfiat-testnet-1");
+  assert.equal(built.signatureAlgorithm, SIGNATURE_ALGORITHM.ML_DSA_87);
+  assert.equal(built.keyEpoch, 3);
+  assert.equal(built.cekCommitmentHex.length, 64);
+  const badge = classifyRewardBadge({ rawEnvelopeBytes: built.rawEnvelopeBytes, txSignerAccount: payout.account, officialPayoutPubkeyHex: payout.publicKeyHex });
+  assert.equal(badge.verified, true);
+  assert.equal(badge.badge, TASK_REWARD_BADGE_LABEL);
+  const dec = await decryptPrivateEnvelope({ rawEnvelopeBytes: built.rawEnvelopeBytes, recipientXWingSecretKey: kem.secretKey, recipientXWingPublicKey: kem.publicKey, expectedSenderPubkeyHex: payout.publicKeyHex, requireCekCommitment: true });
+  assert.equal(decodeRewardNotice(dec.plaintextBytes).amountAtoms, 15_000_000n);
+  let sent = null;
+  const driver = createFastPayPayoutDriver({
+    store: new InMemoryFastPayPayoutStore([{ objectId: seed32("optd-obj").toString("hex"), valueAtoms: 100_000_000n, version: 1, nonce: 0 }]),
+    payoutSigner: { ...payout, keyEpoch: 3 },
+    env: { TASKNODE_L1_ONLY: "true" },
+    fastpayDomain: { schema: fp.OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2, chain_id: "postfiat-testnet-1", genesis_hash: "11".repeat(48), protocol_version: 1, registry_id: "22".repeat(48) },
+    fastpayRecoveryWindow: async () => ({ committee_epoch: 4, committee_size: 7, quorum: 5, valid_from_height: 100, expires_at_height: 200, recovery_closes_at_height: 300 }),
+    verifyFastPayCertificate: async () => true,
+    submitFastPayOrder: async (x) => { sent = x; return { certificateDigest: "a".repeat(96), blockHeight: 105 }; },
+  });
+  const res = await driver.executePayout({ payoutId: "task-optd-1", taskId: "task-optd-1", recipientAccount: recip.account, recipientPubkeyHex: recip.publicKeyHex, recipientXWingPublicKey: kem.publicKey, amountAtoms: 15_000_000n });
+  assert.equal(res.ok, true);
+  assert.equal(sent.signedOrder.signature_algorithm, "ML-DSA-87");
+  assert.equal(sent.signedOrder.key_epoch, 3);
+  assert.equal(sent.signedOrder.owner_account, payout.account);
+  assert.equal(fp.verifyOwnedTransferV3Signature(sent.signedOrder), true);
+  assert.throws(() => fp.validateFastPayCommitteeBounds({ committeeSize: 8, quorum: 6 }), /committee_exceeds_option_d_cap/);
+  assert.throws(() => fp.validateFastPayCommitteeBounds({ committeeSize: 7, quorum: 4 }), /committee_quorum_invalid/);
+  assert.throws(() => fp.validateFastPayOrderBounds({ ...sent.order, inputs: Array.from({ length: 17 }, (_, i) => ({ id: `${i}`, version: 0 })) }), /inputs_exceed_cap/);
+  assert.throws(() => fp.validateFastPayOrderBounds(sent.order, { signedOrderBytes: Buffer.alloc(131_073) }), /exceeds_131072_byte_cap/);
+  assert.throws(() => fp.validateFastPayOrderBounds({ ...sent.order, fee: 1 }), /below_minimum_fee/);
+});
