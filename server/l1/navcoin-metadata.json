@@ -1,11 +1,11 @@
 [
   {
-    "asset_id": "52285e4ded1d58113cfaa12bbc034b8b10213f699b3224c74160450229d6bf7ccfe505c78f2599d975ae2ecf98f7d8af",
+    "asset_id": "fbaf50d057e856a392f28f71e6706166c133bacf012651f142d0371b877c3831c0c7b94b899daab8f7bc03ba9f2009dc",
     "slug": "b24",
     "name": "B24",
     "retired": false,
-    "description": "Backed by a Schwab brokerage account.",
-    "methodology": "NAV uses the finalized reserve valuation and circulating supply recorded on Post Fiat. Verification coverage is taken from each packet; finalization alone does not prove the reserves. The brokerage reading is attested; a separate native subscription reserve is reported.",
+    "description": "Backed by a Schwab brokerage account attested inside an AWS Nitro Enclave and verified via SP1 Groth16 on postfiat-testnet-1.",
+    "methodology": "NAV uses the finalized reserve valuation and circulating supply recorded on Post Fiat. The Schwab brokerage liquidation value is captured inside an AWS Nitro Enclave, verified inside an SP1 Groth16 reserve proof (sp1-nav-reserve-v1), and finalized on postfiat-testnet-1.",
     "valuation_decimals": 6
   },
   {
@@ -18,13 +18,13 @@
     "valuation_decimals": 8
   },
   {
-    "asset_id": "43b9ba500a8cc04b13a10f35c3187ff09fdf52a3accfb507226144dcbe2ef14f4b2e1d555c62bbdf63e5cf3e7e8231cc",
+    "asset_id": "a06661c7f8d40f69513fef41e38ead219dfe0cb586ecb45ae6b894859365f8e580c9b997075817742f128052f3ae41d6",
     "slug": "bmnrc",
     "name": "BMNRC",
     "retired": false,
-    "description": "A NAVCoin linked to an Ethereum wrapped token.",
-    "methodology": "NAV uses the finalized reserve valuation and circulating supply recorded on Post Fiat. Verification coverage is taken from each packet; finalization alone does not prove the reserves. The chain profile and packet identify the valuation source. A detailed asset-by-asset valuation methodology has not been published here.",
-    "valuation_decimals": 8
+    "description": "Delta-neutral BMNR carry NAVCoin backed by StakeHub's segregated Perimeter A (Ethereum BMNRon/USDC on Felix + isolated Hyperliquid xyz:BMNR short).",
+    "methodology": "NAV uses the finalized 6-decimal USD reserve valuation and circulating supply recorded on Post Fiat. Perimeter A Ethereum EIP-1186 storage proofs, Felix BMNRon quotes, and Hyperliquid isolated xyz:BMNR equity are attested into an SP1 Groth16 reserve proof (sp1-nav-reserve-v1) with primary creation and cash-in against bridged Solana PFUSDC.",
+    "valuation_decimals": 6
   },
   {
     "asset_id": "ca7845134c8e95819082fcd2f1612808e20a37dfabab98dab120f99fd2c54c18ffb50d98c0664480420c881773244627",
