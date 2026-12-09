@@ -1,7 +1,44 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import sodium from "libsodium-wrappers";
+import {
+  AEAD_KEY_BYTES,
+  AEAD_NONCE_BYTES,
+  AEAD_TAG_BYTES,
+  BODY_ENCODING,
+  CIDV1_RAW_BYTES,
+  CIPHER_SUITE,
+  CONTENT_KIND,
+  DEFAULT_MAX_SEALED_SCAN_WRAPS,
+  DOMAIN_MESSAGE_KEY_KDF,
+  DOMAIN_XWING_WRAP_INFO,
+  MAX_ENVELOPE_RECIPIENTS,
+  MAX_MANIFEST_PLAINTEXT_BYTES,
+  MAX_SINGLE_ENVELOPE_BYTES,
+  ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_65_SIGNATURE_BYTES,
+  ML_DSA_87_PUBLIC_KEY_BYTES,
+  ML_DSA_87_SIGNATURE_BYTES,
+  POINTER_FLAG,
+  POINTER_TARGET,
+  SCHEMA_ID,
+  SIGNATURE_ALGORITHM,
+  VISIBILITY,
+  XWING_CIPHERTEXT_BYTES,
+  XWING_PUBKEY_BYTES,
+  addressFromPublicKey,
+  computeCekCommitmentBytes,
+  computeKeyBindingPreimageBytes,
+  computeMessageAadContextBytes,
+  computeRecipientKeyIdBytes,
+  computeSealedRecipientTagBytes,
+  deriveXWingWrapKekBytes,
+  envelopeSigningPreimageBytes,
+  isOptionDAddress,
+  validateManifest,
+  verifyCekCommitmentBytes,
+} from "../../shared/l1-message-protocol.js";
 import {
   cidBinToMultibase,
   cidMultibaseToBin,
@@ -11,22 +48,71 @@ import {
   encodeIpfsCidRef,
   hashHexDomain,
   hkdfSha256,
-  pbBytes,
-  pbMsg,
-  pbString,
-  pbVarint,
   sha256Bytes,
   sha3_384Bytes,
   toBytes,
 } from "./wire-codec.js";
+import {
+  buildFastPayPointerMemo,
+  decodeAnyPointerMemo,
+  decodeEnvelopeRaw,
+  decodeFastPayPaymentRef,
+  decodeLegacyPointerV4,
+  decodeManifest,
+  decodeManifestChunk,
+  decodeMessageHeader,
+  decodeMessageKeyBinding,
+  decodePointerV5,
+  decodeRecipientWrap,
+  decodeRewardNotice,
+  decodeTextMessage,
+  decodeXWingEncryptionHeader,
+  encodeEnvelope,
+  encodeFastPayPaymentRef,
+  encodeManifest,
+  encodeManifestChunk,
+  encodeMessageHeader,
+  encodeMessageKeyBinding,
+  encodePointerV5,
+  encodeRecipientWrap,
+  encodeRewardNotice,
+  encodeTextMessage,
+  encodeXWingEncryptionHeader,
+} from "./message-codec.js";
 
+export * from "../../shared/l1-message-protocol.js";
 export {
+  buildFastPayPointerMemo,
   cidBinToMultibase,
   cidMultibaseToBin,
   computeRawCidV1,
+  decodeAnyPointerMemo,
+  decodeEnvelopeRaw,
+  decodeFastPayPaymentRef,
   decodeIpfsCidRef,
+  decodeLegacyPointerV4,
+  decodeManifest,
+  decodeManifestChunk,
+  decodeMessageHeader,
+  decodeMessageKeyBinding,
+  decodePointerV5,
+  decodeRecipientWrap,
+  decodeRewardNotice,
+  decodeTextMessage,
   decodeWireFields,
+  decodeXWingEncryptionHeader,
+  encodeEnvelope,
+  encodeFastPayPaymentRef,
   encodeIpfsCidRef,
+  encodeManifest,
+  encodeManifestChunk,
+  encodeMessageHeader,
+  encodeMessageKeyBinding,
+  encodePointerV5,
+  encodeRecipientWrap,
+  encodeRewardNotice,
+  encodeTextMessage,
+  encodeXWingEncryptionHeader,
   hashHexDomain,
   hkdfSha256,
   sha256Bytes,
@@ -34,632 +120,36 @@ export {
   toBytes,
 };
 
-export const POINTER_MEMO_TYPE = "pf.ptr";
-export const POINTER_MEMO_FORMAT_V5 = "v5";
-export const POINTER_MEMO_FORMAT_V4 = "v4";
-export const POINTER_MEMO_TYPE_HEX = "70662e707472";
-export const POINTER_MEMO_FORMAT_V5_HEX = "7635";
-export const MAX_PAYMENT_MEMO_DATA_BYTES = 256;
-export const MAX_SINGLE_ENVELOPE_BYTES = 1_048_576;
-export const TASK_REWARD_BADGE_LABEL = "Task reward";
-
-export const ADDRESS_PREFIX = "pf";
-export const ADDRESS_DERIVATION_DOMAIN = "postfiat.address.v1";
-export const DOMAIN_ENVELOPE_SIGN = "postfiat-l1-v2/message-envelope/v1";
-export const DOMAIN_MESSAGE_AAD = "postfiat-l1-v2/message-aad/v1";
-export const DOMAIN_XWING_WRAP_INFO = "postfiat-l1-v2/xwing-wrap/v1";
-const CEK_COMMIT_PREFIX = Buffer.from("postfiat-l1-v2/cek-commit/v1\0", "ascii");
-const SEALED_TAG_PREFIX = Buffer.from("postfiat-l1-v2/sealed-recipient-tag/v1\0", "ascii");
-export const DOMAIN_MESSAGE_KEY_KDF = "postfiat-l1-v2/message-key/v1";
-export const DOMAIN_MESSAGE_KEY_BIND = "postfiat-l1-v2/message-key-bind/v1";
-
-export const CONTENT_KIND = Object.freeze({
-  UNSPECIFIED: 0,
-  TASK: 1,
-  TASK_UPDATE: 2,
-  TASK_SUBMISSION: 3,
-  CHAT: 4,
-  CONTEXT: 5,
-  REWARD: 6,
-  POLICY: 7,
-  IDENTITY: 8,
-  ASSET: 9,
-  DOCUMENT: 10,
-  SYSTEM: 11,
-  GOVERNANCE: 12,
-  NFT: 13,
-  X402: 14,
-  TEST: 99,
-});
-
-export const CONTENT_KIND_BY_VALUE = Object.freeze(
-  Object.fromEntries(Object.entries(CONTENT_KIND).map(([k, v]) => [v, k]))
-);
-
-export const POINTER_TARGET = Object.freeze({
-  UNSPECIFIED: 0,
-  CONTENT_BLOB: 1,
-  MANIFEST: 2,
-  INLINE: 3,
-});
-
-export const POINTER_FLAG = Object.freeze({
-  UNSPECIFIED: 0,
-  PRIVATE: 0x01,
-  PUBLIC: 0x02,
-  EPHEMERAL: 0x04,
-  TOMBSTONE: 0x08,
-  MULTIPART: 0x10,
-  SEALED: 0x20,
-});
-
-export const VISIBILITY_FLAG_MASK = POINTER_FLAG.PRIVATE | POINTER_FLAG.PUBLIC | POINTER_FLAG.SEALED;
-export const ALLOWED_POINTER_FLAG_MASK = 0x3f;
-
-export const VISIBILITY = Object.freeze({
-  UNSPECIFIED: 0,
-  PUBLIC: 1,
-  PRIVATE: 2,
-  SEALED: 3,
-});
-
-export const CIPHER_SUITE = Object.freeze({
-  UNSPECIFIED: 0,
-  NONE: 1,
-  XWING_XCHACHA20_POLY1305: 2,
-  LEGACY_X25519_XCHACHA20_POLY1305: 3,
-});
-
-export const SIGNATURE_ALGORITHM = Object.freeze({
-  UNSPECIFIED: 0,
-  ML_DSA_65: 1,
-  ML_DSA_87: 2,
-});
-
-export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
-export const ML_DSA_65_SIGNATURE_BYTES = 3309;
-export const ML_DSA_87_PUBLIC_KEY_BYTES = 2592;
-export const ML_DSA_87_SIGNATURE_BYTES = 4627;
-
-export const BODY_ENCODING = Object.freeze({
-  UNSPECIFIED: 0,
-  PROTOBUF: 1,
-  CANONICAL_JSON: 2,
-  RAW_UTF8: 3,
-  RAW_BYTES: 4,
-});
-
-export const PAYMENT_LANE = Object.freeze({
-  UNSPECIFIED: 0,
-  FASTPAY: 1,
-  CONSENSUS_PFT: 2,
-  CONSENSUS_ISSUED: 3,
-});
-
-export const SCHEMA_ID = Object.freeze({
-  CUSTOM: 1,
-  MESSAGE_TEXT_V1: 100,
-  REWARD_V1: 201,
-  NFT_METADATA_V1: 400,
-  NFT_CLAIM_V1: 401,
-  X402_REQUEST_V1: 402,
-  NFT_PROVENANCE_V1: 403,
-});
-
-export function isOptionDAddress(value) {
-  return typeof value === "string" && /^pf[0-9a-f]{64}$/.test(value);
-}
-
-export function isLegacyL1Address(value) {
-  return typeof value === "string" && /^pf[0-9a-f]{40}$/.test(value);
-}
-
-export function isL1Address(value) {
-  return isOptionDAddress(value) || isLegacyL1Address(value);
-}
-
-export function addressFromPublicKey(publicKey) {
-  const digest = createHash("sha3-384")
-    .update(Buffer.from(ADDRESS_DERIVATION_DOMAIN, "utf8"))
-    .update(Buffer.from([0]))
-    .update(toBytes(publicKey))
-    .digest();
-  return `${ADDRESS_PREFIX}${digest.subarray(0, 20).toString("hex")}`;
-}
-
-export function validatePointerFlags(flags) {
-  const mask = Number(flags || 0);
-  if (!Number.isInteger(mask) || mask < 0 || (mask & ~ALLOWED_POINTER_FLAG_MASK) !== 0) {
-    throw new Error("pointer_flags_unsupported_bits");
-  }
-  const visBits = mask & VISIBILITY_FLAG_MASK;
-  const count =
-    ((visBits & POINTER_FLAG.PRIVATE) ? 1 : 0) +
-    ((visBits & POINTER_FLAG.PUBLIC) ? 1 : 0) +
-    ((visBits & POINTER_FLAG.SEALED) ? 1 : 0);
-  if (count !== 1) {
-    throw new Error("pointer_flags_must_set_exact_one_visibility_bit");
-  }
-  return mask;
-}
-
-export function encodePointerV5({
-  cidBin = null,
-  cid_bin = null,
-  cidMultibase = "",
-  target = POINTER_TARGET.CONTENT_BLOB,
-  kind = CONTENT_KIND.UNSPECIFIED,
-  schema = 0,
-  taskId = "",
-  task_id = "",
-  threadId = "",
-  thread_id = "",
-  contextId = "",
-  context_id = "",
-  flags = 0,
-  inlinePayload = null,
-  inline_payload = null,
-  schemaName = "",
-  schema_name = "",
-} = {}) {
-  const validFlags = validatePointerFlags(flags);
-  const resolvedTarget = Number(target || 0);
-  const resolvedCidBin = cidBin
-    ? toBytes(cidBin)
-    : cid_bin
-      ? toBytes(cid_bin)
-      : cidMultibase
-        ? cidMultibaseToBin(cidMultibase)
-        : Buffer.alloc(0);
-  const resolvedInline = inlinePayload
-    ? toBytes(inlinePayload)
-    : inline_payload
-      ? toBytes(inline_payload)
-      : Buffer.alloc(0);
-
-  if (resolvedTarget === POINTER_TARGET.INLINE) {
-    if (resolvedCidBin.length > 0) throw new Error("pointer_inline_must_omit_cid_bin");
-    if (resolvedInline.length === 0) throw new Error("pointer_inline_requires_payload");
-  } else if (resolvedTarget === POINTER_TARGET.CONTENT_BLOB || resolvedTarget === POINTER_TARGET.MANIFEST) {
-    if (resolvedCidBin.length !== 36) throw new Error("pointer_requires_36_byte_cid_bin");
-    if (resolvedInline.length > 0) throw new Error("pointer_blob_must_omit_inline_payload");
-  } else {
-    throw new Error("pointer_invalid_target");
-  }
-
-  const resolvedSchema = Number(schema || 0);
-  const resolvedSchemaName = String(schemaName || schema_name || "");
-  if (resolvedSchema === SCHEMA_ID.CUSTOM && !resolvedSchemaName) {
-    throw new Error("pointer_custom_schema_requires_schema_name");
-  }
-
-  const encoded = Buffer.concat([
-    pbBytes(1, resolvedCidBin),
-    pbVarint(2, resolvedTarget),
-    pbVarint(3, Number(kind || 0)),
-    pbVarint(4, resolvedSchema),
-    pbString(5, taskId || task_id),
-    pbString(6, threadId || thread_id),
-    pbString(7, contextId || context_id),
-    pbVarint(8, validFlags),
-    pbBytes(9, resolvedInline),
-    pbString(10, resolvedSchemaName),
-  ]);
-
-  if (encoded.length > MAX_PAYMENT_MEMO_DATA_BYTES) {
-    throw new Error(`pointer_v5_exceeds_256_bytes:${encoded.length}`);
-  }
-  return encoded;
-}
-
-export function decodePointerV5(bufOrHex) {
-  const raw = toBytes(bufOrHex);
-  if (raw.length > MAX_PAYMENT_MEMO_DATA_BYTES) throw new Error("pointer_v5_exceeds_256_bytes");
-  const out = {
-    version: "v5",
-    cidBin: Buffer.alloc(0),
-    cidBinHex: "",
-    cid: "",
-    target: 0,
-    kind: 0,
-    kindLabel: "UNSPECIFIED",
-    schema: 0,
-    taskId: "",
-    threadId: "",
-    contextId: "",
-    flags: 0,
-    inlinePayload: Buffer.alloc(0),
-    schemaName: "",
-  };
-  for (const { fieldNum, value } of decodeWireFields(raw)) {
-    if (fieldNum === 1) out.cidBin = Buffer.from(value);
-    else if (fieldNum === 2) out.target = Number(value);
-    else if (fieldNum === 3) out.kind = Number(value);
-    else if (fieldNum === 4) out.schema = Number(value);
-    else if (fieldNum === 5) out.taskId = value.toString("utf8");
-    else if (fieldNum === 6) out.threadId = value.toString("utf8");
-    else if (fieldNum === 7) out.contextId = value.toString("utf8");
-    else if (fieldNum === 8) out.flags = Number(value);
-    else if (fieldNum === 9) out.inlinePayload = Buffer.from(value);
-    else if (fieldNum === 10) out.schemaName = value.toString("utf8");
-  }
-  if (!encodePointerV5(out).equals(raw)) throw new Error("noncanonical_pointer_v5");
-  out.kindLabel = CONTENT_KIND_BY_VALUE[out.kind] || String(out.kind);
-  out.cidBinHex = out.cidBin.toString("hex");
-  if (out.cidBin.length === 36) out.cid = cidBinToMultibase(out.cidBin);
-  out.visibility =
-    (out.flags & POINTER_FLAG.PUBLIC)
-      ? "public"
-      : (out.flags & POINTER_FLAG.SEALED)
-        ? "sealed"
-        : "private";
-  return out;
-}
-
-export function decodeLegacyPointerV4(bufOrHex) {
-  const raw = toBytes(bufOrHex);
-  const out = {
-    version: "v4",
-    cid: "",
-    target: 0,
-    kind: 0,
-    kindLabel: "UNSPECIFIED",
-    schema: 0,
-    taskId: "",
-    threadId: "",
-    contextId: "",
-    flags: 0,
-  };
-  for (const { fieldNum, value } of decodeWireFields(raw)) {
-    if (fieldNum === 1) out.cid = value.toString("utf8");
-    else if (fieldNum === 2) out.target = Number(value);
-    else if (fieldNum === 3) out.kind = Number(value);
-    else if (fieldNum === 4) out.schema = Number(value);
-    else if (fieldNum === 5) out.taskId = value.toString("utf8");
-    else if (fieldNum === 6) out.threadId = value.toString("utf8");
-    else if (fieldNum === 7) out.contextId = value.toString("utf8");
-    else if (fieldNum === 8) out.flags = Number(value);
-  }
-  out.kindLabel = CONTENT_KIND_BY_VALUE[out.kind] || String(out.kind);
-  out.visibility = (out.flags & POINTER_FLAG.PUBLIC) ? "public" : "private";
-  return out;
-}
-
-export function buildFastPayPointerMemo(pointerInput = {}) {
-  const bytes = encodePointerV5(pointerInput);
-  return {
-    memo_type: POINTER_MEMO_TYPE_HEX,
-    memo_format: POINTER_MEMO_FORMAT_V5_HEX,
-    memo_data: bytes.toString("hex"),
-    memo_type_text: POINTER_MEMO_TYPE,
-    memo_format_text: POINTER_MEMO_FORMAT_V5,
-    byteLength: bytes.length,
-    pointer: decodePointerV5(bytes),
-  };
-}
-
-function decodeHexTextSafe(value = "") {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  if (text.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(text)) {
-    return Buffer.from(text, "hex").toString("utf8");
-  }
-  return text;
-}
-
-export function decodeAnyPointerMemo(memo = {}) {
-  const inner = memo?.Memo || memo || {};
-  const typeText = inner.memo_type_text || decodeHexTextSafe(inner.memo_type || inner.MemoType || "");
-  const formatText = inner.memo_format_text || decodeHexTextSafe(inner.memo_format || inner.MemoFormat || "");
-  const dataHex = String(inner.memo_data || inner.MemoData || "").trim();
-  if (typeText !== POINTER_MEMO_TYPE || !dataHex) return null;
-  if (formatText === POINTER_MEMO_FORMAT_V5) return decodePointerV5(dataHex);
-  if (formatText === POINTER_MEMO_FORMAT_V4) return decodeLegacyPointerV4(dataHex);
-  return null;
-}
-
-function chainHashBytes(value) {
-  if (value == null || value === "") return Buffer.alloc(0);
-  if (typeof value === "string" && !/^[0-9a-f]{96}$/i.test(value)) throw new Error("invalid_chain_hash");
-  if (typeof value !== "string" && !(value instanceof Uint8Array)) throw new Error("invalid_chain_hash");
-  const bytes = toBytes(value);
-  if (bytes.length && bytes.length !== 48) throw new Error("invalid_chain_hash");
-  return bytes;
-}
-
-export function encodeFastPayPaymentRef(ref = null) {
-  if (!ref) return Buffer.alloc(0);
-  return Buffer.concat([
-    pbVarint(1, ref.lane || 0),
-    pbString(2, ref.chainId || ref.chain_id || ""),
-    pbBytes(3, chainHashBytes(ref.orderHash || ref.order_hash)),
-    pbBytes(4, chainHashBytes(ref.certificateDigest || ref.certificate_digest)),
-    pbBytes(5, chainHashBytes(ref.txHash || ref.tx_hash)),
-    pbString(6, ref.assetId || ref.asset_id || ""),
-    pbString(7, ref.payerAccount || ref.payer_account || ""),
-    pbString(8, ref.payeeAccount || ref.payee_account || ""),
-    pbVarint(9, ref.amountAtoms ?? ref.amount_atoms ?? 0),
-    pbVarint(10, ref.feeAtoms ?? ref.fee_atoms ?? 0),
-    pbVarint(11, ref.finalizedHeight ?? ref.finalized_height ?? 0),
-  ]);
-}
-
-export function decodeFastPayPaymentRef(buf) {
-  const out = {
-    lane: 0,
-    chainId: "",
-    orderHash: Buffer.alloc(0),
-    certificateDigest: Buffer.alloc(0),
-    txHash: Buffer.alloc(0),
-    assetId: "",
-    payerAccount: "",
-    payeeAccount: "",
-    amountAtoms: 0n,
-    feeAtoms: 0n,
-    finalizedHeight: 0n,
-  };
-  for (const { fieldNum, value } of decodeWireFields(buf)) {
-    if (fieldNum === 1) out.lane = Number(value);
-    else if (fieldNum === 2) out.chainId = value.toString("utf8");
-    else if (fieldNum === 3) out.orderHash = chainHashBytes(value);
-    else if (fieldNum === 4) out.certificateDigest = chainHashBytes(value);
-    else if (fieldNum === 5) out.txHash = chainHashBytes(value);
-    else if (fieldNum === 6) out.assetId = value.toString("utf8");
-    else if (fieldNum === 7) out.payerAccount = value.toString("utf8");
-    else if (fieldNum === 8) out.payeeAccount = value.toString("utf8");
-    else if (fieldNum === 9) out.amountAtoms = value;
-    else if (fieldNum === 10) out.feeAtoms = value;
-    else if (fieldNum === 11) out.finalizedHeight = value;
-  }
-  out.orderHashHex = out.orderHash.toString("hex");
-  out.certificateDigestHex = out.certificateDigest.toString("hex");
-  out.txHashHex = out.txHash.toString("hex");
-  return out;
-}
-
-export function encodeMessageHeader(header = {}) {
-  return Buffer.concat([
-    pbVarint(1, header.protocolVersion ?? header.protocol_version ?? 1),
-    pbString(2, header.chainId || header.chain_id || ""),
-    pbString(3, header.schemaName || header.schema_name || ""),
-    pbVarint(4, header.schemaId ?? header.schema_id ?? 0),
-    pbVarint(5, header.kind ?? 0),
-    pbVarint(6, header.visibility ?? 0),
-    pbVarint(7, header.bodyEncoding ?? header.body_encoding ?? BODY_ENCODING.PROTOBUF),
-    pbVarint(8, header.cipherSuite ?? header.cipher_suite ?? CIPHER_SUITE.NONE),
-    pbString(9, header.senderAccount || header.sender_account || ""),
-    pbVarint(10, header.createdAtUnixMs ?? header.created_at_unix_ms ?? 0),
-    pbString(11, header.taskId || header.task_id || ""),
-    pbString(12, header.threadId || header.thread_id || ""),
-    pbString(13, header.contextId || header.context_id || ""),
-    pbMsg(14, encodeIpfsCidRef(header.replyToCid || header.reply_to_cid)),
-    pbMsg(15, encodeFastPayPaymentRef(header.paymentRef || header.payment_ref)),
-  ]);
-}
-
-export function decodeMessageHeader(buf) {
-  const out = {
-    protocolVersion: 0,
-    chainId: "",
-    schemaName: "",
-    schemaId: 0,
-    kind: 0,
-    visibility: 0,
-    bodyEncoding: 0,
-    cipherSuite: 0,
-    senderAccount: "",
-    createdAtUnixMs: 0,
-    taskId: "",
-    threadId: "",
-    contextId: "",
-    replyToCid: null,
-    paymentRef: null,
-  };
-  for (const { fieldNum, value } of decodeWireFields(buf)) {
-    if (fieldNum === 1) out.protocolVersion = Number(value);
-    else if (fieldNum === 2) out.chainId = value.toString("utf8");
-    else if (fieldNum === 3) out.schemaName = value.toString("utf8");
-    else if (fieldNum === 4) out.schemaId = Number(value);
-    else if (fieldNum === 5) out.kind = Number(value);
-    else if (fieldNum === 6) out.visibility = Number(value);
-    else if (fieldNum === 7) out.bodyEncoding = Number(value);
-    else if (fieldNum === 8) out.cipherSuite = Number(value);
-    else if (fieldNum === 9) out.senderAccount = value.toString("utf8");
-    else if (fieldNum === 10) out.createdAtUnixMs = Number(value);
-    else if (fieldNum === 11) out.taskId = value.toString("utf8");
-    else if (fieldNum === 12) out.threadId = value.toString("utf8");
-    else if (fieldNum === 13) out.contextId = value.toString("utf8");
-    else if (fieldNum === 14) out.replyToCid = decodeIpfsCidRef(value);
-    else if (fieldNum === 15) out.paymentRef = decodeFastPayPaymentRef(value);
-  }
-  return out;
-}
-
-export function encodeRecipientWrap(wrap = {}) {
-  return Buffer.concat([
-    pbBytes(1, wrap.recipientKeyId || wrap.recipient_key_id),
-    pbString(2, wrap.recipientAccount || wrap.recipient_account || ""),
-    pbBytes(3, wrap.xwingCiphertext || wrap.xwing_ciphertext),
-    pbBytes(4, wrap.wrapNonce || wrap.wrap_nonce),
-    pbBytes(5, wrap.wrappedCek || wrap.wrapped_cek),
-  ]);
-}
-
-export function decodeRecipientWrap(buf) {
-  const out = {
-    recipientKeyId: Buffer.alloc(0),
-    recipientAccount: "",
-    xwingCiphertext: Buffer.alloc(0),
-    wrapNonce: Buffer.alloc(0),
-    wrappedCek: Buffer.alloc(0),
-  };
-  for (const { fieldNum, value } of decodeWireFields(buf)) {
-    if (fieldNum === 1) out.recipientKeyId = Buffer.from(value);
-    else if (fieldNum === 2) out.recipientAccount = value.toString("utf8");
-    else if (fieldNum === 3) out.xwingCiphertext = Buffer.from(value);
-    else if (fieldNum === 4) out.wrapNonce = Buffer.from(value);
-    else if (fieldNum === 5) out.wrappedCek = Buffer.from(value);
-  }
-  return out;
-}
-
-export function encodeXWingEncryptionHeader(header = {}) {
-  const sorted = [...(header.recipients || [])].sort((a, b) =>
-    Buffer.compare(toBytes(a.recipientKeyId || a.recipient_key_id), toBytes(b.recipientKeyId || b.recipient_key_id))
-  );
-  return Buffer.concat([
-    pbVarint(1, header.cipherSuite ?? header.cipher_suite ?? CIPHER_SUITE.XWING_XCHACHA20_POLY1305),
-    pbBytes(2, header.aeadNonce || header.aead_nonce),
-    pbBytes(3, header.aadContext || header.aad_context),
-    pbVarint(4, header.chunkIndex ?? header.chunk_index ?? 0),
-    pbString(5, header.kdfInfo || header.kdf_info || DOMAIN_XWING_WRAP_INFO),
-    ...sorted.map((wrap) => pbMsg(6, encodeRecipientWrap(wrap))),
-    pbBytes(7, header.cekCommitment || header.cek_commitment),
-  ]);
-}
-
-export function decodeXWingEncryptionHeader(buf) {
-  const out = {
-    cipherSuite: 0,
-    aeadNonce: Buffer.alloc(0),
-    aadContext: Buffer.alloc(0),
-    chunkIndex: 0,
-    kdfInfo: "",
-    recipients: [],
-    cekCommitment: Buffer.alloc(0),
-  };
-  for (const { fieldNum, value } of decodeWireFields(buf)) {
-    if (fieldNum === 1) out.cipherSuite = Number(value);
-    else if (fieldNum === 2) out.aeadNonce = Buffer.from(value);
-    else if (fieldNum === 3) out.aadContext = Buffer.from(value);
-    else if (fieldNum === 4) out.chunkIndex = Number(value);
-    else if (fieldNum === 5) out.kdfInfo = value.toString("utf8");
-    else if (fieldNum === 6) out.recipients.push(decodeRecipientWrap(value));
-    else if (fieldNum === 7) out.cekCommitment = Buffer.from(value);
-  }
-  return out;
-}
-
-export function encodeRewardNotice(notice = {}) {
-  return Buffer.concat([
-    pbString(1, notice.rewardId || notice.reward_id || ""),
-    pbString(2, notice.taskId || notice.task_id || ""),
-    pbString(3, notice.recipientAccount || notice.recipient_account || ""),
-    pbVarint(4, notice.amountAtoms ?? notice.amount_atoms ?? 0),
-    pbString(5, notice.assetId || notice.asset_id || "PFT"),
-    pbString(6, notice.summary || ""),
-    pbMsg(7, encodeFastPayPaymentRef(notice.paymentRef || notice.payment_ref)),
-  ]);
-}
-
-export function decodeRewardNotice(buf) {
-  const out = {
-    rewardId: "",
-    taskId: "",
-    recipientAccount: "",
-    amountAtoms: 0n,
-    assetId: "",
-    summary: "",
-    paymentRef: null,
-  };
-  for (const { fieldNum, value } of decodeWireFields(buf)) {
-    if (fieldNum === 1) out.rewardId = value.toString("utf8");
-    else if (fieldNum === 2) out.taskId = value.toString("utf8");
-    else if (fieldNum === 3) out.recipientAccount = value.toString("utf8");
-    else if (fieldNum === 4) out.amountAtoms = value;
-    else if (fieldNum === 5) out.assetId = value.toString("utf8");
-    else if (fieldNum === 6) out.summary = value.toString("utf8");
-    else if (fieldNum === 7) out.paymentRef = decodeFastPayPaymentRef(value);
-  }
-  return out;
-}
-
-export function encodeEnvelope({
-  version = 1,
-  headerBytes,
-  encryptionHeaderBytes = Buffer.alloc(0),
-  bodyBytes = Buffer.alloc(0),
-  signatureAlgorithm = SIGNATURE_ALGORITHM.ML_DSA_65,
-  senderPubkey,
-  signature,
-} = {}) {
-  const raw = Buffer.concat([
-    pbVarint(1, version),
-    pbBytes(2, headerBytes),
-    pbBytes(3, encryptionHeaderBytes),
-    pbBytes(4, bodyBytes),
-    pbVarint(5, signatureAlgorithm),
-    pbBytes(6, senderPubkey),
-    pbBytes(7, signature),
-  ]);
-  if (raw.length > MAX_SINGLE_ENVELOPE_BYTES) {
-    throw new Error(`envelope_exceeds_1mib:${raw.length}`);
-  }
-  return raw;
-}
-
-export function decodeEnvelopeRaw(bufOrHex) {
-  const raw = toBytes(bufOrHex);
-  if (raw.length > MAX_SINGLE_ENVELOPE_BYTES) throw new Error("envelope_too_large");
-  const out = {
-    version: 0,
-    headerBytes: Buffer.alloc(0),
-    encryptionHeaderBytes: Buffer.alloc(0),
-    bodyBytes: Buffer.alloc(0),
-    signatureAlgorithm: 0,
-    senderPubkey: Buffer.alloc(0),
-    signature: Buffer.alloc(0),
-  };
-  for (const { fieldNum, value } of decodeWireFields(raw)) {
-    if (fieldNum === 1) out.version = Number(value);
-    else if (fieldNum === 2) out.headerBytes = Buffer.from(value);
-    else if (fieldNum === 3) out.encryptionHeaderBytes = Buffer.from(value);
-    else if (fieldNum === 4) out.bodyBytes = Buffer.from(value);
-    else if (fieldNum === 5) out.signatureAlgorithm = Number(value);
-    else if (fieldNum === 6) out.senderPubkey = Buffer.from(value);
-    else if (fieldNum === 7) out.signature = Buffer.from(value);
-    else throw new Error("unknown_envelope_field");
-  }
-  return out;
-}
-
-function u32be(n) {
-  const buf = Buffer.alloc(4);
-  buf.writeUInt32BE(Number(n) >>> 0, 0);
-  return buf;
-}
-
-// Raw-byte signing preimage (Zero Re-Serialization Rule, Contract C1 Section 4.1).
-export function envelopeSigningPreimage({
-  version = 1,
-  headerBytes,
-  encryptionHeaderBytes = Buffer.alloc(0),
-  bodyBytes = Buffer.alloc(0),
-} = {}) {
-  const h = toBytes(headerBytes);
-  const e = toBytes(encryptionHeaderBytes);
-  const b = toBytes(bodyBytes);
-  return Buffer.concat([
-    Buffer.from(`${DOMAIN_ENVELOPE_SIGN}\0`, "utf8"),
-    u32be(version),
-    u32be(h.length),
-    h,
-    u32be(e.length),
-    e,
-    u32be(b.length),
-    b,
-  ]);
+export function envelopeSigningPreimage(opts = {}) {
+  return Buffer.from(envelopeSigningPreimageBytes(opts));
 }
 
 export function computeMessageAadContext({ chainId, headerBytes, chunkIndex = 0 }) {
-  return sha256Bytes(
-    Buffer.concat([
-      Buffer.from(`${DOMAIN_MESSAGE_AAD}\0`, "utf8"),
-      Buffer.from(`${String(chainId || "")}\0`, "utf8"),
-      sha256Bytes(toBytes(headerBytes)),
-      u32be(chunkIndex),
-    ])
-  );
+  return Buffer.from(computeMessageAadContextBytes({ chainId, headerBytes, chunkIndex }));
+}
+
+export function computeRecipientKeyId(xwingPublicKey) {
+  return Buffer.from(computeRecipientKeyIdBytes(xwingPublicKey));
+}
+
+export function computeCekCommitment(cek, aadContext) {
+  return Buffer.from(computeCekCommitmentBytes(cek, aadContext));
+}
+
+export function verifyCekCommitment(commitment, cek, aadContext) {
+  return verifyCekCommitmentBytes(commitment, cek, aadContext);
+}
+
+export function computeSealedRecipientTag(xwingSharedSecret, aadContext) {
+  return Buffer.from(computeSealedRecipientTagBytes(xwingSharedSecret, aadContext));
+}
+
+export function deriveXWingWrapKek(opts = {}) {
+  return Buffer.from(deriveXWingWrapKekBytes(opts));
+}
+
+export function computeKeyBindingPreimage(opts = {}) {
+  return Buffer.from(computeKeyBindingPreimageBytes(opts));
 }
 
 export function deriveMessageKemSeed({ masterEntropy, chainId }) {
@@ -702,84 +192,295 @@ export function generateXWingKeypair(seed = null) {
   const publicKey = Buffer.from(kp.publicKey);
   const secretKey = Buffer.from(kp.secretKey);
   const keyId = sha256Bytes(publicKey);
-  return {
-    publicKey,
-    secretKey,
-    keyId,
-    keyIdHex: keyId.toString("hex"),
-  };
+  return { publicKey, secretKey, keyId, keyIdHex: keyId.toString("hex") };
 }
-
-function signEnvelopeWithScheme(scheme, signatureAlgorithm, { version = 1, headerBytes, encryptionHeaderBytes = Buffer.alloc(0), bodyBytes = Buffer.alloc(0), publicKey, secretKey } = {}) {
-  const preimage = envelopeSigningPreimage({ version, headerBytes, encryptionHeaderBytes, bodyBytes });
-  const signature = Buffer.from(scheme.sign(preimage, toBytes(secretKey)));
-  const rawEnvelopeBytes = encodeEnvelope({
-    version, headerBytes, encryptionHeaderBytes, bodyBytes, signatureAlgorithm,
-    senderPubkey: toBytes(publicKey), signature,
-  });
-  return { rawEnvelopeBytes, signature, cid: computeRawCidV1(rawEnvelopeBytes), metadataHashSha3_384: sha3_384Bytes(rawEnvelopeBytes).toString("hex") };
-}
-
-export const signEnvelopeMlDsa65 = (opts) => signEnvelopeWithScheme(ml_dsa65, SIGNATURE_ALGORITHM.ML_DSA_65, opts);
-export const signEnvelopeMlDsa87 = (opts) => signEnvelopeWithScheme(ml_dsa87, SIGNATURE_ALGORITHM.ML_DSA_87, opts);
 
 function normalizeResolvedPubkeyHex(resolved) {
   if (!resolved) return "";
   if (typeof resolved === "string") return resolved.trim().toLowerCase();
   if (resolved instanceof Uint8Array) return Buffer.from(resolved).toString("hex");
-  const candidate = resolved.publicKeyHex || resolved.public_key_hex || resolved.public_hex;
+  const candidate = resolved.publicKeyHex || resolved.public_key_hex || resolved.public_hex || resolved.everydayPubkeyHex;
   if (candidate) return String(candidate).trim().toLowerCase();
   return resolved.publicKey instanceof Uint8Array ? Buffer.from(resolved.publicKey).toString("hex") : "";
 }
 
+function resolveSignatureAlgorithm(explicitAlgorithm, publicKeyBytes) {
+  if (explicitAlgorithm) return Number(explicitAlgorithm);
+  if (publicKeyBytes.length === ML_DSA_87_PUBLIC_KEY_BYTES) return SIGNATURE_ALGORITHM.ML_DSA_87;
+  return SIGNATURE_ALGORITHM.ML_DSA_65;
+}
+
+export function signMessageKeyBinding({
+  chainId,
+  chain_id,
+  account,
+  xwingPublicKey,
+  xwing_public_key,
+  createdAtUnixMs,
+  created_at_unix_ms,
+  keyEpoch,
+  key_epoch,
+  senderKeyEpoch,
+  signatureAlgorithm = 0,
+  accountPubkey,
+  account_pubkey,
+  accountSecretKey,
+  account_secret_key,
+} = {}) {
+  const resolvedChainId = String(chainId ?? chain_id ?? "");
+  const resolvedAccount = String(account ?? "");
+  const xwingPk = toBytes(xwingPublicKey ?? xwing_public_key);
+  if (xwingPk.length !== XWING_PUBKEY_BYTES) throw new Error(`xwing_public_key_must_be_${XWING_PUBKEY_BYTES}_bytes`);
+  const pubkey = toBytes(accountPubkey ?? account_pubkey);
+  const secretKey = toBytes(accountSecretKey ?? account_secret_key);
+  const alg = resolveSignatureAlgorithm(signatureAlgorithm, pubkey);
+  const epoch = Number(keyEpoch ?? key_epoch ?? senderKeyEpoch ?? 1);
+  if (!Number.isInteger(epoch) || epoch < 1) throw new Error("message_key_binding_key_epoch_invalid");
+  const createdMs = createdAtUnixMs ?? created_at_unix_ms ?? Date.now();
+  const keyId = computeRecipientKeyId(xwingPk);
+
+  if (alg === SIGNATURE_ALGORITHM.ML_DSA_87) {
+    if (pubkey.length !== ML_DSA_87_PUBLIC_KEY_BYTES) throw new Error("invalid_ml_dsa_87_pubkey_length");
+    if (!isOptionDAddress(resolvedAccount)) throw new Error("option_d_account_required_for_ml_dsa_87");
+  } else if (alg === SIGNATURE_ALGORITHM.ML_DSA_65) {
+    if (pubkey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) throw new Error("invalid_ml_dsa_65_pubkey_length");
+    if (resolvedAccount !== addressFromPublicKey(pubkey)) throw new Error("ml_dsa_65_account_pubkey_mismatch");
+  } else {
+    throw new Error(`unsupported_signature_algorithm:${alg}`);
+  }
+
+  const preimage = computeKeyBindingPreimage({
+    chainId: resolvedChainId,
+    account: resolvedAccount,
+    xwingPublicKey: xwingPk,
+    keyId,
+    createdAtUnixMs: createdMs,
+    keyEpoch: epoch,
+  });
+  const scheme = alg === SIGNATURE_ALGORITHM.ML_DSA_87 ? ml_dsa87 : ml_dsa65;
+  const signature = Buffer.from(scheme.sign(preimage, secretKey));
+  const binding = {
+    chainId: resolvedChainId,
+    account: resolvedAccount,
+    xwingPublicKey: xwingPk,
+    xwingPublicKeyHex: xwingPk.toString("hex"),
+    keyId,
+    keyIdHex: keyId.toString("hex"),
+    createdAtUnixMs: createdMs,
+    keyEpoch: epoch,
+    signatureAlgorithm: alg,
+    accountPubkey: pubkey,
+    accountPubkeyHex: pubkey.toString("hex"),
+    signature,
+    signatureHex: signature.toString("hex"),
+  };
+  return { binding, bytes: encodeMessageKeyBinding(binding) };
+}
+
+export async function verifyMessageKeyBinding(
+  bindingOrBytes,
+  {
+    expectedChainId = "",
+    expectedAccount = "",
+    minKnownEpoch = 0,
+    expectedKeyEpoch = null,
+    expectedAccountPubkeyHex = "",
+    resolveEverydayKey = null,
+    allowLegacyMlDsa65 = true,
+  } = {}
+) {
+  let binding;
+  try {
+    binding = Buffer.isBuffer(bindingOrBytes) || bindingOrBytes instanceof Uint8Array || typeof bindingOrBytes === "string"
+      ? decodeMessageKeyBinding(bindingOrBytes)
+      : {
+          ...bindingOrBytes,
+          xwingPublicKey: toBytes(bindingOrBytes?.xwingPublicKey ?? bindingOrBytes?.xwing_public_key),
+          keyId: toBytes(bindingOrBytes?.keyId ?? bindingOrBytes?.key_id),
+          accountPubkey: toBytes(bindingOrBytes?.accountPubkey ?? bindingOrBytes?.account_pubkey),
+          signature: toBytes(bindingOrBytes?.signature),
+          chainId: String(bindingOrBytes?.chainId ?? bindingOrBytes?.chain_id ?? ""),
+          account: String(bindingOrBytes?.account ?? ""),
+          createdAtUnixMs: Number(bindingOrBytes?.createdAtUnixMs ?? bindingOrBytes?.created_at_unix_ms ?? 0),
+          keyEpoch: Number(bindingOrBytes?.keyEpoch ?? bindingOrBytes?.key_epoch ?? bindingOrBytes?.senderKeyEpoch ?? 0),
+          signatureAlgorithm: Number(bindingOrBytes?.signatureAlgorithm ?? bindingOrBytes?.signature_algorithm ?? 0),
+        };
+  } catch (error) {
+    return { ok: false, reason: error?.message || "message_key_binding_decode_failed" };
+  }
+
+  if (binding.xwingPublicKey.length !== XWING_PUBKEY_BYTES) {
+    return { ok: false, reason: "invalid_xwing_public_key_length" };
+  }
+  const expectedKeyId = computeRecipientKeyId(binding.xwingPublicKey);
+  if (binding.keyId.length !== 32 || !timingSafeEqual(binding.keyId, expectedKeyId)) {
+    return { ok: false, reason: "xwing_key_id_mismatch" };
+  }
+  if (expectedChainId && binding.chainId !== expectedChainId) {
+    return { ok: false, reason: "chain_id_mismatch" };
+  }
+  if (expectedAccount && binding.account !== expectedAccount) {
+    return { ok: false, reason: "account_mismatch" };
+  }
+  if (!Number.isInteger(binding.keyEpoch) || binding.keyEpoch < 1) {
+    return { ok: false, reason: "invalid_key_epoch" };
+  }
+  if (minKnownEpoch && binding.keyEpoch < minKnownEpoch) {
+    return { ok: false, reason: "key_epoch_rollback" };
+  }
+  if (expectedKeyEpoch !== null && expectedKeyEpoch !== undefined && binding.keyEpoch !== Number(expectedKeyEpoch)) {
+    return { ok: false, reason: "key_epoch_mismatch" };
+  }
+
+  const accountPubkeyHex = binding.accountPubkey.toString("hex");
+  const preimage = computeKeyBindingPreimage(binding);
+
+  if (binding.signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_65) {
+    if (!allowLegacyMlDsa65) return { ok: false, reason: "legacy_ml_dsa_65_not_allowed" };
+    if (binding.accountPubkey.length !== ML_DSA_65_PUBLIC_KEY_BYTES || binding.signature.length !== ML_DSA_65_SIGNATURE_BYTES) {
+      return { ok: false, reason: "invalid_ml_dsa_65_key_or_signature_length" };
+    }
+    if (binding.account !== addressFromPublicKey(binding.accountPubkey)) {
+      return { ok: false, reason: "account_pubkey_mismatch" };
+    }
+    if (expectedAccountPubkeyHex && accountPubkeyHex !== String(expectedAccountPubkeyHex).trim().toLowerCase()) {
+      return { ok: false, reason: "account_pubkey_mismatch" };
+    }
+    let valid = false;
+    try { valid = ml_dsa65.verify(binding.signature, preimage, binding.accountPubkey); } catch { valid = false; }
+    if (!valid) return { ok: false, reason: "invalid_ml_dsa_65_signature" };
+  } else if (binding.signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_87) {
+    if (binding.accountPubkey.length !== ML_DSA_87_PUBLIC_KEY_BYTES || binding.signature.length !== ML_DSA_87_SIGNATURE_BYTES) {
+      return { ok: false, reason: "invalid_ml_dsa_87_key_or_signature_length" };
+    }
+    if (!isOptionDAddress(binding.account)) return { ok: false, reason: "invalid_option_d_account" };
+    let boundPubkeyHex = String(expectedAccountPubkeyHex || "").trim().toLowerCase();
+    if (!boundPubkeyHex && typeof resolveEverydayKey === "function") {
+      const resolved = await resolveEverydayKey(binding.account);
+      boundPubkeyHex = normalizeResolvedPubkeyHex(resolved);
+      if (!boundPubkeyHex) return { ok: false, reason: "everyday_key_not_found" };
+    }
+    if (!boundPubkeyHex) return { ok: false, reason: "everyday_key_binding_required" };
+    if (accountPubkeyHex !== boundPubkeyHex) return { ok: false, reason: "everyday_pubkey_mismatch" };
+    let valid = false;
+    try { valid = ml_dsa87.verify(binding.signature, preimage, binding.accountPubkey); } catch { valid = false; }
+    if (!valid) return { ok: false, reason: "invalid_ml_dsa_87_signature" };
+  } else {
+    return { ok: false, reason: "unsupported_signature_algorithm" };
+  }
+
+  return {
+    ok: true,
+    binding,
+    signatureAlgorithm: binding.signatureAlgorithm,
+    keyEpoch: binding.keyEpoch,
+    keyIdHex: expectedKeyId.toString("hex"),
+    xwingPublicKeyHex: binding.xwingPublicKey.toString("hex"),
+    accountPubkeyHex,
+    signatureHex: binding.signature.toString("hex"),
+  };
+}
+
+function signEnvelopeWithScheme(
+  scheme,
+  signatureAlgorithm,
+  { version = 1, headerBytes, encryptionHeaderBytes = Buffer.alloc(0), bodyBytes = Buffer.alloc(0), publicKey, secretKey } = {}
+) {
+  const preimage = envelopeSigningPreimage({ version, headerBytes, encryptionHeaderBytes, bodyBytes });
+  const signature = Buffer.from(scheme.sign(preimage, toBytes(secretKey)));
+  const rawEnvelopeBytes = encodeEnvelope({
+    version,
+    headerBytes,
+    encryptionHeaderBytes,
+    bodyBytes,
+    signatureAlgorithm,
+    senderPubkey: toBytes(publicKey),
+    signature,
+  });
+  return {
+    rawEnvelopeBytes,
+    signature,
+    cid: computeRawCidV1(rawEnvelopeBytes),
+    metadataHashSha3_384: sha3_384Bytes(rawEnvelopeBytes).toString("hex"),
+  };
+}
+
+export const signEnvelopeMlDsa65 = (opts) => signEnvelopeWithScheme(ml_dsa65, SIGNATURE_ALGORITHM.ML_DSA_65, opts);
+export const signEnvelopeMlDsa87 = (opts) => signEnvelopeWithScheme(ml_dsa87, SIGNATURE_ALGORITHM.ML_DSA_87, opts);
+
 // Verifies CID / metadata_hash and ML-DSA-65 or Option D ML-DSA-87 signature over exact raw bytes BEFORE decoding.
 export function verifyEnvelopeRaw(
   rawEnvelopeBytes,
-  { expectedCidBin = null, expectedMetadataHashSha3_384 = "", expectedChainId = "", expectedSenderAccount = "", expectedSenderPubkeyHex = "", resolveEverydayKey = null } = {}
+  {
+    expectedCidBin = null,
+    expectedMetadataHashSha3_384 = "",
+    expectedChainId = "",
+    expectedSenderAccount = "",
+    expectedSenderPubkeyHex = "",
+    resolveEverydayKey = null,
+  } = {}
 ) {
   const raw = toBytes(rawEnvelopeBytes);
   if (raw.length > MAX_SINGLE_ENVELOPE_BYTES) return { ok: false, reason: "envelope_too_large" };
   const cid = computeRawCidV1(raw);
   const metadataHashSha3_384 = sha3_384Bytes(raw).toString("hex");
-  if (expectedCidBin && Buffer.compare(cid.cidBin, toBytes(expectedCidBin)) !== 0) return { ok: false, reason: "cid_mismatch", cid, metadataHashSha3_384 };
-  if (expectedMetadataHashSha3_384 && metadataHashSha3_384 !== String(expectedMetadataHashSha3_384).toLowerCase()) return { ok: false, reason: "metadata_hash_mismatch", cid, metadataHashSha3_384 };
+  if (expectedCidBin && Buffer.compare(cid.cidBin, toBytes(expectedCidBin)) !== 0) {
+    return { ok: false, reason: "cid_mismatch", cid, metadataHashSha3_384 };
+  }
+  if (expectedMetadataHashSha3_384 && metadataHashSha3_384 !== String(expectedMetadataHashSha3_384).toLowerCase()) {
+    return { ok: false, reason: "metadata_hash_mismatch", cid, metadataHashSha3_384 };
+  }
   let envelope;
   try { envelope = decodeEnvelopeRaw(raw); } catch (error) {
     return { ok: false, reason: error?.message || "envelope_decode_failed", cid, metadataHashSha3_384 };
   }
   const is65 = envelope.signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_65;
   const is87 = envelope.signatureAlgorithm === SIGNATURE_ALGORITHM.ML_DSA_87;
-  if (envelope.version !== 1 || (!is65 && !is87)) return { ok: false, reason: "unsupported_envelope_version_or_algorithm", cid, metadataHashSha3_384 };
+  if (envelope.version !== 1 || (!is65 && !is87)) {
+    return { ok: false, reason: "unsupported_envelope_version_or_algorithm", cid, metadataHashSha3_384 };
+  }
   const senderPubkeyHex = envelope.senderPubkey.toString("hex");
   const preimage = envelopeSigningPreimage({
-    version: envelope.version, headerBytes: envelope.headerBytes,
-    encryptionHeaderBytes: envelope.encryptionHeaderBytes, bodyBytes: envelope.bodyBytes,
+    version: envelope.version,
+    headerBytes: envelope.headerBytes,
+    encryptionHeaderBytes: envelope.encryptionHeaderBytes,
+    bodyBytes: envelope.bodyBytes,
   });
   if (is65) {
     const derivedAccount = addressFromPublicKey(envelope.senderPubkey);
-    if (expectedSenderAccount && derivedAccount !== expectedSenderAccount) return { ok: false, reason: "sender_account_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
-    if (expectedSenderPubkeyHex && senderPubkeyHex !== String(expectedSenderPubkeyHex).toLowerCase()) return { ok: false, reason: "sender_pubkey_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
+    if (expectedSenderAccount && derivedAccount !== expectedSenderAccount) {
+      return { ok: false, reason: "sender_account_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
+    }
+    if (expectedSenderPubkeyHex && senderPubkeyHex !== String(expectedSenderPubkeyHex).toLowerCase()) {
+      return { ok: false, reason: "sender_pubkey_mismatch", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
+    }
     let sigValid = false;
     try { sigValid = ml_dsa65.verify(envelope.signature, preimage, envelope.senderPubkey); } catch { sigValid = false; }
     if (!sigValid) return { ok: false, reason: "invalid_ml_dsa_65_signature", derivedAccount, senderPubkeyHex, cid, metadataHashSha3_384 };
     const header = decodeMessageHeader(envelope.headerBytes);
     if (expectedChainId && expectedChainId !== header.chainId) return { ok: false, reason: "chain_id_mismatch" };
-    if (header.senderAccount !== derivedAccount) return { ok: false, reason: "header_sender_account_mismatch", derivedAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+    if (header.senderAccount !== derivedAccount) {
+      return { ok: false, reason: "header_sender_account_mismatch", derivedAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+    }
     return { ok: true, envelope, header, derivedAccount, senderAccount: derivedAccount, signatureAlgorithm: envelope.signatureAlgorithm, senderPubkeyHex, cid, metadataHashSha3_384 };
   }
-  // Option D ML-DSA-87: senderAccount is pf<64-hex> derived from offline SLH-DSA root key,
-  // so senderPubkey must be bound via expectedSenderPubkeyHex or resolveEverydayKey(account).
   if (envelope.senderPubkey.length !== ML_DSA_87_PUBLIC_KEY_BYTES || envelope.signature.length !== ML_DSA_87_SIGNATURE_BYTES) {
     return { ok: false, reason: "invalid_ml_dsa_87_key_or_signature_length", senderPubkeyHex, cid, metadataHashSha3_384 };
   }
   const header = decodeMessageHeader(envelope.headerBytes);
-  if (!isOptionDAddress(header.senderAccount)) return { ok: false, reason: "invalid_option_d_sender_account", senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  if (!isOptionDAddress(header.senderAccount)) {
+    return { ok: false, reason: "invalid_option_d_sender_account", senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  }
   if (expectedChainId && expectedChainId !== header.chainId) return { ok: false, reason: "chain_id_mismatch" };
-  if (expectedSenderAccount && header.senderAccount !== expectedSenderAccount) return { ok: false, reason: "sender_account_mismatch", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  if (expectedSenderAccount && header.senderAccount !== expectedSenderAccount) {
+    return { ok: false, reason: "sender_account_mismatch", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
+  }
   let boundPubkeyHex = String(expectedSenderPubkeyHex || "").trim().toLowerCase();
   if (!boundPubkeyHex && typeof resolveEverydayKey === "function") {
     const resolved = resolveEverydayKey(header.senderAccount);
-    if (resolved && typeof resolved.then === "function") return { ok: false, reason: "async_resolver_requires_verifyEnvelopeRawAsync", senderPubkeyHex, header, cid, metadataHashSha3_384 };
+    if (resolved && typeof resolved.then === "function") {
+      return { ok: false, reason: "async_resolver_requires_verifyEnvelopeRawAsync", senderPubkeyHex, header, cid, metadataHashSha3_384 };
+    }
     boundPubkeyHex = normalizeResolvedPubkeyHex(resolved);
     if (!boundPubkeyHex) return { ok: false, reason: "everyday_key_not_found", derivedAccount: header.senderAccount, senderPubkeyHex, header, cid, metadataHashSha3_384 };
   }
@@ -813,100 +514,152 @@ export async function encryptPrivateEnvelope({
   recipients = [],
   signerPublicKey,
   signerSecretKey,
+  signatureAlgorithm = 0,
+  chunkIndex = 0,
+  cek = null,
+  aeadNonce = null,
+  blindSealedRecipients = true,
+  emitCekCommitment = true,
 } = {}) {
+  if (!Array.isArray(recipients) || recipients.length === 0) throw new Error("envelope_recipients_required");
+  if (recipients.length > MAX_ENVELOPE_RECIPIENTS) throw new Error(`envelope_recipients_exceed_cap:${recipients.length}`);
   await sodium.ready;
+  const visibility = header.visibility || VISIBILITY.PRIVATE;
   const headerBytes = encodeMessageHeader({
     ...header,
-    visibility: header.visibility || VISIBILITY.PRIVATE,
+    visibility,
     cipherSuite: CIPHER_SUITE.XWING_XCHACHA20_POLY1305,
   });
   const aadContext = computeMessageAadContext({
     chainId: header.chainId || header.chain_id || "",
     headerBytes,
-    chunkIndex: 0,
+    chunkIndex,
   });
-  const cek = randomBytes(32);
-  const aeadNonce = randomBytes(24);
+  const contentKey = cek ? toBytes(cek) : randomBytes(AEAD_KEY_BYTES);
+  const bodyNonce = aeadNonce ? toBytes(aeadNonce) : randomBytes(AEAD_NONCE_BYTES);
+  if (contentKey.length !== AEAD_KEY_BYTES) throw new Error("envelope_cek_must_be_32_bytes");
+  if (bodyNonce.length !== AEAD_NONCE_BYTES) throw new Error("envelope_nonce_must_be_24_bytes");
   const ciphertext = Buffer.from(
     sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
       toBytes(plaintextBodyBytes),
       aadContext,
       null,
-      aeadNonce,
-      cek
+      bodyNonce,
+      contentKey
     )
   );
 
   const wraps = [];
+  const seenStaticIds = new Set();
   for (const recipient of recipients) {
-    const pub = toBytes(recipient.xwingPublicKey || recipient.publicKey);
+    const pub = toBytes(recipient.xwingPublicKey || recipient.xwing_public_key || recipient.publicKey);
+    if (pub.length !== XWING_PUBKEY_BYTES) throw new Error(`xwing_public_key_must_be_${XWING_PUBKEY_BYTES}_bytes`);
+    const staticKeyId = computeRecipientKeyId(pub);
+    const staticHex = staticKeyId.toString("hex");
+    if (seenStaticIds.has(staticHex)) throw new Error("duplicate_recipient_key_id");
+    seenStaticIds.add(staticHex);
+
     const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(pub);
-    const keyId = header.visibility === VISIBILITY.SEALED
-      ? sha256Bytes(Buffer.concat([SEALED_TAG_PREFIX, sharedSecret, aadContext]))
-      : sha256Bytes(pub);
-    const kek = hkdfSha256({
-      ikm: Buffer.from(sharedSecret),
-      salt: aadContext,
-      info: Buffer.concat([Buffer.from(`${DOMAIN_XWING_WRAP_INFO}\0`, "utf8"), keyId]),
-      length: 32,
-    });
-    const wrapNonce = randomBytes(24);
+    const wireTag = visibility === VISIBILITY.SEALED && blindSealedRecipients
+      ? computeSealedRecipientTag(sharedSecret, aadContext)
+      : staticKeyId;
+    const kek = deriveXWingWrapKek({ sharedSecret, aadContext, recipientKeyId: wireTag });
+    const wrapNonce = randomBytes(AEAD_NONCE_BYTES);
     const wrappedCek = Buffer.from(
-      sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(cek, aadContext, null, wrapNonce, kek)
+      sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(contentKey, aadContext, null, wrapNonce, kek)
     );
     wraps.push({
-      recipientKeyId: keyId,
-      recipientAccount: header.visibility === VISIBILITY.SEALED ? "" : String(recipient.account || ""),
+      recipientKeyId: wireTag,
+      recipientAccount: visibility === VISIBILITY.SEALED ? "" : String(recipient.account || ""),
       xwingCiphertext: Buffer.from(cipherText),
       wrapNonce,
       wrappedCek,
     });
   }
 
+  const cekCommitment = emitCekCommitment ? computeCekCommitment(contentKey, aadContext) : Buffer.alloc(0);
   const encryptionHeaderBytes = encodeXWingEncryptionHeader({
     cipherSuite: CIPHER_SUITE.XWING_XCHACHA20_POLY1305,
-    aeadNonce,
+    aeadNonce: bodyNonce,
     aadContext,
-    chunkIndex: 0,
+    chunkIndex,
     kdfInfo: DOMAIN_XWING_WRAP_INFO,
     recipients: wraps,
-    cekCommitment: sha256Bytes(Buffer.concat([CEK_COMMIT_PREFIX, cek, aadContext])),
+    cekCommitment,
   });
 
-  return signEnvelopeMlDsa65({
+  const signerPk = toBytes(signerPublicKey);
+  const alg = resolveSignatureAlgorithm(signatureAlgorithm, signerPk);
+  const signFn = alg === SIGNATURE_ALGORITHM.ML_DSA_87 ? signEnvelopeMlDsa87 : signEnvelopeMlDsa65;
+  const signed = signFn({
     version: 1,
     headerBytes,
     encryptionHeaderBytes,
     bodyBytes: ciphertext,
-    publicKey: signerPublicKey,
+    publicKey: signerPk,
     secretKey: signerSecretKey,
   });
+  return { ...signed, cek: contentKey, aeadNonce: bodyNonce, aadContext, cekCommitment };
 }
 
-export async function decryptPrivateEnvelope({ rawEnvelopeBytes, recipientXWingSecretKey, recipientXWingPublicKey, expectedChainId, expectedSenderAccount, expectedCidBin } = {}) {
-  const verified = verifyEnvelopeRaw(rawEnvelopeBytes, { expectedChainId, expectedSenderAccount, expectedCidBin });
+export async function decryptPrivateEnvelope({
+  rawEnvelopeBytes,
+  recipientXWingSecretKey,
+  recipientXWingPublicKey = null,
+  recipientKeyId = null,
+  expectedChainId = "",
+  expectedSenderAccount = "",
+  expectedSenderPubkeyHex = "",
+  expectedCidBin = null,
+  resolveEverydayKey = null,
+  requireCekCommitment = false,
+  maxSealedWraps = DEFAULT_MAX_SEALED_SCAN_WRAPS,
+} = {}) {
+  const verified = await verifyEnvelopeRawAsync(rawEnvelopeBytes, {
+    expectedChainId,
+    expectedSenderAccount,
+    expectedSenderPubkeyHex,
+    expectedCidBin,
+    resolveEverydayKey,
+  });
   if (!verified.ok) throw new Error(`envelope_verification_failed:${verified.reason}`);
   await sodium.ready;
   const encHeader = decodeXWingEncryptionHeader(verified.envelope.encryptionHeaderBytes);
+  if (verified.header.visibility === VISIBILITY.SEALED) {
+    for (const entry of encHeader.recipients) {
+      if (entry.recipientAccount) throw new Error("sealed_recipient_account_forbidden");
+    }
+  }
   const expectedAad = computeMessageAadContext({
     chainId: verified.header.chainId,
     headerBytes: verified.envelope.headerBytes,
     chunkIndex: encHeader.chunkIndex,
   });
-  if (Buffer.compare(expectedAad, encHeader.aadContext) !== 0) {
+  if (encHeader.aadContext.length !== 32 || !timingSafeEqual(expectedAad, encHeader.aadContext)) {
     throw new Error("envelope_aad_context_mismatch");
   }
-  const targetKeyId = sha256Bytes(toBytes(recipientXWingPublicKey));
   const secretKey = toBytes(recipientXWingSecretKey);
-  let wrap = encHeader.recipients.find((entry) => entry.recipientKeyId.equals(targetKeyId));
+  if (!secretKey.length) throw new Error("recipient_xwing_secret_key_required");
+  const targetKeyId = recipientKeyId
+    ? toBytes(recipientKeyId)
+    : recipientXWingPublicKey
+      ? computeRecipientKeyId(recipientXWingPublicKey)
+      : null;
+
+  let wrap = targetKeyId
+    ? encHeader.recipients.find((entry) => entry.recipientKeyId.length === targetKeyId.length && timingSafeEqual(entry.recipientKeyId, targetKeyId))
+    : null;
   let sharedSecret;
   if (wrap) {
     sharedSecret = ml_kem768_x25519.decapsulate(wrap.xwingCiphertext, secretKey);
   } else if (verified.header.visibility === VISIBILITY.SEALED) {
+    if (maxSealedWraps !== null && maxSealedWraps !== undefined && encHeader.recipients.length > maxSealedWraps) {
+      throw new Error(`sealed_wrap_scan_cap_exceeded:${encHeader.recipients.length}`);
+    }
     for (const entry of encHeader.recipients) {
-      if (entry.recipientKeyId.length !== 32 || entry.xwingCiphertext.length !== 1120) continue;
+      if (entry.recipientKeyId.length !== 32 || entry.xwingCiphertext.length !== XWING_CIPHERTEXT_BYTES) continue;
       const candidate = ml_kem768_x25519.decapsulate(entry.xwingCiphertext, secretKey);
-      const tag = sha256Bytes(Buffer.concat([SEALED_TAG_PREFIX, candidate, expectedAad]));
+      const tag = computeSealedRecipientTag(candidate, expectedAad);
       if (timingSafeEqual(tag, entry.recipientKeyId)) {
         wrap = entry;
         sharedSecret = candidate;
@@ -915,29 +668,209 @@ export async function decryptPrivateEnvelope({ rawEnvelopeBytes, recipientXWingS
     }
   }
   if (!wrap) throw new Error("envelope_recipient_wrap_not_found");
-  const kek = hkdfSha256({
-    ikm: Buffer.from(sharedSecret),
-    salt: encHeader.aadContext,
-    info: Buffer.concat([Buffer.from(`${encHeader.kdfInfo || DOMAIN_XWING_WRAP_INFO}\0`, "utf8"), wrap.recipientKeyId]),
-    length: 32,
+  const kek = deriveXWingWrapKek({
+    sharedSecret,
+    aadContext: expectedAad,
+    recipientKeyId: wrap.recipientKeyId,
+    kdfInfo: encHeader.kdfInfo || DOMAIN_XWING_WRAP_INFO,
   });
   const cek = Buffer.from(
-    sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, wrap.wrappedCek, encHeader.aadContext, wrap.wrapNonce, kek)
+    sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, wrap.wrappedCek, expectedAad, wrap.wrapNonce, kek)
   );
   if (encHeader.cekCommitment.length) {
-    const expected = sha256Bytes(Buffer.concat([CEK_COMMIT_PREFIX, cek, expectedAad]));
-    if (encHeader.cekCommitment.length !== expected.length || !timingSafeEqual(expected, encHeader.cekCommitment)) {
+    if (!verifyCekCommitment(encHeader.cekCommitment, cek, expectedAad)) {
       throw new Error("envelope_cek_commitment_mismatch");
     }
+  } else if (requireCekCommitment) {
+    throw new Error("envelope_cek_commitment_missing");
   }
   const plaintextBytes = Buffer.from(
     sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       verified.envelope.bodyBytes,
-      encHeader.aadContext,
+      expectedAad,
       encHeader.aeadNonce,
       cek
     )
   );
-  return { verified, plaintextBytes };
+  return { verified, encHeader, cek, plaintextBytes };
+}
+
+export async function sealEnvelope({
+  header,
+  bodyPlaintext,
+  signerPublicKey,
+  signerSecretKey,
+  signatureAlgorithm = 0,
+  recipients = [],
+  chunkIndex = 0,
+  pointerTarget = POINTER_TARGET.CONTENT_BLOB,
+  extraPointerFlags = 0,
+  cek = null,
+  aeadNonce = null,
+  blindSealedRecipients = true,
+  emitCekCommitment = true,
+} = {}) {
+  const visibility = header.visibility ?? VISIBILITY.PUBLIC;
+  let signed;
+  let visFlag;
+  if (visibility === VISIBILITY.PUBLIC) {
+    if (recipients.length > 0) throw new Error("public_envelope_cannot_include_recipients");
+    const headerBytes = encodeMessageHeader({ ...header, visibility: VISIBILITY.PUBLIC, cipherSuite: CIPHER_SUITE.NONE });
+    const signerPk = toBytes(signerPublicKey);
+    const alg = resolveSignatureAlgorithm(signatureAlgorithm, signerPk);
+    const signFn = alg === SIGNATURE_ALGORITHM.ML_DSA_87 ? signEnvelopeMlDsa87 : signEnvelopeMlDsa65;
+    signed = signFn({ version: 1, headerBytes, bodyBytes: toBytes(bodyPlaintext), publicKey: signerPk, secretKey: signerSecretKey });
+    visFlag = POINTER_FLAG.PUBLIC;
+  } else if (visibility === VISIBILITY.PRIVATE || visibility === VISIBILITY.SEALED) {
+    signed = await encryptPrivateEnvelope({
+      header: { ...header, visibility },
+      plaintextBodyBytes: bodyPlaintext,
+      recipients,
+      signerPublicKey,
+      signerSecretKey,
+      signatureAlgorithm,
+      chunkIndex,
+      cek,
+      aeadNonce,
+      blindSealedRecipients,
+      emitCekCommitment,
+    });
+    visFlag = visibility === VISIBILITY.SEALED ? POINTER_FLAG.SEALED : POINTER_FLAG.PRIVATE;
+  } else {
+    throw new Error(`invalid_visibility:${visibility}`);
+  }
+  const flags = visFlag | extraPointerFlags | (pointerTarget === POINTER_TARGET.MANIFEST ? POINTER_FLAG.MULTIPART : 0);
+  const memo = buildFastPayPointerMemo({
+    cidBin: signed.cid.cidBin,
+    target: pointerTarget,
+    kind: header.kind ?? CONTENT_KIND.UNSPECIFIED,
+    schema: header.schemaId ?? header.schema_id ?? 0,
+    taskId: header.taskId || header.task_id || "",
+    threadId: header.threadId || header.thread_id || "",
+    contextId: header.contextId || header.context_id || "",
+    flags,
+    schemaName: (header.schemaId ?? header.schema_id) === SCHEMA_ID.CUSTOM ? (header.schemaName || header.schema_name || "") : "",
+  });
+  return { ...signed, memo, pointer: memo.pointer };
+}
+
+export async function openEnvelope(rawEnvelopeBytes, options = {}) {
+  const verified = await verifyEnvelopeRawAsync(rawEnvelopeBytes, options);
+  if (!verified.ok) throw new Error(`envelope_verification_failed:${verified.reason}`);
+  if (verified.header.visibility === VISIBILITY.PUBLIC) {
+    if (verified.envelope.encryptionHeaderBytes.length !== 0) {
+      throw new Error("public_envelope_must_omit_encryption_header");
+    }
+    return { verified, encHeader: null, cek: null, plaintextBytes: verified.envelope.bodyBytes };
+  }
+  return decryptPrivateEnvelope({ rawEnvelopeBytes, ...options });
+}
+
+export async function splitManifestChunks(
+  payload,
+  {
+    chainId,
+    headerBytes,
+    mediaType = "application/octet-stream",
+    innerSchemaName = "",
+    innerBodyEncoding = BODY_ENCODING.RAW_BYTES,
+    cipherSuite = CIPHER_SUITE.XWING_XCHACHA20_POLY1305,
+    cek = null,
+    chunkSizeBytes = MAX_SINGLE_ENVELOPE_BYTES - AEAD_TAG_BYTES,
+  } = {}
+) {
+  const buf = toBytes(payload);
+  if (buf.length > MAX_MANIFEST_PLAINTEXT_BYTES) throw new Error(`manifest_payload_exceeds_16mib:${buf.length}`);
+  const encrypted = cipherSuite === CIPHER_SUITE.XWING_XCHACHA20_POLY1305;
+  const maxChunk = encrypted ? MAX_SINGLE_ENVELOPE_BYTES - AEAD_TAG_BYTES : MAX_SINGLE_ENVELOPE_BYTES;
+  if (!Number.isInteger(chunkSizeBytes) || chunkSizeBytes <= 0 || chunkSizeBytes > maxChunk) {
+    throw new Error(`manifest_chunk_size_exceeds_limit:${chunkSizeBytes}:${maxChunk}`);
+  }
+  const keyBuf = encrypted ? toBytes(cek) : null;
+  if (encrypted && keyBuf.length !== AEAD_KEY_BYTES) throw new Error("manifest_encrypted_requires_32_byte_cek");
+  if (encrypted) await sodium.ready;
+
+  const blocks = [];
+  const chunks = [];
+  let idx = 0;
+  for (let offset = 0; offset < Math.max(buf.length, 1); offset += chunkSizeBytes) {
+    const slice = buf.subarray(offset, offset + chunkSizeBytes);
+    let block = Buffer.from(slice);
+    let aeadNonce = Buffer.alloc(0);
+    if (encrypted) {
+      aeadNonce = randomBytes(AEAD_NONCE_BYTES);
+      const aad = computeMessageAadContext({ chainId, headerBytes, chunkIndex: idx });
+      block = Buffer.from(sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(slice, aad, null, aeadNonce, keyBuf));
+    }
+    const cid = computeRawCidV1(block);
+    blocks.push(block);
+    chunks.push({
+      chunkIndex: idx,
+      cid: { cidBin: cid.cidBin, byteLength: block.length, multibaseCid: cid.multibaseCid },
+      aeadNonce,
+    });
+    idx += 1;
+    if (buf.length === 0) break;
+  }
+
+  const manifest = {
+    version: 1,
+    totalPlaintextBytes: buf.length,
+    chunkSizeBytes,
+    mediaType,
+    innerSchemaName,
+    innerBodyEncoding,
+    cipherSuite,
+    chunks,
+  };
+  validateManifest(manifest);
+  return { manifest, manifestBytes: encodeManifest(manifest), blocks };
+}
+
+export async function assembleManifestChunks(manifestOrBytes, blocks, { chainId, headerBytes, cek = null } = {}) {
+  const manifest = Buffer.isBuffer(manifestOrBytes) || manifestOrBytes instanceof Uint8Array || typeof manifestOrBytes === "string"
+    ? decodeManifest(manifestOrBytes)
+    : manifestOrBytes;
+  validateManifest(manifest);
+  if (!Array.isArray(blocks) || blocks.length !== manifest.chunks.length) {
+    throw new Error("manifest_blocks_length_mismatch");
+  }
+  const encrypted = manifest.cipherSuite === CIPHER_SUITE.XWING_XCHACHA20_POLY1305;
+  const keyBuf = encrypted ? toBytes(cek) : null;
+  if (encrypted && keyBuf.length !== AEAD_KEY_BYTES) throw new Error("manifest_encrypted_requires_32_byte_cek");
+  if (encrypted) await sodium.ready;
+
+  const parts = [];
+  for (let i = 0; i < manifest.chunks.length; i += 1) {
+    const chunk = manifest.chunks[i];
+    const block = toBytes(blocks[i]);
+    if (!chunk.cid?.cidBin || chunk.cid.cidBin.length !== CIDV1_RAW_BYTES) {
+      throw new Error(`manifest_chunk_cid_invalid:${chunk.chunkIndex}`);
+    }
+    const actualCid = computeRawCidV1(block);
+    if (!timingSafeEqual(actualCid.cidBin, chunk.cid.cidBin)) {
+      throw new Error(`manifest_chunk_cid_mismatch:${chunk.chunkIndex}`);
+    }
+    if (block.length !== chunk.cid.byteLength) {
+      throw new Error(`manifest_chunk_byte_length_mismatch:${chunk.chunkIndex}`);
+    }
+    if (encrypted) {
+      const aad = computeMessageAadContext({ chainId, headerBytes, chunkIndex: chunk.chunkIndex });
+      try {
+        parts.push(
+          Buffer.from(sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, block, aad, chunk.aeadNonce, keyBuf))
+        );
+      } catch {
+        throw new Error(`manifest_chunk_aead_decrypt_failed:${chunk.chunkIndex}`);
+      }
+    } else {
+      parts.push(block);
+    }
+  }
+  const out = Buffer.concat(parts);
+  if (out.length !== manifest.totalPlaintextBytes) {
+    throw new Error(`manifest_reassembled_length_mismatch:${out.length}:${manifest.totalPlaintextBytes}`);
+  }
+  return out;
 }

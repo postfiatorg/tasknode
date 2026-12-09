@@ -2,6 +2,14 @@ import { isAsciiLetter, isAsciiDigit } from "./inference-text.js";
 import { createHash } from "node:crypto";
 import { enqueueIpfsReplicationJob } from "./repositories/ipfs-replication-jobs.js";
 import { canonicalJson as rfc8785CanonicalJson } from "../shared/canonical-json.js";
+import {
+  MAX_RAW_CIDV1_BLOCK_BYTES,
+  fetchRawCidv1BlockImpl,
+  pinRawCidv1BlockImpl,
+  verifyRawCidv1Block,
+} from "./context-ipfs-raw.js";
+
+export { MAX_RAW_CIDV1_BLOCK_BYTES, verifyRawCidv1Block };
 
 const DEFAULT_GATEWAYS = [
   "https://pft-ipfs-testnet-clean.fly.dev/ipfs/",
@@ -671,4 +679,19 @@ export async function pinContextIpfsJson({
     }),
     response: result,
   };
+}
+
+export async function pinRawCidv1Block(bytesOrOpts, maybeOpts = {}) {
+  return pinRawCidv1BlockImpl(bytesOrOpts, maybeOpts, {
+    safeIpfsFilename,
+    firstPartyIpfsWriteConfig,
+    pinataHeaders,
+    enqueueReplicationAfterPin,
+  });
+}
+
+export async function fetchRawCidv1Block(cidOrOpts, maybeOpts = {}) {
+  return fetchRawCidv1BlockImpl(cidOrOpts, maybeOpts, {
+    contextIpfsGatewayList,
+  });
 }

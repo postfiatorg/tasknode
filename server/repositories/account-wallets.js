@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { databaseEnabled, query, transaction } from "../db/pool.js";
 import {
+  ML_DSA_87_PUBLIC_KEY_BYTES,
+  XWING_PUBKEY_BYTES,
+  computeRecipientKeyId,
+  isOptionDAddress,
+} from "../l1/message-protocol.js";
+import {
   delinkWalletFromAccount as delinkRuntimeWallet,
   getLinkedWallet as getRuntimeWallet,
   legacyAccountWalletSnapshotForMigration,
@@ -181,4 +187,281 @@ export async function migrateLegacyAccountWallets() {
     );
     return { migrated: true, adapter: "postgres", count };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Option D L1 (pf<64-hex> + ML-DSA-87) + X-Wing key bootstrap persistence
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_OPTION_D_CHAIN_ID = "postfiat-testnet-1";
+
+const unlinkedL1Wallet = Object.freeze({
+  status: "not_linked",
+  chainId: DEFAULT_OPTION_D_CHAIN_ID,
+  l1Address: null,
+  everydayPubkeyHex: "",
+  keyEpoch: 0,
+  xwingPubkeyHex: "",
+  xwingKeyId: "",
+  xwingBindSigHex: "",
+  proof: {},
+  linkedAt: null,
+  updatedAt: null,
+});
+
+const l1SelectColumns = `account_id, chain_id, l1_address, status, everyday_pubkey_hex,
+  key_epoch, xwing_pubkey_hex, xwing_key_id, xwing_bind_sig_hex, proof_json, linked_at, updated_at`;
+
+const runtimeL1Wallets = new Map();
+
+function runtimeL1Key(accountId, chainId) {
+  return `${String(chainId || DEFAULT_OPTION_D_CHAIN_ID)}:${String(accountId || "")}`;
+}
+
+function l1WalletFromRow(row = null, chainId = DEFAULT_OPTION_D_CHAIN_ID) {
+  if (!row) return { ...unlinkedL1Wallet, chainId };
+  const proof = row.proof_json && typeof row.proof_json === "object" ? row.proof_json : {};
+  return {
+    accountId: row.account_id,
+    chainId: row.chain_id || chainId,
+    status: row.status || "linked",
+    l1Address: row.l1_address || null,
+    everydayPubkeyHex: row.everyday_pubkey_hex || "",
+    keyEpoch: Number(row.key_epoch || 0),
+    xwingPubkeyHex: row.xwing_pubkey_hex || "",
+    xwingKeyId: row.xwing_key_id || "",
+    xwingBindSigHex: row.xwing_bind_sig_hex || "",
+    proof,
+    linkedAt: row.linked_at ? new Date(row.linked_at).toISOString() : null,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+  };
+}
+
+function normalizeHexLower(value = "") {
+  return String(value || "").trim().toLowerCase();
+}
+
+function validateL1LinkInput(options = {}) {
+  const accountId = String(options.accountId || "").trim();
+  const chainId = String(options.chainId || DEFAULT_OPTION_D_CHAIN_ID).trim() || DEFAULT_OPTION_D_CHAIN_ID;
+  const l1Address = String(options.l1Address || options.l1_address || "").trim();
+  const everydayPubkeyHex = normalizeHexLower(options.everydayPubkeyHex || options.everyday_pubkey_hex);
+  const keyEpoch = Number(options.keyEpoch ?? options.key_epoch ?? 1);
+  const xwingPubkeyHex = normalizeHexLower(options.xwingPubkeyHex || options.xwing_pubkey_hex);
+  let xwingKeyId = normalizeHexLower(options.xwingKeyId || options.xwing_key_id);
+  const xwingBindSigHex = normalizeHexLower(options.xwingBindSigHex || options.xwing_bind_sig_hex);
+
+  if (!accountId) return { ok: false, status: 401, error: "wallet_login_required" };
+  if (!isOptionDAddress(l1Address)) return { ok: false, status: 400, error: "option_d_l1_address_invalid" };
+  if (!/^[0-9a-f]+$/.test(everydayPubkeyHex) || everydayPubkeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2) {
+    return { ok: false, status: 400, error: "option_d_everyday_pubkey_invalid" };
+  }
+  if (!Number.isInteger(keyEpoch) || keyEpoch < 1) {
+    return { ok: false, status: 400, error: "option_d_key_epoch_invalid" };
+  }
+  if (xwingPubkeyHex) {
+    if (!/^[0-9a-f]+$/.test(xwingPubkeyHex) || xwingPubkeyHex.length !== XWING_PUBKEY_BYTES * 2) {
+      return { ok: false, status: 400, error: "option_d_xwing_pubkey_invalid" };
+    }
+    const derivedKeyId = computeRecipientKeyId(Buffer.from(xwingPubkeyHex, "hex")).toString("hex");
+    if (xwingKeyId && xwingKeyId !== derivedKeyId) {
+      return { ok: false, status: 400, error: "option_d_xwing_key_id_mismatch" };
+    }
+    xwingKeyId = derivedKeyId;
+  } else if (xwingKeyId && !/^[0-9a-f]{64}$/.test(xwingKeyId)) {
+    return { ok: false, status: 400, error: "option_d_xwing_key_id_invalid" };
+  }
+  if (xwingBindSigHex && !/^[0-9a-f]+$/.test(xwingBindSigHex)) {
+    return { ok: false, status: 400, error: "option_d_xwing_bind_sig_invalid" };
+  }
+
+  return {
+    ok: true,
+    value: {
+      accountId,
+      chainId,
+      l1Address,
+      everydayPubkeyHex,
+      keyEpoch,
+      xwingPubkeyHex,
+      xwingKeyId,
+      xwingBindSigHex,
+      proof: options.proof && typeof options.proof === "object" ? options.proof : {},
+      linkedAt: options.linkedAt || new Date().toISOString(),
+    },
+  };
+}
+
+export async function getLinkedL1Wallet({ accountId = "", chainId = DEFAULT_OPTION_D_CHAIN_ID } = {}) {
+  const cleanChain = String(chainId || DEFAULT_OPTION_D_CHAIN_ID).trim() || DEFAULT_OPTION_D_CHAIN_ID;
+  if (!accountId) return { ...unlinkedL1Wallet, chainId: cleanChain };
+  if (!databaseEnabled()) {
+    const entry = runtimeL1Wallets.get(runtimeL1Key(accountId, cleanChain));
+    return entry && entry.status === "linked" ? { ...entry } : { ...unlinkedL1Wallet, chainId: cleanChain };
+  }
+  const result = await query(
+    `SELECT ${l1SelectColumns} FROM account_l1_wallets
+      WHERE account_id = $1 AND chain_id = $2 AND status = 'linked' LIMIT 1`,
+    [String(accountId), cleanChain]
+  );
+  return l1WalletFromRow(result.rows[0], cleanChain);
+}
+
+export async function findLinkedL1WalletOwner({ l1Address = "", chainId = DEFAULT_OPTION_D_CHAIN_ID } = {}) {
+  const cleanChain = String(chainId || DEFAULT_OPTION_D_CHAIN_ID).trim() || DEFAULT_OPTION_D_CHAIN_ID;
+  const cleanAddr = String(l1Address || "").trim();
+  if (!isOptionDAddress(cleanAddr)) return null;
+  if (!databaseEnabled()) {
+    for (const entry of runtimeL1Wallets.values()) {
+      if (entry.status === "linked" && entry.chainId === cleanChain && entry.l1Address === cleanAddr) {
+        return { accountId: entry.accountId, wallet: { ...entry } };
+      }
+    }
+    return null;
+  }
+  const result = await query(
+    `SELECT ${l1SelectColumns} FROM account_l1_wallets
+      WHERE chain_id = $1 AND l1_address = $2 AND status = 'linked'
+      ORDER BY updated_at DESC LIMIT 1`,
+    [cleanChain, cleanAddr]
+  );
+  const wallet = l1WalletFromRow(result.rows[0], cleanChain);
+  return wallet.l1Address ? { accountId: wallet.accountId, wallet } : null;
+}
+
+export async function resolveLinkedL1EverydayKey({ l1Address = "", chainId = DEFAULT_OPTION_D_CHAIN_ID } = {}) {
+  const found = await findLinkedL1WalletOwner({ l1Address, chainId });
+  if (!found?.wallet?.everydayPubkeyHex) return null;
+  return {
+    accountId: found.accountId,
+    chainId: found.wallet.chainId,
+    l1Address: found.wallet.l1Address,
+    publicKeyHex: found.wallet.everydayPubkeyHex,
+    keyEpoch: found.wallet.keyEpoch,
+    xwingPubkeyHex: found.wallet.xwingPubkeyHex,
+    xwingKeyId: found.wallet.xwingKeyId,
+  };
+}
+
+export async function linkL1WalletToAccount(options = {}) {
+  const validated = validateL1LinkInput(options);
+  if (!validated.ok) return validated;
+  const data = validated.value;
+
+  if (!databaseEnabled()) {
+    for (const entry of runtimeL1Wallets.values()) {
+      if (entry.status === "linked" && entry.chainId === data.chainId && entry.l1Address === data.l1Address && entry.accountId !== data.accountId) {
+        return { ok: false, status: 409, error: "l1_wallet_owned_by_other_account", ownerAccountId: entry.accountId };
+      }
+    }
+    const key = runtimeL1Key(data.accountId, data.chainId);
+    const prior = runtimeL1Wallets.get(key);
+    if (prior?.status === "linked" && prior.l1Address === data.l1Address && data.keyEpoch < prior.keyEpoch) {
+      return { ok: false, status: 409, error: "l1_key_epoch_rollback", currentKeyEpoch: prior.keyEpoch };
+    }
+    const now = new Date().toISOString();
+    const saved = {
+      accountId: data.accountId,
+      chainId: data.chainId,
+      status: "linked",
+      l1Address: data.l1Address,
+      everydayPubkeyHex: data.everydayPubkeyHex,
+      keyEpoch: data.keyEpoch,
+      xwingPubkeyHex: data.xwingPubkeyHex || prior?.xwingPubkeyHex || "",
+      xwingKeyId: data.xwingKeyId || prior?.xwingKeyId || "",
+      xwingBindSigHex: data.xwingBindSigHex || prior?.xwingBindSigHex || "",
+      proof: data.proof,
+      linkedAt: prior?.linkedAt || data.linkedAt || now,
+      updatedAt: now,
+    };
+    runtimeL1Wallets.set(key, saved);
+    return { ok: true, wallet: { ...saved } };
+  }
+
+  const result = await transaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`l1wallet:${data.chainId}:${data.l1Address}`]);
+    const holder = await client.query("SELECT status FROM app_accounts WHERE account_id = $1 FOR SHARE", [data.accountId]);
+    if (holder.rows[0]?.status === "merged") return { retired: true };
+
+    const owner = await client.query(
+      `SELECT ${l1SelectColumns} FROM account_l1_wallets
+        WHERE chain_id = $1 AND l1_address = $2 AND account_id <> $3 AND status = 'linked'
+        LIMIT 1 FOR UPDATE`,
+      [data.chainId, data.l1Address, data.accountId]
+    );
+    if (owner.rows[0]) {
+      return { conflict: true, ownerAccountId: owner.rows[0].account_id };
+    }
+
+    const priorRes = await client.query(
+      `SELECT ${l1SelectColumns} FROM account_l1_wallets
+        WHERE account_id = $1 AND chain_id = $2 FOR UPDATE`,
+      [data.accountId, data.chainId]
+    );
+    const prior = priorRes.rows[0] ? l1WalletFromRow(priorRes.rows[0], data.chainId) : null;
+    if (prior?.status === "linked" && prior.l1Address === data.l1Address && data.keyEpoch < prior.keyEpoch) {
+      return { rollback: true, currentKeyEpoch: prior.keyEpoch };
+    }
+
+    const saved = await client.query(
+      `INSERT INTO account_l1_wallets (
+         account_id, chain_id, l1_address, status, everyday_pubkey_hex, key_epoch,
+         xwing_pubkey_hex, xwing_key_id, xwing_bind_sig_hex, proof_json, linked_at, updated_at
+       ) VALUES ($1, $2, $3, 'linked', $4, $5, $6, $7, $8, $9::jsonb, $10, now())
+       ON CONFLICT (account_id, chain_id) DO UPDATE SET
+         l1_address = EXCLUDED.l1_address,
+         status = 'linked',
+         everyday_pubkey_hex = EXCLUDED.everyday_pubkey_hex,
+         key_epoch = EXCLUDED.key_epoch,
+         xwing_pubkey_hex = CASE WHEN EXCLUDED.xwing_pubkey_hex <> '' THEN EXCLUDED.xwing_pubkey_hex ELSE account_l1_wallets.xwing_pubkey_hex END,
+         xwing_key_id = CASE WHEN EXCLUDED.xwing_key_id <> '' THEN EXCLUDED.xwing_key_id ELSE account_l1_wallets.xwing_key_id END,
+         xwing_bind_sig_hex = CASE WHEN EXCLUDED.xwing_bind_sig_hex <> '' THEN EXCLUDED.xwing_bind_sig_hex ELSE account_l1_wallets.xwing_bind_sig_hex END,
+         proof_json = EXCLUDED.proof_json,
+         linked_at = COALESCE(account_l1_wallets.linked_at, EXCLUDED.linked_at),
+         updated_at = now()
+       RETURNING ${l1SelectColumns}`,
+      [
+        data.accountId,
+        data.chainId,
+        data.l1Address,
+        data.everydayPubkeyHex,
+        data.keyEpoch,
+        data.xwingPubkeyHex,
+        data.xwingKeyId,
+        data.xwingBindSigHex,
+        JSON.stringify(data.proof),
+        prior?.linkedAt || data.linkedAt,
+      ]
+    );
+    return { wallet: l1WalletFromRow(saved.rows[0], data.chainId) };
+  });
+
+  if (result.retired) return { ok: false, status: 409, error: "wallet_account_retired" };
+  if (result.conflict) return { ok: false, status: 409, error: "l1_wallet_owned_by_other_account", ownerAccountId: result.ownerAccountId };
+  if (result.rollback) return { ok: false, status: 409, error: "l1_key_epoch_rollback", currentKeyEpoch: result.currentKeyEpoch };
+  return { ok: true, wallet: result.wallet };
+}
+
+export async function delinkL1WalletFromAccount({ accountId = "", chainId = DEFAULT_OPTION_D_CHAIN_ID } = {}) {
+  const cleanAccount = String(accountId || "").trim();
+  const cleanChain = String(chainId || DEFAULT_OPTION_D_CHAIN_ID).trim() || DEFAULT_OPTION_D_CHAIN_ID;
+  if (!cleanAccount) return { ok: false, status: 401, error: "wallet_login_required" };
+  if (!databaseEnabled()) {
+    const key = runtimeL1Key(cleanAccount, cleanChain);
+    const existing = runtimeL1Wallets.get(key);
+    if (!existing || existing.status !== "linked") return { ok: false, status: 409, error: "l1_wallet_not_linked" };
+    runtimeL1Wallets.delete(key);
+    return { ok: true, wallet: { ...existing, status: "delinked", delinkedAt: new Date().toISOString() } };
+  }
+  const deleted = await transaction(async (client) => {
+    const res = await client.query(
+      `DELETE FROM account_l1_wallets
+        WHERE account_id = $1 AND chain_id = $2 AND status = 'linked'
+       RETURNING ${l1SelectColumns}`,
+      [cleanAccount, cleanChain]
+    );
+    return res.rows[0] || null;
+  });
+  if (!deleted) return { ok: false, status: 409, error: "l1_wallet_not_linked" };
+  return { ok: true, wallet: { ...l1WalletFromRow(deleted, cleanChain), status: "delinked", delinkedAt: new Date().toISOString() } };
 }
