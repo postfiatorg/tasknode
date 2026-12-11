@@ -6,6 +6,7 @@ import {
   MAX_RAW_CIDV1_BLOCK_BYTES,
   fetchRawCidv1BlockImpl,
   pinRawCidv1BlockImpl,
+  unpinIpfsCidImpl,
   verifyRawCidv1Block,
 } from "./context-ipfs-raw.js";
 
@@ -693,5 +694,12 @@ export async function pinRawCidv1Block(bytesOrOpts, maybeOpts = {}) {
 export async function fetchRawCidv1Block(cidOrOpts, maybeOpts = {}) {
   return fetchRawCidv1BlockImpl(cidOrOpts, maybeOpts, {
     contextIpfsGatewayList,
+  });
+}
+
+export async function unpinIpfsCid(cidOrOpts, maybeOpts = {}) {
+  return unpinIpfsCidImpl(cidOrOpts, maybeOpts, {
+    firstPartyIpfsWriteConfig,
+    pinataHeaders,
   });
 }

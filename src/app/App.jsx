@@ -1265,7 +1265,7 @@ export function App() {
           )}
         </header>
         {chatDeleteBanner}
-        {networkMode.isL1 && <Suspense fallback={null}><NetworkModeBanner isL1 forcedL1Only={networkMode.forcedL1Only} chainId={networkMode.chainId} l1WalletLinked={networkMode.l1WalletLinked} saving={networkMode.saving} error={networkMode.error} onSwitchToLegacy={() => networkMode.setMode("legacy")} onOpenWallet={() => navigateToView("wallet")} /></Suspense>}
+        {networkMode.isL1 && <Suspense fallback={null}><NetworkModeBanner accountId={session?.accountId || ""} isL1 forcedL1Only={networkMode.forcedL1Only} chainId={networkMode.chainId} l1WalletLinked={networkMode.l1WalletLinked} l1ExplorerUrl={runtimeConfig?.l1ExplorerUrl || ""} saving={networkMode.saving} error={networkMode.error} onSwitchToLegacy={() => networkMode.setMode("legacy")} onOpenWallet={() => navigateToView("wallet")} /></Suspense>}
         {signedIn && !accountTransitioning && <ReinstatementCard key={session.accountId} view={view} navigate={navigateToView} onResolved={refreshAppState} />}
         {loadError && <StatusBanner tone="error">{loadError}</StatusBanner>}
         {appStateLoading && <StatusBanner>Loading product state</StatusBanner>}

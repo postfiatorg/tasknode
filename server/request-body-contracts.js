@@ -557,3 +557,37 @@ export const promptDeviceBody = strictBody(32768, { deviceId: text(36,36), publi
 export const promptDeviceApprovalBody = strictBody(65536, { deviceId: text(36,36), envelope: encryptedEnvelope, proof }, { required: ["deviceId","envelope"] });
 export const promptDeviceRevokeBody = strictBody(32768, { deviceId: text(36,36), proof }, { required: ["deviceId"] });
 export const promptDocumentBody = strictBody(2100000, { initialEvent: promptCreationEvent, documentId: text(36,36), channelHash: text(32,32), encryptedMetadata: encryptedEnvelope }, { required: ["documentId","channelHash","encryptedMetadata","initialEvent"] });
+
+const historyPortClientDoc = {
+  type: "object",
+  allowUnknown: false,
+  properties: {
+    id: text(180),
+    documentId: text(180),
+    title: text(240),
+    docType: text(64),
+    kind: text(64),
+    timestamp: text(80),
+    createdAt: text(80),
+    updatedAt: text(80),
+    priorCidV4: text(240),
+    cid: text(240),
+    priorTxHash: text(128),
+    txHash: text(128),
+    content: { type: ["string", "object", "null"], allowUnknown: true, maxLength: 2 * MiB },
+    body: { type: ["string", "object", "null"], allowUnknown: true, maxLength: 2 * MiB },
+  },
+};
+
+export const historyPortRunBody = strictBody(8 * MiB, {
+  expectedAccountId: text(180, 1),
+  clientDocs: { type: "array", maxItems: 200, items: historyPortClientDoc },
+  submitAnchor: boolean,
+});
+
+export const historyPortConfirmAnchorBody = strictBody(8192, {
+  expectedAccountId: text(180, 1),
+  portId: text(180, 1),
+  anchorTxHash: text(128, 64),
+  unpinLegacy: boolean,
+}, { required: ["portId", "anchorTxHash"] });

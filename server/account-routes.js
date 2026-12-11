@@ -13,6 +13,11 @@ import {
   getAccountNetworkModeSnapshot,
   setAccountNetworkMode,
 } from "./l1/account-network-mode.js";
+import {
+  confirmHistoryPortAnchor,
+  getAccountHistoryPortStatus,
+  runAccountHistoryPort,
+} from "./l1/history-port.js";
 
 function safeText(value = "", max = 500) {
   return String(value || "").trim().slice(0, max);
@@ -51,6 +56,7 @@ async function recordProviderUnlinkedForAccountDeletion({
 
 export async function handleAccountRoute({
   expiredSessionCookie,
+  historyPortDeps = null,
   json,
   readJson,
   req,
@@ -59,6 +65,123 @@ export async function handleAccountRoute({
   sessionId = "",
   url,
 }) {
+  if (url.pathname === "/api/account/history-port/status") {
+    if (req.method !== "GET") {
+      json(res, 405, {
+        ok: false,
+        error: "history_port_method_not_allowed",
+        message: "Use GET for history port status.",
+      });
+      return true;
+    }
+    if (!session?.accountId) {
+      json(res, 401, {
+        ok: false,
+        error: "history_port_login_required",
+        message: "Sign in before checking history port status.",
+      });
+      return true;
+    }
+    try {
+      const status = await getAccountHistoryPortStatus(session.accountId, historyPortDeps || {});
+      json(res, 200, status);
+    } catch (error) {
+      json(res, error?.status || 500, {
+        ok: false,
+        error: error?.code || error?.message || "history_port_status_failed",
+        message: error?.message || "History port status could not be loaded.",
+      });
+    }
+    return true;
+  }
+
+  if (url.pathname === "/api/account/history-port/run") {
+    if (req.method !== "POST") {
+      json(res, 405, {
+        ok: false,
+        error: "history_port_method_not_allowed",
+        message: "Use POST to run the history port.",
+      });
+      return true;
+    }
+    if (!session?.accountId) {
+      json(res, 401, {
+        ok: false,
+        error: "history_port_login_required",
+        message: "Sign in before porting account history.",
+      });
+      return true;
+    }
+    try {
+      const payload = await readJson(req, 8 * 1024 * 1024);
+      const expectedAccountId = safeText(payload?.expectedAccountId, 180);
+      if (expectedAccountId && expectedAccountId !== session.accountId) {
+        json(res, 409, {
+          ok: false,
+          error: "history_port_account_changed",
+          message: "Active account changed before the history port started. Refresh and retry.",
+        });
+        return true;
+      }
+      const result = await runAccountHistoryPort(session.accountId, {
+        ...(historyPortDeps || {}),
+        clientDocs: payload?.clientDocs,
+      });
+      json(res, 200, result);
+    } catch (error) {
+      json(res, error?.status || 500, {
+        ok: false,
+        error: error?.code || error?.message || "history_port_run_failed",
+        message: error?.message || "Account history port failed.",
+      });
+    }
+    return true;
+  }
+
+  if (url.pathname === "/api/account/history-port/confirm-anchor") {
+    if (req.method !== "POST") {
+      json(res, 405, {
+        ok: false,
+        error: "history_port_method_not_allowed",
+        message: "Use POST to confirm a history port anchor.",
+      });
+      return true;
+    }
+    if (!session?.accountId) {
+      json(res, 401, {
+        ok: false,
+        error: "history_port_login_required",
+        message: "Sign in before confirming a history port anchor.",
+      });
+      return true;
+    }
+    try {
+      const payload = await readJson(req, 8192);
+      const expectedAccountId = safeText(payload?.expectedAccountId, 180);
+      if (expectedAccountId && expectedAccountId !== session.accountId) {
+        json(res, 409, {
+          ok: false,
+          error: "history_port_account_changed",
+          message: "Active account changed before anchor confirmation completed. Refresh and retry.",
+        });
+        return true;
+      }
+      const result = await confirmHistoryPortAnchor(session.accountId, {
+        ...(historyPortDeps || {}),
+        portId: payload?.portId,
+        anchorTxHash: payload?.anchorTxHash,
+        unpinLegacy: payload?.unpinLegacy === true,
+      });
+      json(res, 200, result);
+    } catch (error) {
+      json(res, error?.status || 500, {
+        ok: false,
+        error: error?.code || error?.message || "history_port_confirm_failed",
+        message: error?.message || "History port anchor confirmation failed.",
+      });
+    }
+    return true;
+  }
   if (url.pathname === "/api/account/network-mode") {
     if (req.method !== "GET" && req.method !== "PUT") {
       json(res, 405, {

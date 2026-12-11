@@ -354,3 +354,122 @@ export async function fetchRawCidv1BlockImpl(cidOrOpts, maybeOpts = {}, deps = {
     };
   }
 }
+
+async function unpinCidFromFirstParty({ normalizedCid, timeoutMs, config, fetchImpl }) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const authorization = Buffer.from(`${config.username}:${config.password}`, "utf8").toString("base64");
+    const endpoint = `${config.apiUrl}/api/v0/pin/rm?arg=${encodeURIComponent(normalizedCid)}&recursive=true`;
+    const response = await fetchImpl(endpoint, {
+      method: "POST",
+      headers: { authorization: `Basic ${authorization}` },
+      signal: controller.signal,
+    });
+    const text = await response.text().catch(() => "");
+    let result = {};
+    try {
+      result = text ? JSON.parse(text) : {};
+    } catch {
+      result = { raw: text };
+    }
+    const detail = String(result?.Message || result?.message || text || "").toLowerCase();
+    if (!response.ok) {
+      if (response.status === 404 || detail.includes("not pinned")) {
+        return { ok: true, provider: "first_party_ipfs", cid: normalizedCid, alreadyUnpinned: true };
+      }
+      return {
+        ok: false,
+        provider: "first_party_ipfs",
+        cid: normalizedCid,
+        status: response.status,
+        error: result?.Message || result?.message || `first_party_ipfs_unpin_http_${response.status}`,
+      };
+    }
+    return { ok: true, provider: "first_party_ipfs", cid: normalizedCid, alreadyUnpinned: false };
+  } catch (error) {
+    return {
+      ok: false,
+      provider: "first_party_ipfs",
+      cid: normalizedCid,
+      error: error?.name === "AbortError" ? "first_party_ipfs_unpin_timeout" : error?.message || "first_party_ipfs_unpin_failed",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function unpinCidFromPinata({ normalizedCid, timeoutMs, headers, fetchImpl }) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(
+      `https://api.pinata.cloud/pinning/unpin/${encodeURIComponent(normalizedCid)}`,
+      {
+        method: "DELETE",
+        headers,
+        signal: controller.signal,
+      }
+    );
+    const text = await response.text().catch(() => "");
+    const lower = text.toLowerCase();
+    if (!response.ok) {
+      if (response.status === 404 || lower.includes("not found") || lower.includes("not pinned")) {
+        return { ok: true, provider: "pinata", cid: normalizedCid, alreadyUnpinned: true };
+      }
+      return {
+        ok: false,
+        provider: "pinata",
+        cid: normalizedCid,
+        status: response.status,
+        error: `pinata_unpin_http_${response.status}`,
+      };
+    }
+    return { ok: true, provider: "pinata", cid: normalizedCid, alreadyUnpinned: false };
+  } catch (error) {
+    return {
+      ok: false,
+      provider: "pinata",
+      cid: normalizedCid,
+      error: error?.name === "AbortError" ? "pinata_unpin_timeout" : error?.message || "pinata_unpin_failed",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function unpinIpfsCidImpl(cidOrOpts, maybeOpts = {}, deps = {}) {
+  const { cid, opts } = normalizeRawFetchInput(cidOrOpts, maybeOpts);
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    env = process.env,
+    fetchImpl = fetch,
+  } = opts;
+  const normalizedCid = normalizeCid(cid);
+  if (!normalizedCid || normalizedCid.length < 24 || normalizedCid.length > 200) {
+    return { ok: false, status: 400, cid: normalizedCid, error: "ipfs_cid_invalid" };
+  }
+  const firstPartyConfig = deps.firstPartyIpfsWriteConfig ? deps.firstPartyIpfsWriteConfig(env) : null;
+  const pinataAuth = deps.pinataHeaders ? deps.pinataHeaders(env) : null;
+  if (!firstPartyConfig && !pinataAuth) {
+    return { ok: false, status: 409, cid: normalizedCid, error: "ipfs_unpin_not_configured" };
+  }
+
+  const attempts = [];
+  if (firstPartyConfig) {
+    attempts.push(await unpinCidFromFirstParty({ normalizedCid, timeoutMs, config: firstPartyConfig, fetchImpl }));
+  }
+  if (pinataAuth) {
+    attempts.push(await unpinCidFromPinata({ normalizedCid, timeoutMs, headers: pinataAuth, fetchImpl }));
+  }
+  const allOk = attempts.every((entry) => entry.ok);
+  const anyOk = attempts.some((entry) => entry.ok);
+  return {
+    ok: allOk,
+    partial: !allOk && anyOk,
+    cid: normalizedCid,
+    alreadyUnpinned: allOk && attempts.every((entry) => entry.alreadyUnpinned === true),
+    attempts,
+    ...(allOk ? {} : { error: attempts.find((entry) => !entry.ok)?.error || "ipfs_unpin_failed" }),
+  };
+}

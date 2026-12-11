@@ -72,6 +72,9 @@ resource membership, or other context beyond a generic identity class.
 | `auth_logout_all` | `/api/auth/logout-all` | `POST` | `optional` | strict JSON ≤ 1024 bytes | 10 / 600s |
 | `account_password_status` | `/api/account/password` | `GET` | `session` | — | — |
 | `account_network_mode` | `/api/account/network-mode` | `GET` `PUT` | `session` | strict JSON ≤ 4096 bytes | 60 / 600s |
+| `account_history_port_status` | `/api/account/history-port/status` | `GET` | `session` | — | 120 / 600s |
+| `account_history_port_run` | `/api/account/history-port/run` | `POST` | `session` | strict JSON ≤ 8388608 bytes | 15 / 600s |
+| `account_history_port_confirm_anchor` | `/api/account/history-port/confirm-anchor` | `POST` | `session` | strict JSON ≤ 8192 bytes | 30 / 600s |
 | `account_password_enable_start` | `/api/account/password/enable/start` | `POST` | `session` | strict JSON ≤ 1024 bytes | 5 / 600s |
 | `account_password_enable_verify` | `/api/account/password/enable/verify` | `POST` | `session` | strict JSON ≤ 4096 bytes | 10 / 600s |
 | `account_password_change` | `/api/account/password/change` | `POST` | `session` | strict JSON ≤ 4096 bytes | 5 / 600s |
@@ -250,4 +253,4 @@ resource membership, or other context beyond a generic identity class.
 | `usage_admin_credit` | `/api/usage/credit/admin` | `POST` | `admin_bearer` | strict JSON ≤ 4096 bytes | 20 / 600s |
 | `usage_ledger` | `/api/usage/ledger` | `GET` | `session` | — | — |
 
-Total: **224 route policies** and **8 authentication modes**.
+Total: **227 route policies** and **8 authentication modes**.
