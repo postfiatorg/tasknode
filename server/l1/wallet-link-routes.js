@@ -1,3 +1,4 @@
+import { appointedEverydayKey } from "../../shared/l1-everyday-key.js";
 import { createHash } from "node:crypto";
 import { clearAgentAccountIdentityCache } from "../agent-connect.js";
 import {
@@ -104,13 +105,7 @@ async function verifyOnChainEverydayKey({
   const rootAuth = accountObj?.root_authority && typeof accountObj.root_authority === "object"
     ? accountObj.root_authority
     : {};
-  const onChainPubkeyHex = normalizeHex(
-    rootAuth.everyday_public_key_hex ||
-    rootAuth.everydayPubkeyHex ||
-    accountObj?.everyday_public_key_hex ||
-    accountObj?.everydayPubkeyHex ||
-    ""
-  );
+  const onChainPubkeyHex = appointedEverydayKey(accountObj);
   const onChainEpoch = Number(rootAuth.epoch ?? accountObj?.key_epoch ?? accountObj?.keyEpoch ?? 0);
   if (!onChainPubkeyHex || !Number.isInteger(onChainEpoch) || onChainEpoch < 1) {
     return {

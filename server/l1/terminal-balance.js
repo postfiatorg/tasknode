@@ -7,6 +7,9 @@ import {
   DEFAULT_OPTION_D_CHAIN_ID,
   getLinkedL1Wallet,
 } from "../repositories/account-wallets.js";
+import WebSocket from "ws";
+import { createFastPayL1RpcClient } from "./fastpay-rpc-client.js";
+import { appointedEverydayKey } from "../../shared/l1-everyday-key.js";
 import { localRpc } from "./read-rpc.js";
 import { NETWORK_MODES, getAccountNetworkModeRecord, normalizeNetworkMode } from "./account-network-mode.js";
 
@@ -112,7 +115,21 @@ export function createL1BalanceRpcClient(
       };
     }
   }
-  if (env?.L1_HISTORY_RPC_URL || env?.L1_RELAY_URL) {
+  // The history replica can lack same-height FastPay effects. Use the
+  // wallet transport for both balances and for link verification.
+  if (env?.L1_RELAY_URL || env?.L1_WALLET_PROXY_URL || configuredUrl) {
+    try {
+      const client = createFastPayL1RpcClient(env, { fetchImpl, rpcUrl, timeoutMs, WebSocketImpl: WebSocket });
+      if (!client) return null;
+      return (method, params) => {
+        if (method !== "account" && method !== "owned_objects") throw new Error("l1_balance_method_invalid");
+        return client(method, params);
+      };
+    } catch {
+      return null;
+    }
+  }
+  if (env?.L1_HISTORY_RPC_URL) {
     try {
       return localRpc(env, timeoutMs);
     } catch {
@@ -216,6 +233,7 @@ export async function fetchOptionDL1UnifiedBalance({
 
   let consensusAtoms = 0n;
   let accountFound = false;
+  let ownerKey = safeText(everydayPubkeyHex, 8192).toLowerCase();
   let accountError = null;
   try {
     const rawAccount = await callRpc("account", { address: cleanAddress });
@@ -224,6 +242,7 @@ export async function fetchOptionDL1UnifiedBalance({
     if (accountObj && typeof accountObj === "object" && (accountObj.balance !== undefined || accountObj.pft_balance !== undefined)) {
       consensusAtoms = parseAtomsOrZero(accountObj.balance ?? accountObj.pft_balance);
       accountFound = true;
+      ownerKey = appointedEverydayKey(accountObj) || ownerKey;
     }
   } catch (error) {
     if (!isNotFoundError(error)) {
@@ -234,21 +253,13 @@ export async function fetchOptionDL1UnifiedBalance({
   let ownedRows = [];
   let ownedError = null;
   try {
-    ownedRows = await fetchOwnedObjectsPaged(callRpc, { owner_address: cleanAddress });
+    ownedRows = await fetchOwnedObjectsPaged(callRpc,
+      ownerKey ? { owner_public_key_hex: ownerKey } : { owner_address: cleanAddress });
   } catch (error) {
-    const cleanPubkey = safeText(everydayPubkeyHex, 8192).toLowerCase();
-    if (cleanPubkey) {
-      try {
-        ownedRows = await fetchOwnedObjectsPaged(callRpc, { owner_public_key_hex: cleanPubkey });
-      } catch (fallbackError) {
-        if (!isNotFoundError(fallbackError)) ownedError = fallbackError;
-      }
-    } else if (!isNotFoundError(error)) {
-      ownedError = error;
-    }
+    if (!isNotFoundError(error)) ownedError = error;
   }
 
-  if (accountError && ownedError) {
+  if (accountError || ownedError) {
     return {
       ok: false,
       status: 502,

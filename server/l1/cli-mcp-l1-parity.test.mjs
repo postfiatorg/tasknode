@@ -182,9 +182,11 @@ test("POST /api/account/l1-wallet/challenge and /link verify ML-DSA-87 + X-Wing 
         account: {
           address: mat.l1Address,
           balance: "5000000",
+          public_key_hex: mat.everyday.publicKeyHex,
           root_authority: {
             epoch: 1,
-            everyday_public_key_hex: mat.everyday.publicKeyHex,
+            everyday_scheme: "ML-DSA-87",
+            epochs: [{ epoch: 1, everyday_scheme: "ML-DSA-87", public_key_hex: mat.everyday.publicKeyHex, superseded_at_height: null }],
           },
         },
       };
