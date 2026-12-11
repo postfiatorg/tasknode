@@ -686,6 +686,7 @@ export function PrivateProfile({
       />
       {migratingNfts.length > 0 && (
         <NftMigrationDialog
+          accountId={accountId}
           linkedWalletAddress={linkedWalletAddress}
           nfts={migratingNfts}
           onClose={() => setMigratingNfts([])}

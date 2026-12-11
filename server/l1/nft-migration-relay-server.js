@@ -6,6 +6,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { createNftMigrationRelay, nftMigrationRelaySettings } from './nft-migration-relay.js';
+import { createL1EverydayKeyResolver } from './nft-migration-transports.js';
 
 function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -27,7 +28,8 @@ export function createNftMigrationRelayServer(env = process.env, injected = null
   if (token.length < 32) throw Error('NFT migration relay credential unavailable');
   const settings = injected ? null : nftMigrationRelaySettings(env);
   if (!injected && !settings) throw Error('NFT migration relay is not enabled');
-  const migration = injected || createNftMigrationRelay(settings);
+  const resolveEverydayKey = settings ? createL1EverydayKeyResolver({ rpcUrls: settings.rpcUrls || [], env }) : null;
+  const migration = injected || createNftMigrationRelay(settings, { resolveEverydayKey, env });
   const expected = Buffer.from(`Bearer ${token}`);
   const authorized = req => {
     const supplied = Buffer.from(String(req.headers.authorization || ''));
@@ -39,10 +41,14 @@ export function createNftMigrationRelayServer(env = process.env, injected = null
       json(res, 200, { ok: true, issuer: migration.issuerAccount, chainId: migration.chainId || '', collectionId: migration.collectionId || '' });
       return;
     }
-    if ((req.url === '/nft/migrate' || req.url === '/nft/status') && req.method === 'POST') {
+    if ((req.url === '/nft/migrate' || req.url === '/nft/status' || req.url === '/nft/preflight') && req.method === 'POST') {
       void (async () => {
         const body = await readJson(req);
-        const result = req.url === '/nft/migrate' ? migration.start(body) : migration.status(body);
+        const result = req.url === '/nft/migrate'
+          ? migration.start(body)
+          : req.url === '/nft/preflight'
+            ? await migration.preflight(body)
+            : migration.status(body);
         json(res, req.url === '/nft/migrate' ? 202 : 200, { ok: true, ...result });
       })().catch(error => { if (!res.headersSent) json(res, 400, { error: 'relay_nft_request_invalid', reason: String(error?.message || '').slice(0, 80) }); else res.destroy(); });
       return;

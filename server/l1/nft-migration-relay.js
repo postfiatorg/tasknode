@@ -3,10 +3,22 @@
 // owner made from their own wallet. This host re-checks both against the old chain itself, and
 // only then signs the metadata and mints. A request without a real burn by the real owner
 // produces nothing, whoever sends it.
-import { isL1Address, isOptionDAddress } from './message-protocol.js';
+import {
+  computeRawCidV1,
+  decodeEnvelopeRaw,
+  isL1Address,
+  isOptionDAddress,
+  sha256Bytes,
+  verifyEnvelopeRawAsync,
+} from './message-protocol.js';
 import { DEFAULT_L1_CHAIN_ID, DEFAULT_OFFICIAL_COLLECTION_ID, LEGACY_SOURCE_CHAIN } from './nft-inventory.js';
 import { FileMigrationLedgerStore, createBurnFirstNftMigrator } from './nft-burn-migrator.js';
-import { connectNftMigrationTransports, signerFromKeyFile } from './nft-migration-transports.js';
+import { RETIREMENT_MODE, computeMigratedSerial, decodeMigrationClaim } from './nft-protocol.js';
+import {
+  connectNftMigrationTransports,
+  createL1EverydayKeyResolver,
+  signerFromKeyFile,
+} from './nft-migration-transports.js';
 
 const HEX64 = '0123456789ABCDEF';
 const isTokenId = value => typeof value === 'string' && value.length === 64 && [...value].every(ch => HEX64.includes(ch));
@@ -33,15 +45,16 @@ export function nftMigrationRelaySettings(env = process.env) {
 // `connect`, `ledgerStore`, `issuer`, and `resolveEverydayKey` are injectable for tests.
 export function createNftMigrationRelay(
   settings,
-  { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null, resolveEverydayKey = null } = {}
+  { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null, resolveEverydayKey = null, env = process.env } = {}
 ) {
   const store = ledgerStore || new FileMigrationLedgerStore(settings.ledgerFile);
   const signer = issuer || signerFromKeyFile(settings.issuerKeyFile, { account: settings.issuerAccount || '' });
+  const defaultResolveEverydayKey = resolveEverydayKey || createL1EverydayKeyResolver({ rpcUrls: settings.rpcUrls || [], env });
   const running = new Set();
   const lastError = new Map();
   let chain = Promise.resolve();
 
-  function parseJob(body) {
+  function parseClaimRequest(body, { requireBurnTxHash = true } = {}) {
     const entry = body?.entry || {};
     const nftokenId = text(entry.nftokenId, 64).toUpperCase();
     if (!isTokenId(nftokenId)) throw Error('nft_token_id_invalid');
@@ -49,7 +62,7 @@ export function createNftMigrationRelay(
     const claim = Buffer.from(text(body?.claimEnvelopeBase64, 40960), 'base64');
     if (claim.length < 3000 || claim.length > 24576) throw Error('claim_envelope_invalid');
     const burnTxHash = text(body?.burnTxHash, 64).toUpperCase();
-    if (!isTokenId(burnTxHash)) throw Error('burn_tx_hash_invalid');
+    if (requireBurnTxHash && !isTokenId(burnTxHash)) throw Error('burn_tx_hash_invalid');
     return {
       nftokenId, newOwnerAccount: body.newOwnerAccount, claim, burnTxHash,
       entry: {
@@ -64,11 +77,98 @@ export function createNftMigrationRelay(
     };
   }
 
+  function parseJob(body) {
+    return parseClaimRequest(body, { requireBurnTxHash: true });
+  }
+
+  async function preflight(body) {
+    if (!signer?.account || !signer?.publicKey || !signer?.secretKey) {
+      throw Error('migration_issuer_signer_unavailable');
+    }
+    const parsed = parseClaimRequest(body, { requireBurnTxHash: false });
+    const activeResolver = resolveEverydayKey || defaultResolveEverydayKey;
+    const check = await verifyEnvelopeRawAsync(parsed.claim, {
+      expectedSenderAccount: parsed.newOwnerAccount,
+      expectedChainId: settings.chainId,
+      resolveEverydayKey: activeResolver,
+    });
+    if (!check.ok) throw Error(`claim_envelope_invalid:${check.reason}`);
+    const claim = decodeMigrationClaim(decodeEnvelopeRaw(parsed.claim).bodyBytes);
+    const expectedSerial = computeMigratedSerial(LEGACY_SOURCE_CHAIN, parsed.nftokenId);
+    const mismatch =
+      text(claim.nftokenId, 64).toUpperCase() !== parsed.nftokenId ? 'nftoken_id'
+      : (parsed.entry.oldOwner && claim.oldOwner !== parsed.entry.oldOwner) ? 'old_owner'
+      : claim.newOwnerAccount !== parsed.newOwnerAccount ? 'new_owner'
+      : claim.migrationIssuerAccount !== signer.account ? 'migration_issuer'
+      : claim.targetCollectionId !== settings.collectionId ? 'collection'
+      : claim.targetChainId !== settings.chainId ? 'chain'
+      : claim.sourceChain !== LEGACY_SOURCE_CHAIN ? 'source_chain'
+      : BigInt(claim.migratedSerial) !== expectedSerial ? 'serial'
+      : Number(claim.retirementMode) !== RETIREMENT_MODE.BURN_FIRST ? 'retirement_mode'
+      : '';
+    if (mismatch) throw Error(`claim_field_mismatch:${mismatch}`);
+    const cid = computeRawCidV1(parsed.claim);
+    const claimHashHex = sha256Bytes(parsed.claim).toString('hex');
+    const existing = store.getItem(parsed.nftokenId);
+    if (existing?.claimHashHex) {
+      if (
+        String(existing.claimHashHex).toLowerCase() !== claimHashHex ||
+        (existing.newOwnerAccount && existing.newOwnerAccount !== parsed.newOwnerAccount)
+      ) {
+        throw Error('preflight_claim_conflict');
+      }
+    }
+    if (!existing) {
+      store.saveItem(parsed.nftokenId, {
+        sourceChain: LEGACY_SOURCE_CHAIN,
+        oldOwner: parsed.entry.oldOwner || '',
+        newOwnerAccount: parsed.newOwnerAccount,
+        targetChainId: settings.chainId,
+        targetCollectionId: settings.collectionId,
+        migrationIssuerAccount: signer.account,
+        migratedSerial: expectedSerial.toString(),
+        status: 'claim_signed_and_pinned',
+        claimCid: cid.multibaseCid,
+        claimCidBinHex: cid.cidBinHex,
+        claimByteLength: cid.byteLength,
+        claimHashHex,
+        claimEnvelopeBase64: parsed.claim.toString('base64'),
+        preflightVerifiedAt: new Date().toISOString(),
+      });
+    } else if (!existing.claimHashHex && !['burn_submitted', 'old_burned', 'metadata_signed_and_pinned', 'mint_submitted', 'minted'].includes(existing.status)) {
+      store.saveItem(parsed.nftokenId, {
+        ...existing,
+        newOwnerAccount: parsed.newOwnerAccount,
+        targetChainId: settings.chainId,
+        targetCollectionId: settings.collectionId,
+        migrationIssuerAccount: signer.account,
+        migratedSerial: expectedSerial.toString(),
+        status: 'claim_signed_and_pinned',
+        claimCid: cid.multibaseCid,
+        claimCidBinHex: cid.cidBinHex,
+        claimByteLength: cid.byteLength,
+        claimHashHex,
+        claimEnvelopeBase64: parsed.claim.toString('base64'),
+        preflightVerifiedAt: new Date().toISOString(),
+      });
+    }
+    return {
+      nftokenId: parsed.nftokenId,
+      newOwnerAccount: parsed.newOwnerAccount,
+      claimCid: cid.multibaseCid,
+      claimHashHex,
+      verified: true,
+      issuer: signer.account,
+      chainId: settings.chainId,
+      collectionId: settings.collectionId,
+    };
+  }
+
   async function runJob(job) {
     const t = await connect({
       oldChainWss: settings.oldChainWss, pinataKeysFile: settings.pinataKeysFile,
       l1Tool: settings.l1Tool, issuerWalletDir: settings.issuerWalletDir,
-      rpcUrls: settings.rpcUrls || [], chainId: settings.chainId,
+      rpcUrls: settings.rpcUrls || [], chainId: settings.chainId, env,
     });
     try {
       const migrator = createBurnFirstNftMigrator({
@@ -77,7 +177,7 @@ export function createNftMigrationRelay(
         ledgerStore: store, targetChainId: settings.chainId, targetCollectionId: settings.collectionId,
         migrationIssuerSigner: signer, migrationIssuerAccount: signer.account,
         claimantAccount: job.newOwnerAccount, newOwnerAccount: job.newOwnerAccount,
-        resolveEverydayKey: resolveEverydayKey || t.resolveEverydayKey || null,
+        resolveEverydayKey: resolveEverydayKey || t.resolveEverydayKey || defaultResolveEverydayKey || null,
         pinRawBlock: t.pinRawBlock, findOldChainBurn: t.findOldChainBurn, verifyOldChainBurn: t.verifyOldChainBurn,
         queryL1NftInfo: t.queryL1NftInfo, mintL1Nft: t.mintL1Nft, resolveImageDigest: t.resolveImageDigest,
         // No burnOldChainNft: this host never burns anything. The owner did, or nothing is minted.
@@ -111,5 +211,5 @@ export function createNftMigrationRelay(
       chainId: settings.chainId, collectionId: settings.collectionId };
   }
 
-  return { start, status, issuerAccount: signer.account, chainId: settings.chainId, collectionId: settings.collectionId, idle: () => chain };
+  return { start, status, preflight, issuerAccount: signer.account, chainId: settings.chainId, collectionId: settings.collectionId, idle: () => chain };
 }

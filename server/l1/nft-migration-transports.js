@@ -7,7 +7,13 @@ import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Client } from "xrpl";
-import { SIGNATURE_ALGORITHM, isOptionDAddress } from "./message-protocol.js";
+import {
+  ML_DSA_87_PUBLIC_KEY_BYTES,
+  SIGNATURE_ALGORITHM,
+  isHexString,
+  isOptionDAddress,
+} from "./message-protocol.js";
+import { localRpc, readRpc } from "./read-rpc.js";
 
 const run = promisify(execFile);
 export const CLAIM_MEMO_TYPE_HEX = Buffer.from("pf.nft.claim.v1", "utf8").toString("hex").toUpperCase();
@@ -82,6 +88,103 @@ export function burnProofFromTx(tx, meta, { validated, hash, ledgerIndex }) {
   };
 }
 
+export function parseEverydayKeyFromAccountRpc(raw, expectedAccount = "") {
+  if (!raw || typeof raw !== "object" || raw.ok === false) return null;
+  const inner = "result" in raw ? raw.result : raw;
+  const acct = inner?.account && typeof inner.account === "object" ? inner.account : inner;
+  if (!acct || typeof acct !== "object") return null;
+  const normalizedExpected = String(expectedAccount || "").trim().toLowerCase();
+  const returnedAddress = String(acct.address || acct.account_address || "").trim().toLowerCase();
+  if (normalizedExpected && returnedAddress && returnedAddress !== normalizedExpected) return null;
+  const rootAuth = acct.root_authority && typeof acct.root_authority === "object" ? acct.root_authority : null;
+  if (!rootAuth) return null;
+  const epoch = Number(rootAuth.epoch ?? 0);
+  const publicKeyHex = String(
+    rootAuth.everyday_public_key_hex || rootAuth.everydayPubkeyHex || rootAuth.public_key_hex || ""
+  ).trim().toLowerCase();
+  if (!Number.isInteger(epoch) || epoch < 1) return null;
+  if (publicKeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2 || !isHexString(publicKeyHex)) return null;
+  return {
+    account: returnedAddress || normalizedExpected,
+    publicKeyHex,
+    epoch,
+  };
+}
+
+async function queryAccountOverRpcUrl(urlStr, address, { fetchImpl = fetch, timeoutMs = 15_000, bearerToken = "" } = {}) {
+  const endpoint = new URL(urlStr);
+  if (endpoint.protocol === "tcp:") {
+    return readRpc(endpoint, "account", { address }, timeoutMs);
+  }
+  if (endpoint.protocol === "http:" || endpoint.protocol === "https:") {
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    const response = await fetchImpl(urlStr, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        version: "postfiat-local-rpc-v1",
+        id: `nft-everyday-key-${Date.now()}`,
+        method: "account",
+        params: { address },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) throw new Error(`l1_account_rpc_http_${response.status}`);
+    return response.json();
+  }
+  throw new Error(`l1_account_rpc_unsupported_protocol:${endpoint.protocol}`);
+}
+
+export function createL1EverydayKeyResolver({
+  rpc = null,
+  rpcUrls = [],
+  env = process.env,
+  fetchImpl = fetch,
+  timeoutMs = 15_000,
+} = {}) {
+  const cleanUrls = Array.isArray(rpcUrls) ? rpcUrls.map((u) => String(u || "").trim()).filter(Boolean) : [];
+  let fallbackRpc = null;
+  if (typeof rpc !== "function" && cleanUrls.length === 0) {
+    try {
+      if (env?.L1_RELAY_URL || env?.L1_HISTORY_RPC_URL) {
+        fallbackRpc = localRpc(env, timeoutMs);
+      }
+    } catch {
+      fallbackRpc = null;
+    }
+  }
+  if (typeof rpc !== "function" && cleanUrls.length === 0 && typeof fallbackRpc !== "function") {
+    return null;
+  }
+  const bearerToken = String(env?.POSTFIAT_RPC_TOKEN || "").trim();
+  return async function resolveEverydayKey(account) {
+    const addr = String(account || "").trim().toLowerCase();
+    if (!isOptionDAddress(addr)) return null;
+    if (typeof rpc === "function") {
+      const raw = await rpc("account", { address: addr }).catch(() => null);
+      return parseEverydayKeyFromAccountRpc(raw, addr);
+    }
+    if (cleanUrls.length > 0) {
+      for (const urlStr of cleanUrls) {
+        try {
+          const raw = await queryAccountOverRpcUrl(urlStr, addr, { fetchImpl, timeoutMs, bearerToken });
+          const parsed = parseEverydayKeyFromAccountRpc(raw, addr);
+          if (parsed) return parsed;
+        } catch {
+          // Try next configured L1 RPC endpoint.
+        }
+      }
+      return null;
+    }
+    if (typeof fallbackRpc === "function") {
+      const raw = await fallbackRpc("account", { address: addr }).catch(() => null);
+      return parseEverydayKeyFromAccountRpc(raw, addr);
+    }
+    return null;
+  };
+}
+
 // `l1Tool` is the path of l1-nft-settle.py; `issuerWalletDir` holds the migration issuer's wallet.
 export async function connectNftMigrationTransports({
   oldChainWss = "",
@@ -94,6 +197,7 @@ export async function connectNftMigrationTransports({
   genesisHash = "",
   signerBin = "",
   keyEpoch = 0,
+  env = process.env,
 } = {}) {
   const [pinataKey, pinataSecret] = readFileSync(pinataKeysFile, "utf8").trim().split(":");
   const client = oldChainWss ? new Client(oldChainWss) : null;
@@ -222,6 +326,8 @@ export async function connectNftMigrationTransports({
     return out?.result?.nfts || [];
   };
 
+  const resolveEverydayKey = createL1EverydayKeyResolver({ rpcUrls, env });
+
   return {
     pinRawBlock,
     verifyOldChainBurn,
@@ -231,6 +337,7 @@ export async function connectNftMigrationTransports({
     mintL1Nft,
     resolveImageDigest,
     accountNfts,
+    resolveEverydayKey,
     close: () => (client ? client.disconnect().catch(() => null) : Promise.resolve(null)),
   };
 }

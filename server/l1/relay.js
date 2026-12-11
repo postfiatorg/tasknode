@@ -11,6 +11,7 @@ import { getNavcoinRegistry } from './navcoin-registry.js';
 import { L1_SERVER_READ_METHODS, relaySettings } from './release-config.js';
 import { findCustodyMaterial } from '../../src/features/wallet/l1/lib/custody-boundary.js';
 import { createNftMigrationRelay, nftMigrationRelaySettings } from './nft-migration-relay.js';
+import { createL1EverydayKeyResolver } from './nft-migration-transports.js';
 
 function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -52,7 +53,8 @@ export function createRelayServer(env = process.env, injectedRead, injectedNftMi
   const warm = injectedRead ? null : setInterval(() => { registry().catch(() => {}); }, 10000);
   warm?.unref();
   const nftSettings = injectedNftMigration ? null : nftMigrationRelaySettings(env);
-  const nftMigration = injectedNftMigration || (nftSettings ? createNftMigrationRelay(nftSettings) : null);
+  const nftResolveEverydayKey = nftSettings ? createL1EverydayKeyResolver({ rpc, rpcUrls: nftSettings.rpcUrls || [], env }) : null;
+  const nftMigration = injectedNftMigration || (nftSettings ? createNftMigrationRelay(nftSettings, { resolveEverydayKey: nftResolveEverydayKey, env }) : null);
   let activeReads = 0;
   const sockets = new Set();
   const server = createServer((req, res) => {
@@ -65,11 +67,15 @@ export function createRelayServer(env = process.env, injectedRead, injectedNftMi
       }).catch(() => { if (!res.headersSent) json(res, 502, { error: 'relay_registry_unavailable' }); else res.destroy(); });
       return;
     }
-    if ((req.url === '/nft/migrate' || req.url === '/nft/status') && req.method === 'POST') {
+    if ((req.url === '/nft/migrate' || req.url === '/nft/status' || req.url === '/nft/preflight') && req.method === 'POST') {
       if (!nftMigration) { json(res, 404, { error: 'relay_nft_migration_disabled' }); return; }
       void (async () => {
         const body = await readJson(req, 65536);
-        const result = req.url === '/nft/migrate' ? nftMigration.start(body) : nftMigration.status(body);
+        const result = req.url === '/nft/migrate'
+          ? nftMigration.start(body)
+          : req.url === '/nft/preflight'
+            ? await nftMigration.preflight(body)
+            : nftMigration.status(body);
         json(res, req.url === '/nft/migrate' ? 202 : 200, { ok: true, ...result });
       })().catch(error => { if (!res.headersSent) json(res, 400, { error: 'relay_nft_request_invalid', reason: String(error?.message || '').slice(0, 80) }); else res.destroy(); });
       return;

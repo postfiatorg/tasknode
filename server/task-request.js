@@ -36,6 +36,14 @@ import {
   prepareOrAnchorTaskPqPayload,
   resolveTaskLifecycleWallet,
 } from "./l1/task-lifecycle-pq.js";
+import { classifyAccountForLegacyWriteGate } from "./l1/account-network-mode.js";
+import { configuredPqChainId } from "./l1/context-pq.js";
+import { isLegacyPftlWritesDisabled, legacyWriteGoneResponse } from "./l1/legacy-write-gate.js";
+import {
+  getPreparedRequestBundle,
+  recordPreparedRequestBundle,
+  verifyLegacySubmittedBundleCid,
+} from "./task-request-bundle-security.js";
 
 const ACTION_ID = "task_request";
 const TASK_POINTER_SCHEMA = 1;
@@ -115,6 +123,23 @@ function requestInputForSession(payload = {}, session = null, walletAddress = ""
   return { request, agentOrigin };
 }
 
+async function legacyWriteGateIfNeeded({ accountId = "", env = process.env, deps = {} } = {}) {
+  const gate = await classifyAccountForLegacyWriteGate(accountId, {
+    env,
+    ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
+  });
+  if (!gate.blocked) return null;
+  if (gate.isL1Unavailable) {
+    return actionResponse({
+      status: 503,
+      error: "l1_network_mode_unavailable",
+      message: "Your account is set to Post Fiat L1, which is currently unavailable on this server.",
+      actionRequired: "Retry once Post Fiat L1 service is enabled.",
+    });
+  }
+  return legacyWriteGoneResponse(ACTION_ID, { chainId: configuredPqChainId(env) });
+}
+
 async function requireSessionWallet(session = null, { env = process.env, deps = {} } = {}) {
   if (!session?.accountId) {
     return {
@@ -126,6 +151,8 @@ async function requireSessionWallet(session = null, { env = process.env, deps = 
       }),
     };
   }
+  const legacyBlocked = await legacyWriteGateIfNeeded({ accountId: session.accountId, env, deps });
+  if (legacyBlocked) return { error: legacyBlocked };
 
   const walletRes = await resolveTaskLifecycleWallet({
     accountId: session.accountId,
@@ -342,6 +369,14 @@ async function prepareRequestBundle({ payload, session, env = process.env, deps 
       allowUnpinnedLocal: Boolean(deps.allowUnpinnedLocal),
     });
     if (!prepared.ok) return actionResponse(prepared);
+    recordPreparedRequestBundle({
+      accountId: resolved.accountId,
+      walletAddress: resolved.wallet.address,
+      requestId: request.requestId,
+      bundleCid: prepared.anchored.cid,
+      bundleDigest: `sha256:${prepared.anchored.sha256}`,
+      isL1: true,
+    });
     return okResponse({
       phase: "bundle_prepared",
       protocol: "pf.msg.v1",
@@ -368,6 +403,14 @@ async function prepareRequestBundle({ payload, session, env = process.env, deps 
     request,
   });
   if (pinned.error) return pinned.error;
+  recordPreparedRequestBundle({
+    accountId: resolved.accountId,
+    walletAddress: resolved.wallet.address,
+    requestId: request.requestId,
+    bundleCid: pinned.pin.cid,
+    bundleDigest: `sha256:${pinned.pin.sha256}`,
+    isL1: false,
+  });
   return okResponse({
     phase: "bundle_prepared",
     requestId: request.requestId,
@@ -408,6 +451,14 @@ async function prepareRequestEvent({ payload, session, env = process.env, deps =
       allowUnpinnedLocal: Boolean(deps.allowUnpinnedLocal),
     });
     if (!prepared.ok) return actionResponse(prepared);
+    recordPreparedRequestBundle({
+      accountId: resolved.accountId,
+      walletAddress: resolved.wallet.address,
+      requestId: request.requestId,
+      bundleCid: prepared.anchored.cid,
+      bundleDigest: `sha256:${prepared.anchored.sha256}`,
+      isL1: true,
+    });
     return okResponse({
       phase: "prepared",
       protocol: "pf.msg.v1",
@@ -426,6 +477,9 @@ async function prepareRequestEvent({ payload, session, env = process.env, deps =
       memo: prepared.l1Anchor.memo,
       l1Anchor: prepared.l1Anchor,
     });
+  }
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse(ACTION_ID, { chainId: configuredPqChainId(env) });
   }
   const encryptedPayload = payload?.encryptedEventPayload || payload?.encryptedPayload || payload?.encrypted_payload;
   const pinned = await pinEncryptedPayload({
@@ -589,6 +643,30 @@ async function submitTaskRequest({ payload, session, env = process.env, deps = {
     return recordDirectTaskRequest({ resolved, request, agentOrigin, payload, env, deps });
   }
 
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse(ACTION_ID, { chainId: configuredPqChainId(env) });
+  }
+
+  const legacyBundleCid = safeText(payload?.bundleCid || payload?.requestBundleCid, 240);
+  if (legacyBundleCid) {
+    const bundleBinding = await verifyLegacySubmittedBundleCid({
+      accountId: resolved.accountId,
+      walletAddress: resolved.wallet.address,
+      requestId: request.requestId,
+      bundleCid: legacyBundleCid,
+      expectedDigest: safeText(payload?.bundleDigest, 180),
+      deps,
+    });
+    if (!bundleBinding.ok) {
+      return actionResponse({
+        status: 400,
+        error: "task_request_untrusted_bundle_cid",
+        message: "Submitted bundleCid is not cryptographically bound to this account, wallet, and task request.",
+        actionRequired: "Prepare the request bundle for this request before submitting.",
+      });
+    }
+  }
+
   const submit = await submitSignedPftTransaction({
     signedTxBlob: payload?.signedTxBlob || payload?.signed_tx_blob,
     expectedAccount: resolved.wallet.address,
@@ -744,7 +822,30 @@ async function recordDirectTaskRequest({ resolved, request, agentOrigin, payload
       if (!prepared.ok) return actionResponse(prepared);
       l1Anchor = prepared.l1Anchor;
     }
-    const requestBundleCid = safeText(payload?.bundleCid, 240) || `postgres:${request.requestId}`;
+    const canonicalDirectBundleCid = `postgres:${request.requestId}`;
+    const suppliedBundleCid = safeText(payload?.bundleCid || payload?.requestBundleCid, 240);
+    let verifiedL1BundleCid = "";
+    if (suppliedBundleCid && suppliedBundleCid !== canonicalDirectBundleCid) {
+      const preparedBundle = resolved.isL1
+        ? getPreparedRequestBundle({
+            accountId: resolved.accountId,
+            walletAddress: resolved.wallet.address,
+            requestId: request.requestId,
+            bundleCid: suppliedBundleCid,
+          })
+        : null;
+      if (preparedBundle?.isL1) {
+        verifiedL1BundleCid = suppliedBundleCid;
+      } else {
+        return actionResponse({
+          status: 400,
+          error: "task_request_untrusted_bundle_cid",
+          message: "Untrusted client-supplied bundleCid is not permitted on direct or L1 task requests.",
+          actionRequired: "Submit the task request without an external bundleCid.",
+        });
+      }
+    }
+    const requestBundleCid = canonicalDirectBundleCid;
     const requestEventCid = l1Anchor?.cid || `postgres:${request.requestId}`;
     const txHash = `offchain:${request.requestId}`;
     const upsertFn = deps.upsertTaskRequestFn || upsertTaskRequest;
@@ -772,6 +873,7 @@ async function recordDirectTaskRequest({ resolved, request, agentOrigin, payload
         ...agentDisclosureMetadata(agentOrigin),
         requestBundle,
         requestBundleDigest,
+        ...(verifiedL1BundleCid ? { l1BundleCid: verifiedL1BundleCid } : {}),
         ...(l1Anchor ? { protocol: "pf.msg.v1", pointerFormat: "v5", networkMode: resolved.networkMode, chainId: resolved.chainId, l1Anchor } : {}),
         offchainLifecycle: {
           enabled: true,
@@ -873,6 +975,8 @@ export async function taskRequestAction(payload = {}, method = "POST", session =
     }
     if (phase === "retry") {
       if (!session?.accountId) throw Object.assign(new Error("sign_in_required"), { status: 401 });
+      const legacyBlocked = await legacyWriteGateIfNeeded({ accountId: session.accountId, env, deps });
+      if (legacyBlocked) return legacyBlocked;
       const request = await retryOwnedTaskRequest({ accountId: session.accountId, requestId: payload.requestId, expectedAttemptCount: payload.expectedAttemptCount });
       scheduleTaskGenerationQueue({ reason: "user_retry" });
       return okResponse({ requestId: request.requestId, request });

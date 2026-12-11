@@ -143,6 +143,11 @@ const taskProperties = {
   encryptedBundlePayload: encryptedEnvelope,
   encryptedPayload: encryptedEnvelope,
   encrypted_payload: encryptedEnvelope,
+  pqEnvelopeBase64: text(1_500_000),
+  pq_envelope_base64: text(1_500_000),
+  pqEnvelopeHex: text(2_200_000),
+  pq_envelope_hex: text(2_200_000),
+  requestBundle: opaqueObject,
   signedTxBlob: text(1_000_000),
   signed_tx_blob: text(1_000_000),
   cid: text(240),
@@ -152,6 +157,7 @@ const taskProperties = {
   pointer: opaqueObject,
   transaction: opaqueObject,
   offchainPayload: opaqueObject,
+  offchain_payload: opaqueObject,
   actorSignature: nullableOpaqueObject,
   actor_signature: nullableOpaqueObject,
   file: opaqueObject,
@@ -160,10 +166,14 @@ const taskProperties = {
   artifact_type: text(80),
   value: text(1_000_000),
   summary: text(24_000),
+  response: text(120_000),
+  notes: text(8000),
+  note: text(8000),
   verificationCriteria: text(24_000),
   verification_criteria: text(24_000),
   evidence: { type: "array", maxItems: 32, items: opaqueObject },
   evidence_items: { type: "array", maxItems: 32, items: opaqueObject },
+  evidenceItems: { type: "array", maxItems: 32, items: opaqueObject },
   status: text(80),
   requestEventCid: text(240),
   requestBundleCid: text(240),
@@ -443,7 +453,7 @@ export const profileNftMintBody = strictBody(128 * KiB, {
 }, { required: ["nftId"] });
 export const profileNftMigrateBody = strictBody(128 * KiB, {
   phase: text(20, 1, { enum: ["start", "claim", "burn", "status"] }), nftId: text(120, 1),
-  newOwnerPublicKeyHex: text(3904), signatureHex: text(8000), signedTxBlob: text(100_000),
+  newOwnerAccount: text(128), newOwnerPublicKeyHex: text(5184), signatureHex: text(9254), signedTxBlob: text(100_000),
 }, { required: ["phase", "nftId"] });
 export const profileNftSelectBody = strictBody(64 * KiB, { nftId: text(180, 1) }, { required: ["nftId"] });
 

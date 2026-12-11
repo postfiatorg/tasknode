@@ -574,10 +574,7 @@ export function createBurnFirstNftMigrator({
       }
     }
 
-    // 3. Step A: Sign & durably pin `pf.nft.claim.v1` BEFORE any irreversible old-chain burn.
-    if ((!item.claimCid || !item.claimHashHex) && externalClaimEnvelopeBytes) {
-      // A claim signed by the owner's wallet: check the signature and every field before use.
-      const raw = Buffer.from(externalClaimEnvelopeBytes);
+    const verifyClaimEnvelopeForMigration = async (raw) => {
       const check = await verifyEnvelopeRawAsync(raw, {
         expectedSenderAccount: resolvedNewOwner,
         expectedChainId: targetChainId,
@@ -597,7 +594,14 @@ export function createBurnFirstNftMigrator({
         : Number(claim.retirementMode) !== RETIREMENT_MODE.BURN_FIRST ? "retirement_mode"
         : "";
       if (mismatch) throw new Error(`claim_field_mismatch:${mismatch}`);
-      const cid = computeRawCidV1(raw);
+      return { check, cid: computeRawCidV1(raw), claimHashHex: sha256Bytes(raw).toString("hex") };
+    };
+
+    // 3. Step A: Sign & durably pin `pf.nft.claim.v1` BEFORE any irreversible old-chain burn.
+    if ((!item.claimCid || !item.claimHashHex) && externalClaimEnvelopeBytes) {
+      // A claim signed by the owner's wallet: check the signature and every field before use.
+      const raw = Buffer.from(externalClaimEnvelopeBytes);
+      const { cid, claimHashHex } = await verifyClaimEnvelopeForMigration(raw);
       if (typeof pinRawBlock === "function") {
         await pinRawBlock({ bytes: raw, cid: cid.multibaseCid, kind: "nft_claim" });
       }
@@ -607,7 +611,8 @@ export function createBurnFirstNftMigrator({
         claimCid: cid.multibaseCid,
         claimCidBinHex: cid.cidBinHex,
         claimByteLength: cid.byteLength,
-        claimHashHex: sha256Bytes(raw).toString("hex"),
+        claimHashHex,
+        claimEnvelopeBase64: raw.toString("base64"),
       });
     }
     if (!item.claimCid || !item.claimHashHex) {
@@ -646,7 +651,8 @@ export function createBurnFirstNftMigrator({
         publicKey: claimantSigner.publicKey,
         secretKey: claimantSigner.secretKey,
       });
-      const claimHashHex = sha256Bytes(signedClaim.rawEnvelopeBytes).toString("hex");
+      // Fail closed BEFORE pinning or burning if the claim envelope or Option D everyday key binding is invalid.
+      const { claimHashHex } = await verifyClaimEnvelopeForMigration(signedClaim.rawEnvelopeBytes);
       if (typeof pinRawBlock === "function") {
         await pinRawBlock({ bytes: signedClaim.rawEnvelopeBytes, cid: signedClaim.cid.multibaseCid, kind: "nft_claim" });
       }
@@ -657,6 +663,7 @@ export function createBurnFirstNftMigrator({
         claimCidBinHex: signedClaim.cid.cidBinHex,
         claimByteLength: signedClaim.cid.byteLength,
         claimHashHex,
+        claimEnvelopeBase64: Buffer.from(signedClaim.rawEnvelopeBytes).toString("base64"),
       });
     }
 
@@ -699,6 +706,23 @@ export function createBurnFirstNftMigrator({
         rawBurn = await findOldChainBurn(burnQuery);
         if (!rawBurn) {
           if (typeof burnOldChainNft !== "function") throw new Error("old_chain_burn_fn_required");
+          // Pre-burn safety guard: verify claim envelope + Option D everyday key binding BEFORE any irreversible burn.
+          const claimRawForPreBurn = externalClaimEnvelopeBytes
+            ? Buffer.from(externalClaimEnvelopeBytes)
+            : item.claimEnvelopeBase64
+              ? Buffer.from(item.claimEnvelopeBase64, "base64")
+              : null;
+          if (claimRawForPreBurn) {
+            const preBurn = await verifyClaimEnvelopeForMigration(claimRawForPreBurn);
+            if (item.claimCid && preBurn.cid.multibaseCid !== item.claimCid) {
+              throw new Error("claim_envelope_invalid:claim_cid_mismatch");
+            }
+            if (preBurn.claimHashHex !== String(item.claimHashHex || "").toLowerCase()) {
+              throw new Error("claim_envelope_invalid:claim_hash_mismatch");
+            }
+          } else if (claimantIsMlDsa87 || isOptionDAddress(resolvedNewOwner)) {
+            throw new Error("claim_envelope_invalid:claim_envelope_bytes_required_before_burn");
+          }
           item = ledgerStore.saveItem(tokenId, {
             ...item,
             status: "burn_intent",
