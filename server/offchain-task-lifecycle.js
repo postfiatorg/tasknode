@@ -7,6 +7,7 @@ import {
   terminalNetworkTaskStatuses,
 } from "./repositories/network-task-allocation-sync.js";
 import { signatureRecord, taskTransitionSignatureRequired } from "./task-transition-signatures.js";
+import { MAX_STRUCTURED_EVIDENCE_ITEMS, terminalEvidenceSummaryFirst } from "./tasknode-terminal-evidence.js";
 
 const DIRECT_WRITE_SOURCE = "direct_write";
 
@@ -177,16 +178,18 @@ function evidenceTextFromItem(item = {}) {
 }
 
 function directEvidenceItemsFromPayload(payload = {}, providedPayload = {}) {
-  const items = [
+  const hasTerminalSummary = payload[terminalEvidenceSummaryFirst] === true;
+  const items = hasTerminalSummary ? safeArray(payload.evidence_items) : [
     ...safeArray(payload.evidence_items),
     ...safeArray(payload.evidenceItems),
     ...safeArray(providedPayload.evidence_items),
     ...safeArray(providedPayload.evidenceItems),
   ];
   if (items.length > 0) {
-    return items.slice(0, 2).map((item, index) => ({
+    const limit = MAX_STRUCTURED_EVIDENCE_ITEMS + (hasTerminalSummary ? 1 : 0);
+    return items.slice(0, limit).map((item, index) => ({
       index: Number(item?.index || index + 1),
-      ...directEvidenceItem(item, payload),
+      ...directEvidenceItem(item, hasTerminalSummary ? {} : payload),
     })).filter(itemHasEvidence);
   }
   const item = directEvidenceItem(payload, providedPayload);
@@ -195,7 +198,10 @@ function directEvidenceItemsFromPayload(payload = {}, providedPayload = {}) {
 
 function normalizeDirectSubmissionPayload({ payload = {}, providedPayload = {}, transition = "" } = {}) {
   if (!isSubmissionTransition(transition)) return providedPayload;
+  const hasTerminalSummary = payload[terminalEvidenceSummaryFirst] === true;
   const normalized = { ...providedPayload };
+  // Rebuild this flag from the server's terminal mapping, not caller JSON.
+  delete normalized.evidence_summary_first;
   const artifactType = safeText(
     normalized.artifact_type ||
       normalized.artifactType ||
@@ -230,10 +236,13 @@ function normalizeDirectSubmissionPayload({ payload = {}, providedPayload = {}, 
       safeText(normalized.response_text, 120000) ||
       safeArray(normalized.evidence_items).length > 0
   );
-  if (providedHasStructuredEvidence) return normalized;
+  if (providedHasStructuredEvidence && !hasTerminalSummary) return normalized;
 
   const evidenceItems = directEvidenceItemsFromPayload(payload, providedPayload);
   if (evidenceItems.length < 1) return normalized;
+  if (hasTerminalSummary && evidenceItems.length > MAX_STRUCTURED_EVIDENCE_ITEMS) {
+    normalized.evidence_summary_first = true;
+  }
 
   normalized.artifact_type = evidenceItems.length > 1 ? "mixed" : evidenceItems[0].artifact_type || artifactType;
   normalized.evidence_type = normalized.artifact_type;

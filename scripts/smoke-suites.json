@@ -176,6 +176,7 @@
     "scripts/telegram-bot-webhook-smoke.mjs",
     "scripts/terminal-account-selection-smoke.mjs",
     "scripts/terminal-chat-smoke.mjs",
+    "scripts/terminal-evidence-resolution.test.mjs",
     "scripts/terminal-task-request-smoke.mjs",
     "scripts/theme-store-smoke.mjs",
     "scripts/url-evidence-extraction-smoke.mjs",
