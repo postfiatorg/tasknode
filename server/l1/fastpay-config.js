@@ -8,7 +8,9 @@ import {
 } from "../repositories/account-wallets.js";
 import {
   ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_65_SIGNATURE_BYTES,
   ML_DSA_87_PUBLIC_KEY_BYTES,
+  ML_DSA_87_SIGNATURE_BYTES,
   SIGNATURE_ALGORITHM,
   XWING_PUBKEY_BYTES,
   isHexString,
@@ -20,11 +22,13 @@ import {
   FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE,
   FASTPAY_OPTION_D_QUORUM,
   OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
+  OWNED_TRANSFER_CONTEXT_V3,
   fastpayTransferOrderDigestV3,
   isFastPayPayoutsEnabled,
   isL1Address,
   isLowerHexOfLength,
   isOptionDAddress,
+  ownedTransferV3SigningBytes,
   safeText,
   validateFastPayCommitteeBounds,
 } from "./fastpay-order.js";
@@ -457,9 +461,78 @@ function parseSafeNonNegativeInt(value) {
   return Number.isSafeInteger(num) && num >= 0 ? num : NaN;
 }
 
-function isValidVoteSignatureHex(value = "") {
-  const clean = safeText(value, 16384);
-  return clean.length >= 64 && clean.length % 2 === 0 && isHexString(clean);
+function verifyServerValidatorVoteSignature(sigHex = "", validatorPublicKeyHex = "", signingBytes = null) {
+  const cleanSig = safeText(sigHex, 16384).toLowerCase();
+  if (cleanSig.length < 64 || cleanSig.length % 2 !== 0 || !isHexString(cleanSig)) return false;
+  const cleanPk = safeText(validatorPublicKeyHex, 8192).toLowerCase();
+  if (!cleanPk || cleanPk.length % 2 !== 0 || !isHexString(cleanPk)) return true;
+  const pkBytes = Buffer.from(cleanPk, "hex");
+  const sigBytes = Buffer.from(cleanSig, "hex");
+  if (pkBytes.length === ML_DSA_87_PUBLIC_KEY_BYTES) {
+    if (sigBytes.length !== ML_DSA_87_SIGNATURE_BYTES) return false;
+    if (!signingBytes) return true;
+    try {
+      return ml_dsa87.verify(sigBytes, signingBytes, pkBytes, {
+        context: Buffer.from(OWNED_TRANSFER_CONTEXT_V3, "utf8"),
+      });
+    } catch {
+      return false;
+    }
+  }
+  if (pkBytes.length === ML_DSA_65_PUBLIC_KEY_BYTES) {
+    if (sigBytes.length !== ML_DSA_65_SIGNATURE_BYTES) return false;
+    if (!signingBytes) return true;
+    try {
+      return ml_dsa65.verify(sigBytes, signingBytes, pkBytes, {
+        context: Buffer.from(OWNED_TRANSFER_CONTEXT_V3, "utf8"),
+      });
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeServerPolicies(capPolicy, commPolicy) {
+  const a = capPolicy && typeof capPolicy === "object" ? capPolicy : null;
+  const b = commPolicy && typeof commPolicy === "object" ? commPolicy : null;
+  if (!a && !b) return null;
+  const merged = {};
+  for (const field of ["activation_height", "max_validity_blocks", "max_recovery_blocks"]) {
+    const va = parseSafeNonNegativeInt(a?.[field]);
+    const vb = parseSafeNonNegativeInt(b?.[field]);
+    if (Number.isNaN(va) || Number.isNaN(vb)) {
+      throw new Error("fastpay_recovery_policy_invalid");
+    }
+    if (va !== null && vb !== null && va !== vb) {
+      throw new Error(`fastpay_recovery_policy_conflict:${field}`);
+    }
+    if (va !== null || vb !== null) merged[field] = va ?? vb;
+  }
+  return merged;
+}
+
+function assertServerDomainFieldsMatch(candidate, expectedDomain) {
+  if (!candidate || typeof candidate !== "object" || !expectedDomain) return;
+  if (expectedDomain.chain_id && candidate.chain_id !== undefined && candidate.chain_id !== null && candidate.chain_id !== expectedDomain.chain_id) {
+    throw new Error("fastpay_committee_chain_id_mismatch");
+  }
+  if (
+    expectedDomain.genesis_hash
+    && candidate.genesis_hash !== undefined
+    && candidate.genesis_hash !== null
+    && safeText(candidate.genesis_hash, 128).toLowerCase() !== safeText(expectedDomain.genesis_hash, 128).toLowerCase()
+  ) {
+    throw new Error("fastpay_committee_genesis_hash_mismatch");
+  }
+  if (
+    expectedDomain.protocol_version
+    && candidate.protocol_version !== undefined
+    && candidate.protocol_version !== null
+    && Number(candidate.protocol_version) !== Number(expectedDomain.protocol_version)
+  ) {
+    throw new Error("fastpay_committee_protocol_version_mismatch");
+  }
 }
 
 function unwrapCommitteeInfo(committee, capabilities = null) {
@@ -492,9 +565,7 @@ function unwrapCommitteeInfo(committee, capabilities = null) {
       publicKeyHex: safeText(entry?.public_key_hex || entry?.pubkey_hex, 8192).toLowerCase(),
     });
   }
-  const policy = (capabilities?.policy && typeof capabilities.policy === "object")
-    ? capabilities.policy
-    : (committee?.policy && typeof committee.policy === "object" ? committee.policy : null);
+  const policy = mergeServerPolicies(capabilities?.policy, committee?.policy);
   return { innerCommittee, validators, policy };
 }
 
@@ -505,6 +576,11 @@ function resolveValidatedCommitteeMetadata(committee, capabilities = null, expec
   const { innerCommittee, validators, policy } = unwrapCommitteeInfo(committee, capabilities);
 
   const capDomain = capabilities?.domain && typeof capabilities.domain === "object" ? capabilities.domain : null;
+  const referenceDomain = expectedDomain || capDomain;
+  assertServerDomainFieldsMatch(committee, referenceDomain);
+  assertServerDomainFieldsMatch(innerCommittee, referenceDomain);
+  assertServerDomainFieldsMatch(capDomain, expectedDomain);
+
   const registryRoot = safeText(innerCommittee?.registry_root, 128).toLowerCase();
   const capRegistryId = safeText(capDomain?.registry_id, 128).toLowerCase();
   const expectedRegistryId = safeText(expectedDomain?.registry_id, 128).toLowerCase();
@@ -538,6 +614,12 @@ function resolveValidatedCommitteeMetadata(committee, capabilities = null, expec
   if (Number.isNaN(declaredSize)) {
     throw new Error("fastpay_committee_size_invalid");
   }
+  if (declaredSize !== null && validators.length > 0 && declaredSize !== validators.length) {
+    throw new Error(`fastpay_committee_size_mismatch:${validators.length}:${declaredSize}`);
+  }
+  if (declaredSize !== null && capValidatorCount !== null && declaredSize !== capValidatorCount) {
+    throw new Error(`fastpay_committee_size_mismatch:${declaredSize}:${capValidatorCount}`);
+  }
   const committeeSize = validators.length > 0
     ? validators.length
     : (capValidatorCount ?? declaredSize ?? FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE);
@@ -564,7 +646,7 @@ function resolveValidatedCommitteeMetadata(committee, capabilities = null, expec
   };
 }
 
-async function collectServerValidatorVotes({ rpc, validators, quorum, orderJson }) {
+async function collectServerValidatorVotes({ rpc, validators, quorum, orderJson, signingBytes = null }) {
   const votes = [];
   const seen = new Set();
   const memberIds = new Set(validators.map((v) => v.validatorId));
@@ -599,7 +681,12 @@ async function collectServerValidatorVotes({ rpc, validators, quorum, orderJson 
           if (settled) return;
           const voterId = safeText(vote?.validator_id || validator.validatorId, 160);
           const sigHex = safeText(vote?.signature_hex, 16384).toLowerCase();
-          if (voterId === validator.validatorId && memberIds.has(voterId) && isValidVoteSignatureHex(sigHex) && !seen.has(voterId)) {
+          if (
+            voterId === validator.validatorId
+            && memberIds.has(voterId)
+            && verifyServerValidatorVoteSignature(sigHex, validator.publicKeyHex, signingBytes)
+            && !seen.has(voterId)
+          ) {
             seen.add(voterId);
             votes.push({ validator_id: voterId, signature_hex: sigHex });
           }
@@ -735,11 +822,13 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
           owner_signature_hex: signedOrder.owner_signature_hex,
         };
         const orderJson = JSON.stringify(wireOrder);
+        const signingBytes = ownedTransferV3SigningBytes(signedOrder.order);
         const votes = await collectServerValidatorVotes({
           rpc,
           validators: meta.validators,
           quorum: meta.quorum,
           orderJson,
+          signingBytes,
         });
         const certificate = {
           ...wireOrder,
@@ -749,7 +838,7 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
         if (
           !applyRes
           || typeof applyRes !== "object"
-          || applyRes.certificate_final === false
+          || applyRes.certificate_final !== true
           || applyRes.applied === false
           || applyRes.ok === false
         ) {

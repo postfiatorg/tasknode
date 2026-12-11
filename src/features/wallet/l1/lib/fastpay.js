@@ -233,9 +233,50 @@ function parseSafeNonNegativeInt(value) {
   return Number.isSafeInteger(num) && num >= 0 ? num : NaN;
 }
 
-function isValidVoteSignatureHex(value) {
+const ML_DSA_65_PUBKEY_HEX_LEN = 1952 * 2;
+const ML_DSA_65_SIG_HEX_LEN = 3309 * 2;
+const ML_DSA_87_PUBKEY_HEX_LEN = 2592 * 2;
+const ML_DSA_87_SIG_HEX_LEN = 4627 * 2;
+
+function isValidVoteSignatureHex(value, validatorPublicKeyHex = '') {
   const clean = String(value || '').trim();
-  return clean.length >= 64 && clean.length % 2 === 0 && /^[0-9a-f]+$/i.test(clean);
+  if (clean.length < 64 || clean.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(clean)) return false;
+  const pkLen = String(validatorPublicKeyHex || '').trim().length;
+  if (pkLen === ML_DSA_87_PUBKEY_HEX_LEN) return clean.length === ML_DSA_87_SIG_HEX_LEN;
+  if (pkLen === ML_DSA_65_PUBKEY_HEX_LEN) return clean.length === ML_DSA_65_SIG_HEX_LEN;
+  return true;
+}
+
+function mergePolicies(capPolicy, commPolicy) {
+  const a = capPolicy && typeof capPolicy === 'object' ? capPolicy : null;
+  const b = commPolicy && typeof commPolicy === 'object' ? commPolicy : null;
+  if (!a && !b) return null;
+  const merged = {};
+  for (const field of ['activation_height', 'max_validity_blocks', 'max_recovery_blocks']) {
+    const va = parseSafeNonNegativeInt(a?.[field]);
+    const vb = parseSafeNonNegativeInt(b?.[field]);
+    if (Number.isNaN(va) || Number.isNaN(vb)) {
+      throw new Error('FastPay recovery capability window is invalid');
+    }
+    if (va !== null && vb !== null && va !== vb) {
+      throw new Error(`FastPay recovery policy conflict on ${field}`);
+    }
+    if (va !== null || vb !== null) merged[field] = va ?? vb;
+  }
+  return merged;
+}
+
+function assertOptionalDomainMatch(candidate, { chainId, genesisHash, protocolVersion }) {
+  if (!candidate || typeof candidate !== 'object') return;
+  if (candidate.chain_id !== undefined && candidate.chain_id !== null && candidate.chain_id !== chainId) {
+    throw new Error(`FastPay recovery committee chain does not match ${chainId}`);
+  }
+  if (candidate.genesis_hash !== undefined && candidate.genesis_hash !== null && candidate.genesis_hash !== genesisHash) {
+    throw new Error(`FastPay recovery committee genesis hash does not match ${chainId}`);
+  }
+  if (candidate.protocol_version !== undefined && candidate.protocol_version !== null && Number(candidate.protocol_version) !== Number(protocolVersion)) {
+    throw new Error(`FastPay recovery committee protocol version does not match ${chainId}`);
+  }
 }
 
 export function validateCommitteeAndCapabilities({ committee, capabilities, chainId = CHAIN_ID, genesisHash = GENESIS_HASH, protocolVersion = PROTOCOL_VERSION } = {}) {
@@ -249,6 +290,8 @@ export function validateCommitteeAndCapabilities({ committee, capabilities, chai
   const innerCommittee = committee?.committee && typeof committee.committee === 'object'
     ? committee.committee
     : committee;
+  assertOptionalDomainMatch(committee, { chainId, genesisHash, protocolVersion });
+  assertOptionalDomainMatch(innerCommittee, { chainId, genesisHash, protocolVersion });
   if (innerCommittee?.registry_root && domain.registry_id && innerCommittee.registry_root !== domain.registry_id) {
     throw new Error('FastPay recovery committee registry does not match capability domain');
   }
@@ -315,22 +358,21 @@ export function validateCommitteeAndCapabilities({ committee, capabilities, chai
   }
   const committeeEpoch = committeeEpochFromCaps ?? committeeEpochFromCommittee ?? 0;
 
-  const policy = (capabilities?.policy && typeof capabilities.policy === 'object')
-    ? capabilities.policy
-    : (committee?.policy && typeof committee.policy === 'object' ? committee.policy : null);
-  const validFromHeight = parseSafeNonNegativeInt(capabilities.valid_from_height ?? capabilities.current_height ?? committee?.height) ?? 0;
-  const maxValidityBlocks = parseSafeNonNegativeInt(policy?.max_validity_blocks);
-  const maxRecoveryBlocks = parseSafeNonNegativeInt(policy?.max_recovery_blocks);
-  const activationHeight = parseSafeNonNegativeInt(policy?.activation_height);
+  const policy = mergePolicies(capabilities?.policy, committee?.policy);
+  const currentHeight = parseSafeNonNegativeInt(capabilities.current_height ?? committee?.height);
+  const explicitValidFrom = parseSafeNonNegativeInt(capabilities.valid_from_height);
+  if (Number.isNaN(currentHeight) || Number.isNaN(explicitValidFrom)) {
+    throw new Error('FastPay recovery capability window is invalid');
+  }
+  const validFromHeight = explicitValidFrom ?? currentHeight ?? 0;
+  const maxValidityBlocks = policy?.max_validity_blocks ?? null;
+  const maxRecoveryBlocks = policy?.max_recovery_blocks ?? null;
+  const activationHeight = policy?.activation_height ?? null;
   const committeeValidFrom = parseSafeNonNegativeInt(innerCommittee?.valid_from_height);
   const committeeNewOrdersThrough = parseSafeNonNegativeInt(innerCommittee?.new_orders_through_height);
 
   if (
-    Number.isNaN(validFromHeight)
-    || Number.isNaN(maxValidityBlocks)
-    || Number.isNaN(maxRecoveryBlocks)
-    || Number.isNaN(activationHeight)
-    || Number.isNaN(committeeValidFrom)
+    Number.isNaN(committeeValidFrom)
     || Number.isNaN(committeeNewOrdersThrough)
   ) {
     throw new Error('FastPay recovery capability window is invalid');
@@ -372,6 +414,12 @@ export function validateCommitteeAndCapabilities({ committee, capabilities, chai
     || (activationHeight !== null && recovery.valid_from_height < activationHeight)
     || (committeeValidFrom !== null && recovery.valid_from_height < committeeValidFrom)
     || (committeeNewOrdersThrough !== null && recovery.valid_from_height > committeeNewOrdersThrough)
+    || (currentHeight !== null && (
+      currentHeight > recovery.expires_at_height
+      || (activationHeight !== null && currentHeight < activationHeight)
+      || (committeeValidFrom !== null && currentHeight < committeeValidFrom)
+      || (committeeNewOrdersThrough !== null && currentHeight > committeeNewOrdersThrough)
+    ))
     || (maxValidityBlocks !== null && recovery.expires_at_height - recovery.valid_from_height > maxValidityBlocks)
     || (maxRecoveryBlocks !== null && recovery.recovery_closes_at_height - recovery.expires_at_height > maxRecoveryBlocks)
   ) {
@@ -711,7 +759,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
           if (settled) return;
           const sig = String(resp?.result?.signature_hex || '').trim().toLowerCase();
           const voterId = String(resp?.result?.validator_id || validator.validatorId).trim();
-          if (resp?.ok && voterId === validator.validatorId && memberIds.has(voterId) && isValidVoteSignatureHex(sig)) {
+          if (resp?.ok && voterId === validator.validatorId && memberIds.has(voterId) && isValidVoteSignatureHex(sig, validator.publicKeyHex)) {
             if (!seen.has(voterId)) {
               seen.add(voterId);
               votes.push({ validator_id: voterId, signature_hex: sig });
@@ -793,19 +841,24 @@ export async function executeWrapToFastPay({
     await new Promise(resolve => setTimeout(resolve, 1000));
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) break;
+    let receiptsResp;
     try {
-      const receiptsResp = await call('receipts', { tx_id: txId }, Math.max(1000, remainingMs));
-      if (receiptsResp?.ok) {
-        receipt = explicitReceipt(txId, receiptsResp.result);
-      } else if (PERMANENT_POLL_CODES.has(receiptsResp?.error?.code)) {
-        throw new Error(receiptsResp.error.message || receiptsResp.error.code);
-      }
+      receiptsResp = await call('receipts', { tx_id: txId }, Math.max(1000, remainingMs));
     } catch (error) {
       const msg = String(error?.message || '');
       if (PERMANENT_POLL_CODES.has(error?.code) || /session changed|Unlock your L1 wallet|not allowed/i.test(msg)) {
         throw error;
       }
       // Transient receipt poll error while block propagates; keep polling until deadline.
+      continue;
+    }
+    if (receiptsResp?.ok) {
+      receipt = explicitReceipt(txId, receiptsResp.result);
+    } else if (PERMANENT_POLL_CODES.has(receiptsResp?.error?.code)) {
+      throw Object.assign(
+        new Error(receiptsResp.error.message || receiptsResp.error.code),
+        { code: receiptsResp.error.code },
+      );
     }
   }
   return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee };
