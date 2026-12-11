@@ -861,7 +861,60 @@ export async function executeWrapToFastPay({
       );
     }
   }
-  return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee };
+  return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee, sequence };
+}
+
+export async function waitForAccountSync({
+  call,
+  address,
+  predicate,
+  timeoutMs = 6_000,
+  intervalMs = 500,
+  assertCurrent = null,
+}) {
+  const budgetMs = Math.max(0, Number(timeoutMs) || 0);
+  const deadline = Date.now() + budgetMs;
+  const stepMs = Math.max(10, Number(intervalMs) || 500);
+  for (let attempt = 0; ; attempt += 1) {
+    assertCurrent?.();
+    const remainingMs = deadline - Date.now();
+    if (attempt > 0 && remainingMs <= 0) return false;
+    const callBudgetMs = Math.max(1, remainingMs);
+    let timer = null;
+    let timedOut = false;
+    try {
+      const callPromise = Promise.resolve().then(() => call('account', { address }, Math.max(250, callBudgetMs)));
+      const resp = await Promise.race([
+        callPromise,
+        new Promise(resolve => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(null);
+          }, callBudgetMs);
+        }),
+      ]);
+      if (timedOut) {
+        void callPromise.catch(() => {});
+        return false;
+      }
+      assertCurrent?.();
+      if (resp?.ok) {
+        const result = resp.result;
+        const account = result?.account || result;
+        if (predicate(account)) return true;
+      }
+    } catch (error) {
+      assertCurrent?.();
+      if (/session changed|Unlock your L1 wallet/i.test(String(error?.message || ''))) {
+        throw error;
+      }
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    await new Promise(resolve => setTimeout(resolve, Math.min(stepMs, left)));
+  }
 }
 
 export async function executeFastPayTransfer({

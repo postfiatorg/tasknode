@@ -26,6 +26,7 @@ import {
   fetchOwnedObjects,
   selectOwnedInputs,
   validateCommitteeAndCapabilities,
+  waitForAccountSync,
 } from './fastpay.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 import * as wasmModule from '../wasm/postfiat_wallet_wasm.js';
@@ -272,6 +273,7 @@ test('executors run wrap, transfer, merge, and unwrap end-to-end and fail closed
   });
   assert.equal(wrapRes.txId, 'wrap-tx-1');
   assert.equal(wrapRes.receipt.accepted, true);
+  assert.equal(wrapRes.sequence, 4);
 
   // 2. Transfer executor with 5-of-7 quorum (2 validators fail, 5 succeed)
   const applied = [];
@@ -521,6 +523,7 @@ test('live postfiat-testnet-1 nested committee and policy-derived capabilities v
   assert.equal(pollAttempt, 2);
   assert.equal(polledWrap.txId, 'wrap-polled-1');
   assert.equal(polledWrap.receipt.accepted, true);
+  assert.equal(polledWrap.sequence, 2);
 
   // Strict cross-field consistency & safe-integer bounds
   assert.throws(
@@ -608,4 +611,80 @@ test('live postfiat-testnet-1 nested committee and policy-derived capabilities v
   });
   assert.equal(neverResolvedValidatorCalled, true);
   assert.equal(earlyRes.votes.length, 5);
+});
+
+test('waitForAccountSync waits for post-wrap sequence and post-unwrap balance, tolerates transient errors, and times out non-fatally', async () => {
+  // 1. Post-wrap sequence sync: replica lags for 2 reads + 1 transient error, then catches up to sequence 4
+  let wrapReads = 0;
+  const syncedWrap = await waitForAccountSync({
+    call: async method => {
+      assert.equal(method, 'account');
+      wrapReads += 1;
+      if (wrapReads === 1) return { ok: true, result: { account: { balance: '4999000', sequence: 3 } } };
+      if (wrapReads === 2) throw new Error('transient replica timeout');
+      return { ok: true, result: { account: { balance: '2998000', sequence: 4 } } };
+    },
+    address: alice.address,
+    predicate: account => Number(account?.sequence ?? 0) >= 4,
+    timeoutMs: 1_000,
+    intervalMs: 15,
+  });
+  assert.equal(syncedWrap, true);
+  assert.equal(wrapReads, 3);
+
+  // 2. Post-unwrap balance sync: ignores unrelated 1-atom credit, resolves when full unwrapped credit lands
+  let unwrapReads = 0;
+  const syncedUnwrap = await waitForAccountSync({
+    call: async () => {
+      unwrapReads += 1;
+      const balance = unwrapReads === 1 ? '2998000' : unwrapReads === 2 ? '2998001' : '3998000';
+      return { ok: true, result: { account: { balance, sequence: 4 } } };
+    },
+    address: alice.address,
+    predicate: account => BigInt(account?.balance ?? 0) >= 2_998_000n + 1_000_000n,
+    timeoutMs: 1_000,
+    intervalMs: 15,
+  });
+  assert.equal(syncedUnwrap, true);
+  assert.equal(unwrapReads, 3);
+
+  // 3. Non-fatal timeout bounds even a hung underlying account read
+  const startedHung = Date.now();
+  const hungTimedOut = await waitForAccountSync({
+    call: () => new Promise(() => {}),
+    address: alice.address,
+    predicate: () => true,
+    timeoutMs: 50,
+    intervalMs: 15,
+  });
+  assert.equal(hungTimedOut, false);
+  assert.ok(Date.now() - startedHung < 500, 'waitForAccountSync must enforce timeoutMs against hung calls');
+
+  // 4. Non-fatal timeout when replica stays behind
+  let timeoutReads = 0;
+  const timedOut = await waitForAccountSync({
+    call: async () => {
+      timeoutReads += 1;
+      return { ok: true, result: { account: { balance: '4999000', sequence: 3 } } };
+    },
+    address: alice.address,
+    predicate: account => Number(account?.sequence ?? 0) >= 4,
+    timeoutMs: 45,
+    intervalMs: 15,
+  });
+  assert.equal(timedOut, false);
+  assert.ok(timeoutReads >= 2);
+
+  // 5. Session lock / generation change aborts immediately instead of swallowing
+  await assert.rejects(
+    waitForAccountSync({
+      call: async () => ({ ok: true, result: { account: { sequence: 3 } } }),
+      address: alice.address,
+      predicate: () => false,
+      timeoutMs: 500,
+      intervalMs: 15,
+      assertCurrent: () => { throw new Error('L1 account session changed or locked'); },
+    }),
+    /session changed or locked/,
+  );
 });
