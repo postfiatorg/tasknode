@@ -30,6 +30,9 @@ import {
   prepareOrAnchorTaskPqPayload,
   resolveTaskLifecycleWallet,
 } from "./l1/task-lifecycle-pq.js";
+import { classifyAccountForLegacyWriteGate } from "./l1/account-network-mode.js";
+import { configuredPqChainId } from "./l1/context-pq.js";
+import { isLegacyPftlWritesDisabled, legacyWriteGoneResponse } from "./l1/legacy-write-gate.js";
 
 const ACTION_ID = "task_submission";
 const TASK_POINTER_SCHEMA = 1;
@@ -67,6 +70,110 @@ function safeText(value = "", max = 4000) {
   return String(value || "").trim().slice(0, max);
 }
 
+function safeObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function extractEvidenceText(value) {
+  if (typeof value === "string") return safeText(value, 120_000);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const candidate = extractEvidenceText(item);
+      if (candidate) return candidate;
+    }
+    return "";
+  }
+  if (value && typeof value === "object") {
+    return safeText(
+      value.value ||
+        value.text ||
+        value.body ||
+        value.response_text ||
+        value.responseText ||
+        value.summary ||
+        value.notes ||
+        value.note ||
+        value.file?.description ||
+        value.file?.text ||
+        "",
+      120_000
+    );
+  }
+  return "";
+}
+
+export function buildL1SubmissionPlaintextPayload({ payload = {}, resolved, schema, mode }) {
+  const nested = safeObject(payload?.offchainPayload || payload?.offchain_payload);
+  const evidenceItems =
+    (Array.isArray(payload?.evidence_items) && payload.evidence_items.length ? payload.evidence_items : null) ||
+    (Array.isArray(payload?.evidenceItems) && payload.evidenceItems.length ? payload.evidenceItems : null) ||
+    (Array.isArray(nested.evidence_items) && nested.evidence_items.length ? nested.evidence_items : null) ||
+    (Array.isArray(nested.evidenceItems) && nested.evidenceItems.length ? nested.evidenceItems : null) ||
+    (Array.isArray(payload?.evidence) && payload.evidence.length ? payload.evidence : null) ||
+    (Array.isArray(nested.evidence) && nested.evidence.length ? nested.evidence : null) ||
+    (Array.isArray(payload?.items) && payload.items.length ? payload.items : null) ||
+    (Array.isArray(nested.items) && nested.items.length ? nested.items : null) ||
+    null;
+
+  const structuredEvidence =
+    payload?.evidence ||
+    payload?.items ||
+    nested.evidence ||
+    nested.submission ||
+    nested.response ||
+    evidenceItems ||
+    null;
+
+  const summary = safeText(
+    payload?.summary ||
+      payload?.response ||
+      (typeof payload?.evidence === "string" ? payload.evidence : "") ||
+      payload?.value ||
+      nested.summary ||
+      nested.response_text ||
+      nested.responseText ||
+      extractEvidenceText(nested.response) ||
+      extractEvidenceText(nested.evidence) ||
+      extractEvidenceText(nested.submission) ||
+      extractEvidenceText(evidenceItems) ||
+      nested.notes ||
+      nested.note ||
+      payload?.notes ||
+      payload?.note ||
+      "",
+    120_000
+  );
+
+  const notes = safeText(payload?.notes || payload?.note || nested.notes || nested.note || "", 8000);
+  const artifactType = safeText(
+    payload?.artifactType ||
+      payload?.artifact_type ||
+      payload?.method ||
+      nested.artifact_type ||
+      nested.artifactType ||
+      nested.evidence_type ||
+      nested.evidenceType ||
+      "",
+    80
+  );
+
+  return {
+    schema,
+    protocol: "pf.msg.v1",
+    chain_id: resolved.chainId,
+    task_id: resolved.task.task_id,
+    subject_wallet: resolved.wallet.address,
+    submission_mode: mode,
+    summary,
+    ...(artifactType ? { artifact_type: artifactType } : {}),
+    ...(notes ? { notes } : {}),
+    evidence: structuredEvidence,
+    ...(evidenceItems ? { evidence_items: evidenceItems } : {}),
+    ...(Object.keys(nested).length ? { offchain_payload: nested } : {}),
+    created_at: new Date().toISOString(),
+  };
+}
+
 function submissionSchemaForMode(mode = "") {
   const normalized = safeText(mode, 80).toLowerCase();
   if (["verification", "verification_response", "verification_response_submitted"].includes(normalized)) {
@@ -83,6 +190,28 @@ async function requireSessionTask({ payload = {}, session = null, env = process.
         error: "task_submission_login_required",
         message: "Sign in before submitting task evidence.",
         actionRequired: "Sign in, unlock the linked wallet, then retry.",
+      }),
+    };
+  }
+
+  const legacyGate = await classifyAccountForLegacyWriteGate(session.accountId, {
+    env,
+    ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
+  });
+  if (legacyGate.blocked) {
+    if (legacyGate.isL1Unavailable) {
+      return {
+        error: submissionResponse({
+          status: 503,
+          error: "l1_network_mode_unavailable",
+          message: "Your account is set to Post Fiat L1, which is currently unavailable on this server.",
+          actionRequired: "Retry once Post Fiat L1 service is enabled.",
+        }),
+      };
+    }
+    return {
+      error: legacyWriteGoneResponse(ACTION_ID, {
+        chainId: configuredPqChainId(env),
       }),
     };
   }
@@ -337,17 +466,12 @@ async function prepareTaskSubmission({ payload, session, env = process.env, deps
       schemaName: schema,
       kind: "TASK_SUBMISSION",
       taskId: resolved.task.task_id,
-      plaintextPayload: {
+      plaintextPayload: buildL1SubmissionPlaintextPayload({
+        payload,
+        resolved,
         schema,
-        protocol: "pf.msg.v1",
-        chain_id: resolved.chainId,
-        task_id: resolved.task.task_id,
-        subject_wallet: resolved.wallet.address,
-        submission_mode: allowed.mode,
-        summary: safeText(payload?.summary || payload?.response || payload?.evidence || "", 4000),
-        evidence: payload?.evidence || payload?.items || null,
-        created_at: new Date().toISOString(),
-      },
+        mode: allowed.mode,
+      }),
       env,
       pinBlockImpl: deps.pinBlockImpl || null,
       signer: deps.l1Signer || null,
@@ -372,6 +496,9 @@ async function prepareTaskSubmission({ payload, session, env = process.env, deps
       memo: prepared.l1Anchor.memo,
       l1Anchor: prepared.l1Anchor,
     });
+  }
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse(ACTION_ID, { chainId: configuredPqChainId(env) });
   }
   const encryptedPayload = payload?.encryptedPayload || payload?.encrypted_payload;
   if (!validateEncryptedPayload(encryptedPayload)) {
@@ -561,17 +688,12 @@ async function submitTaskSubmission({ payload, session, env = process.env, deps 
         schemaName: schema,
         kind: "TASK_SUBMISSION",
         taskId: resolved.task.task_id,
-        plaintextPayload: {
+        plaintextPayload: buildL1SubmissionPlaintextPayload({
+          payload,
+          resolved,
           schema,
-          protocol: "pf.msg.v1",
-          chain_id: resolved.chainId,
-          task_id: resolved.task.task_id,
-          subject_wallet: resolved.wallet.address,
-          submission_mode: allowed.mode,
-          summary: safeText(payload?.summary || payload?.response || payload?.evidence || "", 4000),
-          evidence: payload?.evidence || payload?.items || null,
-          created_at: new Date().toISOString(),
-        },
+          mode: allowed.mode,
+        }),
         env,
         pinBlockImpl: deps.pinBlockImpl || null,
         signer: deps.l1Signer || null,
@@ -635,6 +757,10 @@ async function submitTaskSubmission({ payload, session, env = process.env, deps 
       },
       orcWorkJournal,
     });
+  }
+
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse(ACTION_ID, { chainId: configuredPqChainId(env) });
   }
 
   const submit = await submitSignedPftTransaction({

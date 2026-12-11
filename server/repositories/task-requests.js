@@ -1,6 +1,7 @@
 import { databaseEnabled, query } from "../db/pool.js";
 import { randomUUID } from "node:crypto";
 import { taskRequestConflict, taskRequestIntentDigest } from "../task-request-command.js";
+import { taskRequestBundleDigest } from "../task-request-terminal-bundle.js";
 import { TASK_GENERATION_UNAVAILABLE_CODE, isInferenceCreditErrorText, publicTaskGenerationError } from "../inference-credits.js";
 
 function safeText(value = "", max = 4000) {
@@ -276,16 +277,21 @@ export async function getOwnedTaskRequest({ requestId = "", accountId = "" } = {
 }
 
 export async function saveTaskRequestContext({ request, bundle } = {}) {
+  const serializedBundle = JSON.stringify(bundle || {});
+  const enrichedDigest = taskRequestBundleDigest(JSON.parse(serializedBundle));
   const result = await query(`
     UPDATE task_requests
     SET metadata_json = metadata_json || jsonb_build_object(
-      'requestBundle', $4::jsonb, 'contextEnrichmentPending', false,
+      'requestBundle', $4::jsonb,
+      'requestBundleDigest', to_jsonb($5::text),
+      'initialRequestBundleDigest', COALESCE(metadata_json->'initialRequestBundleDigest', metadata_json->'requestBundleDigest'),
+      'contextEnrichmentPending', false,
       'contextEnrichedAt', now()), updated_at = now()
     WHERE request_id = $1 AND account_id = $2 AND worker_attempt_id = $3
       AND status = 'generating'
       AND metadata_json->>'contextEnrichmentPending' = 'true'
     RETURNING *
-  `, [request.requestId, request.accountId, request.workerAttemptId, JSON.stringify(bundle)]);
+  `, [request.requestId, request.accountId, request.workerAttemptId, serializedBundle, enrichedDigest]);
   if (!result.rows[0]) throw Object.assign(new Error("task_generation_attempt_lost"), { staleAttempt: true });
   return publicTaskRequest(result.rows[0]);
 }

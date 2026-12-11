@@ -12,10 +12,11 @@ import {
   SIGNATURE_ALGORITHM,
   addressFromPublicKey,
   isOptionDAddress,
+  verifyEnvelopeRawAsync,
 } from "./l1/message-protocol.js";
 import { assembleSignedMigrationClaim, buildUnsignedMigrationClaim } from "./l1/nft-protocol.js";
 import { DEFAULT_L1_CHAIN_ID, LEGACY_SOURCE_CHAIN } from "./l1/nft-inventory.js";
-import { CLAIM_MEMO_TYPE_HEX } from "./l1/nft-migration-transports.js";
+import { CLAIM_MEMO_TYPE_HEX, createL1EverydayKeyResolver } from "./l1/nft-migration-transports.js";
 import { relaySettings } from "./l1/release-config.js";
 import { preparePftNftBurnTransaction, submitSignedPftNftBurnTransaction } from "./pftl-submit.js";
 import { getNftMigration, saveNftMigration } from "./repositories/profile-nft-migrations.js";
@@ -127,6 +128,32 @@ function relayJob(nft, row) {
   };
 }
 
+async function relayPreflightClaim({ nft, row, env, fetchImpl, claimEnvelopeBase64, claimHashHex }) {
+  const preflight = await relayCall(
+    env,
+    "/nft/preflight",
+    {
+      entry: relayJob(nft, row).entry,
+      newOwnerAccount: row.new_owner_account,
+      claimEnvelopeBase64,
+    },
+    fetchImpl
+  );
+  const expectedHash = String(claimHashHex || "").toLowerCase();
+  if (
+    preflight.verified !== true ||
+    String(preflight.nftokenId || "").toUpperCase() !== row.nftoken_id ||
+    preflight.newOwnerAccount !== row.new_owner_account ||
+    String(preflight.claimHashHex || "").toLowerCase() !== expectedHash ||
+    preflight.issuer !== row.migration_issuer_account ||
+    preflight.collectionId !== row.target_collection_id ||
+    preflight.chainId !== row.target_chain_id
+  ) {
+    throw fail("nft_migration_relay_preflight_mismatch", 502);
+  }
+  return preflight;
+}
+
 async function refreshFromRelay({ nft, row, env, fetchImpl, store }) {
   const relay = await relayCall(env, "/nft/status", { nftokenId: row.nftoken_id }, fetchImpl);
   if (relay.item?.status === "minted" && Number(relay.item.mintedHeight) > 0) {
@@ -193,6 +220,11 @@ export async function profileNftMigrate({
   resolveEverydayKey = null,
   store = { get: getNftMigration, save: saveNftMigration },
 } = {}) {
+  const activeResolveEverydayKey =
+    typeof resolveEverydayKey === "function"
+      ? resolveEverydayKey
+      : createL1EverydayKeyResolver({ env, fetchImpl });
+
   if (method !== "POST") return { status: 405, body: { ok: false, error: "profile_nft_method_not_allowed" } };
   if (!session?.accountId) return { status: 401, body: { ok: false, error: "profile_nft_login_required", message: "Sign in before migrating an NFT." } };
   try {
@@ -240,12 +272,20 @@ export async function profileNftMigrate({
       if (relay.chainId === DEFAULT_L1_CHAIN_ID && !isMlDsa87) {
         throw fail("option_d_ml_dsa_87_key_required");
       }
-      if (isMlDsa87 && typeof resolveEverydayKey === "function") {
-        const resolved = await resolveEverydayKey(newOwnerAccount);
+      if (isMlDsa87) {
+        if (typeof activeResolveEverydayKey !== "function") {
+          throw fail("everyday_key_binding_required", 503);
+        }
+        const resolved = await activeResolveEverydayKey(newOwnerAccount);
         const resolvedHex = typeof resolved === "string"
           ? resolved.trim().toLowerCase()
           : String(resolved?.publicKeyHex || resolved?.public_key_hex || resolved?.public_hex || "").trim().toLowerCase();
-        if (!resolvedHex || resolvedHex !== publicKeyHex) throw fail("new_owner_everyday_key_mismatch");
+        const resolvedEpoch = typeof resolved === "object" && resolved !== null && resolved.epoch !== undefined
+          ? Number(resolved.epoch)
+          : 1;
+        if (!resolvedHex || resolvedHex !== publicKeyHex || !Number.isInteger(resolvedEpoch) || resolvedEpoch < 1) {
+          throw fail("new_owner_everyday_key_mismatch");
+        }
       }
       const unsigned = buildUnsignedMigrationClaim({
         targetChainId: relay.chainId,
@@ -306,6 +346,28 @@ export async function profileNftMigrate({
       } catch (error) {
         throw fail(String(error?.message || "claim_signature_invalid").slice(0, 120));
       }
+      // Pre-burn safety guard: verify the Option D claim envelope locally AND with the relay BEFORE pinning or returning burn_ready.
+      if (isMlDsa87 || row.target_chain_id === DEFAULT_L1_CHAIN_ID || isOptionDAddress(row.new_owner_account)) {
+        if (typeof activeResolveEverydayKey !== "function") {
+          throw fail("everyday_key_binding_required", 503);
+        }
+        const preBurnCheck = await verifyEnvelopeRawAsync(signed.rawEnvelopeBytes, {
+          expectedSenderAccount: row.new_owner_account,
+          expectedChainId: row.target_chain_id,
+          resolveEverydayKey: activeResolveEverydayKey,
+        });
+        if (!preBurnCheck.ok) {
+          throw fail(`claim_envelope_invalid:${preBurnCheck.reason}`, 400);
+        }
+        await relayPreflightClaim({
+          nft,
+          row,
+          env,
+          fetchImpl,
+          claimEnvelopeBase64: signed.rawEnvelopeBytes.toString("base64"),
+          claimHashHex: signed.claimHashHex,
+        });
+      }
       // The signed claim is stored and pinned before the user is given anything to burn.
       await pinClaim({ bytes: signed.rawEnvelopeBytes, cid: signed.cid.multibaseCid, env, fetchImpl });
       row = await store.save(tokenId, {
@@ -319,6 +381,29 @@ export async function profileNftMigrate({
 
     if (phase === "burn") {
       if (row.status !== "claim_signed") throw fail("profile_nft_migration_wrong_step");
+      // Pre-burn safety guard: validate the persisted claim envelope & Option D everyday key binding BEFORE any irreversible XRPL NFTokenBurn.
+      const claimRaw = Buffer.from(String(row.claim_envelope_b64 || ""), "base64");
+      if (!claimRaw.length) throw fail("claim_envelope_missing");
+      const isOptionD = row.target_chain_id === DEFAULT_L1_CHAIN_ID || isOptionDAddress(row.new_owner_account);
+      if (isOptionD && typeof activeResolveEverydayKey !== "function") {
+        throw fail("everyday_key_binding_required", 503);
+      }
+      const preBurnCheck = await verifyEnvelopeRawAsync(claimRaw, {
+        expectedSenderAccount: row.new_owner_account,
+        expectedChainId: row.target_chain_id,
+        ...(isOptionD ? { resolveEverydayKey: activeResolveEverydayKey } : {}),
+      });
+      if (!preBurnCheck.ok) throw fail(`claim_envelope_invalid:${preBurnCheck.reason}`);
+      if (isOptionD) {
+        await relayPreflightClaim({
+          nft,
+          row,
+          env,
+          fetchImpl,
+          claimEnvelopeBase64: row.claim_envelope_b64,
+          claimHashHex: row.claim_hash_hex,
+        });
+      }
       const submitted = await submitBurn({
         signedTxBlob: String(payload?.signedTxBlob || "").slice(0, 100000),
         expectedAccount: row.old_owner,

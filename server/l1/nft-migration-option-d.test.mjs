@@ -163,6 +163,19 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
       relayJobs.push(body);
       return reply(202, { ok: true, accepted: true, running: true });
     }
+    if (String(url).endsWith("/nft/preflight")) {
+      const claimBuf = Buffer.from(String(body.claimEnvelopeBase64 || ""), "base64");
+      return reply(200, {
+        ok: true,
+        verified: true,
+        nftokenId: body.entry?.nftokenId,
+        newOwnerAccount: body.newOwnerAccount,
+        claimHashHex: createHash("sha256").update(claimBuf).digest("hex"),
+        issuer: issuerAccount,
+        chainId: POSTFIAT_TESTNET_1_CHAIN_ID,
+        collectionId: DEFAULT_OFFICIAL_COLLECTION_ID,
+      });
+    }
     return reply(200, {
       ok: true,
       nftokenId: body.nftokenId,

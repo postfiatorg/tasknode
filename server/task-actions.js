@@ -28,6 +28,9 @@ import {
   prepareOrAnchorTaskPqPayload,
   resolveTaskLifecycleWallet,
 } from "./l1/task-lifecycle-pq.js";
+import { classifyAccountForLegacyWriteGate } from "./l1/account-network-mode.js";
+import { configuredPqChainId } from "./l1/context-pq.js";
+import { isLegacyPftlWritesDisabled, legacyWriteGoneResponse } from "./l1/legacy-write-gate.js";
 
 const ACTION_ID = "task_lifecycle_action";
 const TASK_POINTER_SCHEMA = 1;
@@ -81,6 +84,28 @@ async function requireSessionTask({ payload = {}, session = null, env = process.
         error: "task_login_required",
         message: "Sign in before changing a task.",
         actionRequired: "Sign in, unlock the linked wallet, then retry.",
+      }),
+    };
+  }
+
+  const legacyGate = await classifyAccountForLegacyWriteGate(session.accountId, {
+    env,
+    ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
+  });
+  if (legacyGate.blocked) {
+    if (legacyGate.isL1Unavailable) {
+      return {
+        error: actionResponse({
+          status: 503,
+          error: "l1_network_mode_unavailable",
+          message: "Your account is set to Post Fiat L1, which is currently unavailable on this server.",
+          actionRequired: "Retry once Post Fiat L1 service is enabled.",
+        }),
+      };
+    }
+    return {
+      error: legacyWriteGoneResponse(ACTION_ID, {
+        chainId: configuredPqChainId(env),
       }),
     };
   }
@@ -290,6 +315,10 @@ async function prepareTaskAction({ payload, session, env = process.env, deps = {
       memo: prepared.l1Anchor.memo,
       l1Anchor: prepared.l1Anchor,
     });
+  }
+
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse(ACTION_ID, { chainId: configuredPqChainId(env) });
   }
 
   const encryptedPayload = payload?.encryptedPayload || payload?.encrypted_payload;
@@ -520,6 +549,10 @@ async function submitTaskAction({ payload, session, env = process.env, deps = {}
       },
       orcWorkJournal,
     });
+  }
+
+  if (isLegacyPftlWritesDisabled(env)) {
+    return legacyWriteGoneResponse(ACTION_ID, { chainId: configuredPqChainId(env) });
   }
 
   const submit = await submitSignedPftTransaction({

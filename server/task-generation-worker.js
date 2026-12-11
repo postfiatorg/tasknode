@@ -41,6 +41,16 @@ import {
   recordTaskgenReplayPublished,
 } from "./repositories/taskgen-replay-cache.js";
 import { fetchAndDecryptTasknodePayload } from "./task-payloads.js";
+import { assertVerifiedRequestBundleOwnership } from "./task-request-bundle-security.js";
+import { NETWORK_MODES } from "./l1/account-network-mode.js";
+import { configuredPqChainId } from "./l1/context-pq.js";
+import { isLegacyPftlWritesDisabled, legacyWriteGoneError } from "./l1/legacy-write-gate.js";
+import { isOptionDAddress } from "./l1/message-protocol.js";
+import {
+  buildL1TaskAnchorMetadata,
+  resolveTasknodeL1AuthoritySigner,
+  sealAndAnchorTaskPayloadPq,
+} from "./l1/task-lifecycle-pq.js";
 import {
   generateTaskWithProvider,
   objectKeyCount,
@@ -281,16 +291,54 @@ async function requestAttemptStillOwned(request = {}, stage = "") {
     : { ok: false, reason: result.reason || "task_generation_attempt_not_owner" };
 }
 
+export function isL1TaskRequest(request = {}, requestBundle = {}) {
+  const subjectWallet = safeText(request.subjectWallet || request.subject_wallet || requestBundle.subject_wallet, 128);
+  if (isOptionDAddress(subjectWallet)) return true;
+  const mode = safeText(request.metadata?.networkMode || request.metadata?.network_mode, 40).toLowerCase();
+  if (mode === NETWORK_MODES.L1_TESTNET_1) return true;
+  return safeText(request.metadata?.protocol, 40) === "pf.msg.v1";
+}
+
 function taskIdForOffer({ authorityWallet = "", requestBundleCid = "", output = {} } = {}) {
   return `task_${sha256([authorityWallet, requestBundleCid, sha256(output)].join(":")).slice(0, 32)}`;
 }
 
-async function publishOffer({ request, requestBundle, taskgen, authorityWallet, requestBundleDigest = "" }) {
-  const subjectWallet = safeText(requestBundle.subject_wallet || request.subjectWallet, 120);
+export async function publishOffer({
+  request,
+  requestBundle,
+  taskgen,
+  authorityWallet = null,
+  l1AuthoritySigner = null,
+  requestBundleDigest = "",
+  env = process.env,
+  deps = {},
+}) {
+  const requestWallet = safeText(request.subjectWallet || request.subject_wallet, 128);
+  const bundleWallet = safeText(requestBundle.subject_wallet, 128);
+  if (requestWallet && bundleWallet && requestWallet !== bundleWallet) {
+    throw new Error("task_request_bundle_wallet_mismatch");
+  }
+  const subjectWallet = requestWallet || bundleWallet;
   if (!subjectWallet) throw new Error("task_request_subject_wallet_missing");
+  const isL1 = isL1TaskRequest(request, requestBundle);
+  if (!isL1 && isLegacyPftlWritesDisabled(env)) {
+    throw legacyWriteGoneError("task_offer_publish", { chainId: configuredPqChainId(env) });
+  }
+  if (isL1 && !isOptionDAddress(subjectWallet)) {
+    throw new Error("task_offer_l1_subject_wallet_invalid");
+  }
+  const activeL1Signer = isL1 ? (l1AuthoritySigner || deps.l1AuthoritySigner || resolveTasknodeL1AuthoritySigner(env)) : null;
+  if (isL1 && !activeL1Signer?.account) {
+    throw new Error("task_pq_authority_signer_missing");
+  }
+  const authorityAddress = isL1 ? activeL1Signer.account : authorityWallet?.classicAddress || "";
+  if (!authorityAddress) throw new Error("task_authority_wallet_missing");
+  const chainId = isL1
+    ? (safeText(request.metadata?.chainId, 80) || configuredPqChainId(env))
+    : (env.TASKNODE_PFTL_CHAIN_NAME || "pftl-testnet");
   const requestBundleCid = safeText(request.requestBundleCid, 240);
   const taskId = taskIdForOffer({
-    authorityWallet: authorityWallet.classicAddress,
+    authorityWallet: authorityAddress,
     requestBundleCid,
     output: taskgen.output,
   });
@@ -298,15 +346,16 @@ async function publishOffer({ request, requestBundle, taskgen, authorityWallet, 
   const networkTask = safeObject(requestBundle.network_task);
   const offerPayload = {
     schema: "pf.task.offer.v1",
-    protocol: "tasknode.pftl",
+    protocol: isL1 ? "pf.msg.v1" : "tasknode.pftl",
+    ...(isL1 ? { pointer_format: "v5", network_mode: NETWORK_MODES.L1_TESTNET_1, chain_id: chainId } : {}),
     created_at: new Date().toISOString(),
-    chain: process.env.TASKNODE_PFTL_CHAIN_NAME || "pftl-testnet",
+    chain: chainId,
     task_id: taskId,
     event_id: `evt_${sha256({ taskId, output: taskgen.output }).slice(0, 24)}`,
     request_id: request.requestId,
-    actor_wallet: authorityWallet.classicAddress,
+    actor_wallet: authorityAddress,
     subject_wallet: subjectWallet,
-    authority_wallet: authorityWallet.classicAddress,
+    authority_wallet: authorityAddress,
     allocation_wallet: safeText(requestBundle.wallet?.allocation_wallet, 120),
     status: "proposed",
     title: taskgen.output.title,
@@ -334,7 +383,30 @@ async function publishOffer({ request, requestBundle, taskgen, authorityWallet, 
       request_bundle_digest: requestBundleDigest,
     },
   };
-  const recorded = await applyOffchainTaskOffer({
+  let l1Anchor = null;
+  if (isL1) {
+    const sealFn = deps.sealAndAnchorTaskPayloadPqFn || sealAndAnchorTaskPayloadPq;
+    const anchored = await sealFn({
+      payload: offerPayload,
+      schemaName: "pf.task.offer.v1",
+      kind: "TASK",
+      accountId: request.accountId,
+      expectedRecipientAddress: subjectWallet,
+      requireRecipientXWing: true,
+      taskId,
+      env,
+      signer: activeL1Signer,
+      pinBlockImpl: deps.pinBlockImpl || null,
+      allowUnpinnedLocal: Boolean(deps.allowUnpinnedLocal),
+      ...(deps.getLinkedL1WalletFn ? { getLinkedL1WalletFn: deps.getLinkedL1WalletFn } : {}),
+    });
+    l1Anchor = buildL1TaskAnchorMetadata(anchored);
+    offerPayload.cid = l1Anchor.cid;
+    offerPayload.source_cid = l1Anchor.cid;
+    offerPayload.l1_anchor = l1Anchor;
+  }
+  const applyOfferFn = deps.applyOffchainTaskOfferFn || applyOffchainTaskOffer;
+  const recorded = await applyOfferFn({
     accountId: request.accountId,
     walletAddress: subjectWallet,
     offerPayload,
@@ -344,18 +416,37 @@ async function publishOffer({ request, requestBundle, taskgen, authorityWallet, 
       request_bundle_cid: requestBundleCid,
       request_bundle_digest: requestBundleDigest,
       taskgen_model: taskgen.metadata?.model || "",
+      ...(l1Anchor
+        ? {
+            protocol: "pf.msg.v1",
+            pointerFormat: "v5",
+            networkMode: NETWORK_MODES.L1_TESTNET_1,
+            chainId,
+            l1Anchor,
+          }
+        : {}),
     },
   });
   return {
     taskId,
     subjectWallet,
     offerPayload,
-    offerCid: recorded.event.sourceCid,
+    offerCid: l1Anchor?.cid || recorded.event.sourceCid,
     offerDigest: `sha256:${recorded.event.eventDigest}`,
     txHash: recorded.event.sourceTxHash,
     ledgerIndex: null,
-    engineResult: "direct_write",
+    engineResult: l1Anchor ? "l1_pq_direct_write" : "direct_write",
     source: recorded.source,
+    ...(l1Anchor
+      ? {
+          protocol: "pf.msg.v1",
+          pointerFormat: "v5",
+          chainId,
+          pointer: l1Anchor.pointer,
+          memo: l1Anchor.memo,
+          l1Anchor,
+        }
+      : {}),
   };
 }
 
@@ -375,13 +466,18 @@ async function syncOfferProjection({
   };
 }
 
-async function taskRequestBundleForGeneration(request = {}) {
+export async function taskRequestBundleForGeneration(request = {}, deps = {}) {
   const requestBundleCid = safeText(request.requestBundleCid, 240);
   if (requestBundleCid.startsWith("postgres:")) {
     let requestBundle = safeObject(request.metadata?.requestBundle);
+    if (!Object.keys(requestBundle).length) {
+      throw new Error("task_request_postgres_bundle_missing");
+    }
+    // Validate the stored bundle identity & digest BEFORE enriching or using it for generation.
+    assertVerifiedRequestBundleOwnership(requestBundle, request);
     if (request.metadata?.contextEnrichmentPending) {
-      await heartbeatRequestAttempt(request, "gather_context");
-      const enriched = await buildRequestBundle({
+      await (deps.heartbeatRequestAttemptFn || heartbeatRequestAttempt)(request, "gather_context");
+      const built = await (deps.buildRequestBundleFn || buildRequestBundle)({
         accountId: request.accountId, walletAddress: request.subjectWallet,
         request: {
           requestId: request.requestId, bundleId: request.bundleId,
@@ -392,11 +488,12 @@ async function taskRequestBundleForGeneration(request = {}) {
           attachments: requestBundle.request?.attachments || [],
         },
       });
-      const saved = await saveTaskRequestContext({ request, bundle: enriched });
-      requestBundle = saved.metadata.requestBundle;
-    }
-    if (!Object.keys(requestBundle).length) {
-      throw new Error("task_request_postgres_bundle_missing");
+      const saved = await (deps.saveTaskRequestContextFn || saveTaskRequestContext)({ request, bundle: built });
+      requestBundle = safeObject(saved?.metadata?.requestBundle);
+      assertVerifiedRequestBundleOwnership(requestBundle, {
+        ...request,
+        metadata: safeObject(saved?.metadata),
+      });
     }
     return {
       cid: requestBundleCid,
@@ -404,7 +501,17 @@ async function taskRequestBundleForGeneration(request = {}) {
       source: "task_requests.metadata_json",
     };
   }
-  return await fetchAndDecryptTasknodePayload({ cid: requestBundleCid });
+  if (!requestBundleCid) {
+    throw new Error("task_request_bundle_cid_missing");
+  }
+  if (isL1TaskRequest(request)) {
+    throw new Error("task_request_l1_external_legacy_bundle_forbidden");
+  }
+  const fetched = await (deps.fetchAndDecryptTasknodePayloadFn || fetchAndDecryptTasknodePayload)({
+    cid: requestBundleCid,
+  });
+  assertVerifiedRequestBundleOwnership(fetched?.payload, request);
+  return fetched;
 }
 
 let queueRun = null;
@@ -462,7 +569,13 @@ async function runTaskGenerationQueueOnce({ limit = 1, logger = console } = {}) 
         bundleCid: request.requestBundleCid,
         bundleDigest: requestBundleDigest,
       });
-      const authorityWallet = taskAuthorityWallet();
+      const isL1 = isL1TaskRequest(request, requestBundle);
+      const l1AuthoritySigner = isL1 ? resolveTasknodeL1AuthoritySigner(process.env) : null;
+      if (isL1 && !l1AuthoritySigner?.account) {
+        throw new Error("task_pq_authority_signer_missing");
+      }
+      const authorityWallet = isL1 ? null : taskAuthorityWallet();
+      const authorityAddress = isL1 ? l1AuthoritySigner.account : authorityWallet.classicAddress;
       const providerHeartbeat = (stage) => heartbeatRequestAttempt(request, stage);
       replayIdentity = taskgenReplayIdentity({
         taskInput,
@@ -490,7 +603,7 @@ async function runTaskGenerationQueueOnce({ limit = 1, logger = console } = {}) 
           await syncOfferProjection({
             accountId: request.accountId,
             subjectWallet: safeText(requestBundle.subject_wallet || request.subjectWallet, 120),
-            authorityWallet: authorityWallet.classicAddress,
+            authorityWallet: authorityAddress,
             allocationWallet: safeText(requestBundle.wallet?.allocation_wallet, 120),
           }).catch((error) => {
             logger.warn?.("taskgen_replay_pre_publish_sync_failed", {
@@ -536,7 +649,7 @@ async function runTaskGenerationQueueOnce({ limit = 1, logger = console } = {}) 
         taskgen = publishReady.taskgen;
         if (!replayedGeneratedOutput || publishReady.refreshed) {
           const generatedTaskId = taskIdForOffer({
-            authorityWallet: authorityWallet.classicAddress,
+            authorityWallet: authorityAddress,
             requestBundleCid: request.requestBundleCid,
             output: taskgen.output,
           });
@@ -554,6 +667,7 @@ async function runTaskGenerationQueueOnce({ limit = 1, logger = console } = {}) 
           requestBundle,
           taskgen,
           authorityWallet,
+          l1AuthoritySigner,
           requestBundleDigest,
         });
         await heartbeatRequestAttempt(request, "offer_published");
@@ -573,7 +687,7 @@ async function runTaskGenerationQueueOnce({ limit = 1, logger = console } = {}) 
       const sync = await syncOfferProjection({
         accountId: request.accountId,
         subjectWallet: offer.subjectWallet,
-        authorityWallet: authorityWallet.classicAddress,
+        authorityWallet: authorityAddress,
         allocationWallet: offer.offerPayload?.allocation_wallet || "",
       });
       const proposed = await markTaskRequestProposed({

@@ -1,6 +1,7 @@
 import { databaseEnabled, query } from "../db/pool.js";
 import { getLinkedL1Wallet } from "../repositories/account-wallets.js";
 import { configuredPqChainId, isTasknodeL1Only } from "./context-pq.js";
+import { isLegacyPftlWritesDisabled } from "./legacy-write-gate.js";
 import { l1Enabled } from "./release-config.js";
 
 export const NETWORK_MODES = Object.freeze({
@@ -83,17 +84,18 @@ export async function getStoredAccountNetworkMode(accountId, { db = null, store 
 }
 
 export async function getAccountNetworkModeRecord(accountId, { db = null, store = null, env = process.env } = {}) {
+  const legacyWritesDisabled = isLegacyPftlWritesDisabled(env);
   if (isTasknodeL1Only(env)) {
-    return { mode: NETWORK_MODES.L1_TESTNET_1, explicit: true, forcedL1Only: true };
+    return { mode: NETWORK_MODES.L1_TESTNET_1, explicit: true, forcedL1Only: true, legacyWritesDisabled };
   }
   if (!l1Enabled(env)) {
-    return { mode: NETWORK_MODES.LEGACY, explicit: false, forcedL1Only: false };
+    return { mode: NETWORK_MODES.LEGACY, explicit: false, forcedL1Only: false, legacyWritesDisabled };
   }
   const stored = await getStoredAccountNetworkMode(accountId, { db, store });
   if (!stored) {
-    return { mode: NETWORK_MODES.LEGACY, explicit: false, forcedL1Only: false };
+    return { mode: NETWORK_MODES.LEGACY, explicit: false, forcedL1Only: false, legacyWritesDisabled };
   }
-  return { mode: stored, explicit: true, forcedL1Only: false };
+  return { mode: stored, explicit: true, forcedL1Only: false, legacyWritesDisabled };
 }
 
 export async function getAccountNetworkMode(accountId, { db = null, store = null, env = process.env } = {}) {
@@ -167,6 +169,37 @@ export async function isAccountOnL1Network(accountId, opts = {}) {
   return mode === NETWORK_MODES.L1_TESTNET_1;
 }
 
+// Classifies an account against the legacy-write cutover gate without mislabeling
+// an explicitly l1_testnet_1 account as LEGACY when L1 is temporarily unavailable.
+export async function classifyAccountForLegacyWriteGate(
+  accountId,
+  { db = null, store = null, env = process.env, getAccountNetworkModeFn = undefined } = {}
+) {
+  if (!isLegacyPftlWritesDisabled(env)) {
+    return { blocked: false };
+  }
+  if (isTasknodeL1Only(env)) {
+    return { blocked: false };
+  }
+  if (typeof getAccountNetworkModeFn === "function") {
+    const mode = normalizeNetworkMode(await getAccountNetworkModeFn(accountId, { db, store, env }));
+    if (mode === NETWORK_MODES.L1_TESTNET_1) {
+      return isL1NetworkAvailable(env)
+        ? { blocked: false }
+        : { blocked: true, status: 503, isL1Unavailable: true };
+    }
+    return { blocked: true, status: 410, isLegacy410: true };
+  }
+  const stored = await getStoredAccountNetworkMode(accountId, { db, store });
+  if (stored === NETWORK_MODES.L1_TESTNET_1) {
+    if (!isL1NetworkAvailable(env)) {
+      return { blocked: true, status: 503, isL1Unavailable: true };
+    }
+    return { blocked: false };
+  }
+  return { blocked: true, status: 410, isLegacy410: true };
+}
+
 export async function getAccountNetworkModeSnapshot(
   accountId,
   {
@@ -179,6 +212,7 @@ export async function getAccountNetworkModeSnapshot(
   } = {}
 ) {
   const forcedL1Only = isTasknodeL1Only(env);
+  const legacyWritesDisabled = isLegacyPftlWritesDisabled(env);
   const available = isL1NetworkAvailable(env);
   const l1ChainId = configuredPqChainId(env);
   const cleanId = cleanAccountId(accountId);
@@ -213,6 +247,7 @@ export async function getAccountNetworkModeSnapshot(
     ok: true,
     available,
     forcedL1Only,
+    legacyWritesDisabled,
     mode,
     chainId: mode === NETWORK_MODES.L1_TESTNET_1 ? l1ChainId : LEGACY_CHAIN_ID,
     l1ChainId,

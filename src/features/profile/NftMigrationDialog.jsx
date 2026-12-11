@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Circle, ExternalLink, Loader2, TriangleAlert, X } from "lucide-react";
 import { requestJson } from "../../api";
 import { transactionExplorerHref } from "../../pftl-explorer.js";
-import { MIGRATION_STEPS, deriveNewChainAccount, signAndBurnNft, waitForNftMint } from "./nft-migration.js";
+import {
+  MIGRATION_STEPS,
+  getOptionDMigrationVaultAddress,
+  signAndBurnNft,
+  unlockOptionDMigrationAccount,
+  waitForNftMint,
+} from "./nft-migration.js";
 import { profileNftImageCandidates } from "./profile-nft-images.js";
 import "./profile-nft-migration.css";
 
@@ -83,6 +89,7 @@ function MigrationRow({ row, pftlExplorerUrl }) {
 
 // `nfts` is the list to move (one, or all). The dialog runs them one after another.
 export function NftMigrationDialog({
+  accountId = "",
   nfts = [],
   linkedWalletAddress = "",
   walletSecret = null,
@@ -97,8 +104,15 @@ export function NftMigrationDialog({
   // confirm -> signing (needs the user, seconds each) -> minting (finishes on its own) -> finished
   const [phase, setPhase] = useState("confirm");
   const [newAccount, setNewAccount] = useState("");
+  const [l1VaultStatus, setL1VaultStatus] = useState(accountId ? "loading" : "missing");
+  const [l1Passphrase, setL1Passphrase] = useState("");
+  const [l1Account, setL1Account] = useState(null);
+  const [l1UnlockError, setL1UnlockError] = useState("");
+  const [l1Unlocking, setL1Unlocking] = useState(false);
   const running = useRef(false);
   const closed = useRef(false);
+  const accountIdRef = useRef(accountId);
+  accountIdRef.current = accountId;
   useEffect(() => {
     closed.current = false;
     return () => {
@@ -106,20 +120,68 @@ export function NftMigrationDialog({
     };
   }, []);
   const mnemonic = walletSecret?.mnemonic || "";
-  const walletReady = Boolean(mnemonic && linkedWalletAddress);
+  const walletReady = Boolean(
+    mnemonic &&
+      linkedWalletAddress &&
+      l1VaultStatus === "present" &&
+      l1Account &&
+      newAccount &&
+      l1Account.account === newAccount
+  );
 
   useEffect(() => {
     let cancelled = false;
-    if (!mnemonic) return undefined;
-    deriveNewChainAccount(mnemonic)
-      .then(({ account }) => {
-        if (!cancelled) setNewAccount(account.account);
+    setL1Account(null);
+    setL1Passphrase("");
+    setL1UnlockError("");
+    setNewAccount("");
+    if (!accountId) {
+      setL1VaultStatus("missing");
+      return undefined;
+    }
+    setL1VaultStatus("loading");
+    getOptionDMigrationVaultAddress(accountId)
+      .then((vaultAddress) => {
+        if (cancelled) return;
+        if (vaultAddress) {
+          setL1VaultStatus("present");
+          setNewAccount(vaultAddress);
+        } else {
+          setL1VaultStatus("missing");
+          setNewAccount("");
+        }
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (cancelled) return;
+        setL1VaultStatus("error");
+        setNewAccount("");
+        setL1UnlockError(error?.message || "Could not read your Post Fiat L1 wallet vault.");
+      });
     return () => {
       cancelled = true;
     };
-  }, [mnemonic]);
+  }, [accountId]);
+
+  const unlockL1Wallet = useCallback(async () => {
+    const targetAccountId = accountId;
+    if (!targetAccountId || !l1Passphrase || l1Unlocking) return;
+    setL1Unlocking(true);
+    setL1UnlockError("");
+    try {
+      const { account } = await unlockOptionDMigrationAccount({ accountId: targetAccountId, passphrase: l1Passphrase });
+      if (!closed.current && accountIdRef.current === targetAccountId) {
+        setL1Account(account);
+        setNewAccount(account.account);
+        setL1Passphrase("");
+      }
+    } catch (error) {
+      if (!closed.current && accountIdRef.current === targetAccountId) {
+        setL1UnlockError(error?.message || "Could not unlock Post Fiat L1 wallet.");
+      }
+    } finally {
+      if (!closed.current && accountIdRef.current === targetAccountId) setL1Unlocking(false);
+    }
+  }, [accountId, l1Passphrase, l1Unlocking]);
 
   const patchRow = useCallback((index, patch) => {
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -139,6 +201,8 @@ export function NftMigrationDialog({
           nft: rows[index].nft,
           mnemonic,
           linkedWalletAddress,
+          l1Account,
+          newOwnerAccount: newAccount,
           request: postMigrate,
           onProgress: (key, record) => patchRow(index, { step: key, ...(record ? { migration: record } : {}) }),
         });
@@ -168,7 +232,7 @@ export function NftMigrationDialog({
     if (closed.current) return;
     setPhase("finished");
     if (typeof onFinished === "function") onFinished();
-  }, [linkedWalletAddress, mnemonic, onFinished, patchRow, rows, signAndBurn, waitForMint, walletReady]);
+  }, [l1Account, linkedWalletAddress, mnemonic, newAccount, onFinished, patchRow, rows, signAndBurn, waitForMint, walletReady]);
 
   // Closing while the new copies are still being created is fine: they finish on their own.
   const close = useCallback(() => {
@@ -200,8 +264,47 @@ export function NftMigrationDialog({
             <p><strong>This cannot be undone.</strong></p>
             {newAccount && (
               <p className="pf-mig-account">
-                Your new-chain account, from the same 24 words: <span className="tn-mono">{newAccount}</span>
+                Your Post Fiat L1 destination account (ML-DSA-87): <span className="tn-mono">{newAccount}</span>
               </p>
+            )}
+            {l1VaultStatus === "loading" && (
+              <p className="pf-mig-note">Checking your Post Fiat L1 wallet...</p>
+            )}
+            {l1VaultStatus === "missing" && (
+              <p className="pf-mig-error" role="alert">
+                Create and activate your Post Fiat L1 wallet in the Wallet tab before moving portraits. Nothing was changed.
+              </p>
+            )}
+            {l1VaultStatus === "error" && (
+              <p className="pf-mig-error" role="alert">
+                {l1UnlockError || "Could not inspect your Post Fiat L1 wallet vault. Reload and try again."}
+              </p>
+            )}
+            {l1VaultStatus === "present" && !l1Account && (
+              <div className="pf-mig-l1-unlock">
+                <label className="pf-mig-note" htmlFor="pf-mig-l1-passphrase">
+                  Unlock your Post Fiat L1 wallet to sign the Option D ML-DSA-87 claim:
+                </label>
+                <div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
+                  <input
+                    autoComplete="current-password"
+                    id="pf-mig-l1-passphrase"
+                    onChange={(event) => setL1Passphrase(event.target.value)}
+                    placeholder="L1 wallet passphrase"
+                    type="password"
+                    value={l1Passphrase}
+                  />
+                  <button
+                    className="pf-button"
+                    disabled={!l1Passphrase || l1Unlocking}
+                    onClick={() => void unlockL1Wallet()}
+                    type="button"
+                  >
+                    {l1Unlocking ? "Unlocking..." : "Unlock L1"}
+                  </button>
+                </div>
+                {l1UnlockError && <p className="pf-mig-error" role="alert">{l1UnlockError}</p>}
+              </div>
             )}
           </div>
         )}
