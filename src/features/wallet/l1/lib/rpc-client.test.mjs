@@ -230,6 +230,11 @@ test('l1ReadRetryDelayMs retries reads once on closed socket but never retries s
   assert.equal(l1ReadRetryDelayMs({ method: 'account', attempt: 2, error: gatewayErr, submitMethods: L1_SUBMIT_METHODS }), 1200);
   assert.equal(l1ReadRetryDelayMs({ method: 'account', attempt: 3, error: gatewayErr, submitMethods: L1_SUBMIT_METHODS }), null);
 
+  // wallet_unsubscribe is socket-bound and NEVER retries across sockets
+  assert.equal(l1ReadRetryDelayMs({ method: 'wallet_unsubscribe', attempt: 0, error: closedErr, submitMethods: L1_SUBMIT_METHODS }), null);
+  assert.equal(l1ReadRetryDelayMs({ method: 'wallet_unsubscribe', attempt: 0, error: sendErr, submitMethods: L1_SUBMIT_METHODS }), null);
+  assert.equal(l1ReadRetryDelayMs({ method: 'wallet_unsubscribe', attempt: 0, error: gatewayErr, submitMethods: L1_SUBMIT_METHODS }), null);
+
   // Submit / mempool mutations NEVER retry under any error
   for (const method of [...L1_SUBMIT_METHODS, 'mempool_submit_custom']) {
     assert.equal(l1ReadRetryDelayMs({ method, attempt: 0, error: closedErr, submitMethods: L1_SUBMIT_METHODS }), null);
@@ -279,3 +284,63 @@ test('RpcClient rejects other pending requests immediately when a send failure d
     },
   );
 });
+
+test('RpcClient onReconnect and onDisconnect fire only for opened sockets and clean up on unsubscribe or close', async () => {
+  await withFakeWebSocket(
+    (ws, index) => {
+      ws.sendImpl = raw => {
+        ws.sent.push(raw);
+        const msg = JSON.parse(raw);
+        queueMicrotask(() => ws.deliver({ id: msg.id, ok: true, result: { socketIndex: index } }));
+      };
+      queueMicrotask(() => {
+        if (index === 0) ws.failError();
+        else ws.open();
+      });
+    },
+    async ({ instances }) => {
+      const rpc = new RpcClient('ws://fixture.invalid/api/l1/rpc');
+      let reconnects = 0;
+      let disconnects = 0;
+      const offReconnect = rpc.onReconnect(() => { reconnects += 1; });
+      const offDisconnect = rpc.onDisconnect(() => { disconnects += 1; });
+      try {
+        assert.equal(rpc.isOpen, false);
+        // Socket 0 fails before ever opening — must not count as an open/reconnect/disconnect.
+        await assert.rejects(rpc.call('status'), /L1 gateway unavailable/);
+        assert.equal(reconnects, 0);
+        assert.equal(disconnects, 0);
+
+        // Socket 1 is the first successful open — must NOT trigger onReconnect.
+        const first = await rpc.call('status');
+        assert.equal(first.result.socketIndex, 1);
+        assert.equal(rpc.isOpen, true);
+        assert.equal(reconnects, 0);
+        assert.equal(disconnects, 0);
+
+        // Drop socket 1 — MUST fire onDisconnect once; reconnect on socket 2 — MUST fire onReconnect once.
+        instances[1].drop();
+        instances[1].drop();
+        assert.equal(rpc.isOpen, false);
+        assert.equal(disconnects, 1);
+        const second = await rpc.call('status');
+        assert.equal(second.result.socketIndex, 2);
+        assert.equal(rpc.isOpen, true);
+        assert.equal(reconnects, 1);
+
+        // Unsubscribe listeners; subsequent drop + reconnect must not invoke them.
+        offReconnect();
+        offDisconnect();
+        instances[2].drop();
+        const third = await rpc.call('status');
+        assert.equal(third.result.socketIndex, 3);
+        assert.equal(reconnects, 1);
+        assert.equal(disconnects, 1);
+      } finally {
+        rpc.close();
+        assert.equal(rpc.isOpen, false);
+      }
+    },
+  );
+});
+

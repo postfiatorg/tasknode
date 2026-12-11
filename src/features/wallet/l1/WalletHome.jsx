@@ -8,6 +8,7 @@ import { amount, amountParts, usd } from './format.js';
 import { classifyLines } from './portfolio.js';
 import { heldNavValues } from './gallery/model.js';
 import { bridgeJson } from './bridge/bridge-relay.js';
+import { isL1UnsupportedMethodError } from './lib/rpc-client.js';
 
 const FASTPAY_POLL_INTERVAL_MS = 12_000;
 
@@ -46,9 +47,12 @@ function AssetRow({ code, name, sub, atoms, value, note, loading, href }) {
 }
 
 export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
-  const [balances, setBalances] = useState(null);
-  const [error, setError] = useState('');
+  const [balanceState, setBalanceState] = useState(null);
+  const [errorState, setErrorState] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  const walletSessionKey = `${client.accountId || ''}:${client.address || ''}:${client.unlocked ? '1' : '0'}`;
+  const balances = balanceState?.sessionKey === walletSessionKey ? balanceState.data : null;
+  const error = errorState?.sessionKey === walletSessionKey ? errorState.message : '';
   const inFlightPromiseRef = useRef(null);
   const queuedRefreshRef = useRef(false);
   const sessionRef = useRef(0);
@@ -66,6 +70,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
       return inFlightPromiseRef.current;
     }
     const session = sessionRef.current;
+    const targetSessionKey = walletSessionKey;
     if (!silent) setRefreshing(true);
     const run = (async () => {
       try {
@@ -74,11 +79,11 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
           try {
             const next = await client.getBalances();
             if (!mountedRef.current || session !== sessionRef.current) return;
-            setBalances(next);
-            setError('');
+            setBalanceState({ sessionKey: targetSessionKey, data: next });
+            setErrorState(null);
           } catch (failure) {
             if (!mountedRef.current || session !== sessionRef.current) return;
-            setError(failure.message);
+            setErrorState({ sessionKey: targetSessionKey, message: failure.message });
           }
           if (!queuedRefreshRef.current) break;
         }
@@ -92,15 +97,45 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
     })();
     inFlightPromiseRef.current = run;
     return run;
-  }, [client]);
+  }, [client, walletSessionKey]);
   useEffect(() => {
     if (!client.unlocked) return undefined;
-    let active = true, off;
+    let active = true;
+    let off = null;
+    let subscribeInFlight = false;
+    let subscribeSupported = true;
+    const handleWalletUpdate = snapshot => {
+      if (!active || !client.unlocked) return;
+      if (
+        snapshot && typeof snapshot === 'object'
+        && !snapshot.account && !snapshot.owned && !snapshot.assets
+        && (snapshot.account_error || snapshot.owned_error || snapshot.assets_error)
+      ) {
+        return;
+      }
+      void refresh({ silent: true });
+    };
+    const ensureSubscribed = () => {
+      if (!active || !client.unlocked || off || subscribeInFlight || !subscribeSupported) return;
+      subscribeInFlight = true;
+      client.subscribe(handleWalletUpdate)
+        .then(unsubscribe => {
+          if (active) off = unsubscribe;
+          else unsubscribe();
+        })
+        .catch(failure => {
+          if (isL1UnsupportedMethodError(failure)) subscribeSupported = false;
+        })
+        .finally(() => {
+          subscribeInFlight = false;
+        });
+    };
     void refresh();
-    client.subscribe(() => { if (active) void refresh({ silent: true }); }).then(unsubscribe => { if (active) off = unsubscribe; else unsubscribe(); }).catch(() => {});
+    ensureSubscribed();
     const poll = () => {
       if (!active || !client.unlocked) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      ensureSubscribed();
       void refresh({ silent: true, skipIfInFlight: true });
     };
     const pollId = setInterval(poll, FASTPAY_POLL_INTERVAL_MS);
@@ -122,7 +157,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
       }
       off?.();
     };
-  }, [client, refresh]);
+  }, [client, walletSessionKey, refresh]);
   // A new wallet holds no PFT and cannot pay a network fee. Ask once for starter PFT, then watch for it.
   const [starter, setStarter] = useState('');
   const [appointState, setAppointState] = useState('');
