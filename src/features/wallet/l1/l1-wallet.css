@@ -807,10 +807,34 @@ a.l1-asset.is-link:hover, a.l1-asset.is-link:focus-visible { background: color-m
 }
 .l1w .l1-fastpay-lane > span { font-size: 15px; font-weight: bold; color: var(--l1-text); }
 .l1w .l1-fastpay-lane strong { grid-row: 1 / 3; grid-column: 2; }
-.l1w .l1-fastpay-actions { gap: 4px 18px; }
-.l1w .l1-fastpay-actions button:not(.is-primary) { background: none; border: 0; color: var(--l1-accent); padding: 0; }
-.l1w .l1-fastpay-actions button svg:not(.l1-spin) { display: none; }
-.l1w .l1-fastpay-actions button:hover:not(:disabled) { text-decoration: underline; }
+.l1w .l1-fastpay-actions {
+  grid-column: 1 / -1;
+  gap: 4px 18px;
+  margin-top: 12px;
+}
+.l1w .l1-fastpay-actions .l1-btn { min-height: 42px; flex: 1 0 auto; }
+.l1w .l1-fastpay-actions .l1-link { min-height: 42px; font-size: 14px; }
+.l1w .l1-fastpay-actions button:disabled { cursor: not-allowed; }
+.l1w .l1-fastpay-lane .l1-funding-hint {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  color: var(--l1-text-2);
+  font-size: 13px;
+}
+.l1w .l1-fastpay-form { min-width: 0; border-top: 0; padding: 0; }
+.l1w .l1-fastpay-form .l1-input-wrap input { padding-right: 108px; font-size: 18px; }
+.l1w .l1-fastpay-form .l1-max { border: 0; border-radius: 0; background: none; color: var(--l1-accent); min-height: 36px; }
+.l1w .l1-funding-details { display: grid; gap: 4px; font-size: 13px; color: var(--l1-text-2); font-variant-numeric: tabular-nums; }
+.l1w .l1-funding-details strong { color: var(--l1-text); }
+.l1w .l1-funding-details > div, .l1w .l1-fastpay-merge {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.l1w .l1-fastpay-merge { color: var(--l1-muted); font-size: 13px; }
+.l1w .l1-fastpay-merge .l1-link { font-size: inherit; }
 .l1-receive { padding: 16px 0; border-top: 1px solid var(--l1-border); }
 .l1-receive span { user-select: all; overflow-wrap: anywhere; }
 .l1-holdings { padding-top: 14px; border-top: 1px solid var(--l1-border); }
@@ -825,9 +849,22 @@ a.l1-asset.is-link:hover, a.l1-asset.is-link:focus-visible { background: color-m
   .l1w .l1-fastpay-head { gap: 18px; }
 }
 @media (max-width: 520px) {
-  .l1w .l1-head { gap: 10px; }
+  .l1w .l1-head { gap: 2px 10px; margin-bottom: 6px; }
   .l1w .l1-head-side { gap: 6px 14px; }
   .l1w .l1-fastpay-head .l1-btn { padding-inline: 10px; font-size: 13px; }
   .l1w .l1-tx-meta { font-size: 12px; }
   .l1w .l1-fastpay-lane strong .l1-amt { white-space: normal; overflow-wrap: anywhere; }
+  .l1w .l1-fastpay-head .l1-row { gap: 8px; }
+  .l1w .l1-fastpay-head .l1-row .l1-btn { flex: 1; padding-inline: 8px; }
+  .l1w .l1-fastpay-head .l1-row .l1-btn.is-ghost { flex: 0 1 auto; }
+  .l1w .l1-fastpay-head .l1-receive-extra { display: none; }
+  .l1w .l1-fastpay-split > .l1-eyebrow { display: none; }
+  .l1w .l1-fastpay-head { gap: 14px; }
+  .l1w .l1-fastpay-box { row-gap: 16px; }
+  .l1w .l1-tabs { margin-bottom: 15px; }
+  .l1w .l1-experimental .l1-notice-body { font-size: 13px; line-height: 1.4; }
+  .l1w .l1-experimental .l1-notice-body > div { display: inline; }
+  .l1w .l1-fastpay-total { margin-top: 6px; }
+  .l1w .l1-fastpay-split { row-gap: 8px; }
+  .l1w .l1-fastpay-actions { margin-top: 8px; }
 }
