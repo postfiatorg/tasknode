@@ -82,6 +82,7 @@ export {
 
 const MAX_ACCOUNT_TX_VERIFY_PAGES = 10;
 const POSITIVE_ACCEPTANCE_CODES = new Set(["accepted", "filled", "confirmed", "ok", "tessuccess"]);
+const NEGATIVE_ACCEPTANCE_CODES = new Set(["rejected", "failed", "invalid", "reverted", "error"]);
 
 function cleanText(value = "", max = 512) {
   return String(value ?? "").trim().slice(0, max);
@@ -326,13 +327,16 @@ function isTxPositivelyAccepted(row = {}) {
   if (row?.accepted === false || row?.meta?.accepted === false || row?.receipt?.accepted === false) {
     return false;
   }
-  if (row?.accepted === true || row?.meta?.accepted === true || row?.receipt?.accepted === true) {
-    return true;
-  }
   const code = cleanText(
     row?.receipt_code || row?.meta?.code || row?.receipt?.code || row?.status || "",
     64
   ).toLowerCase();
+  if (code && NEGATIVE_ACCEPTANCE_CODES.has(code)) {
+    return false;
+  }
+  if (row?.accepted === true || row?.meta?.accepted === true || row?.receipt?.accepted === true) {
+    return true;
+  }
   return POSITIVE_ACCEPTANCE_CODES.has(code);
 }
 
@@ -411,9 +415,9 @@ function matchesAnchorTxRow(row, { targetHash, expectedAccount, expectedMemoHex,
     if (data !== targetMemoHex) return false;
     const mType = cleanText(m?.memo_type || m?.MemoType || m?.memoType || "", 64).toLowerCase();
     const mFormat = cleanText(m?.memo_format || m?.MemoFormat || m?.memoFormat || "", 64).toLowerCase();
-    if (mType && mType !== POINTER_MEMO_TYPE_HEX && mType !== POINTER_MEMO_TYPE) return false;
-    if (mFormat && mFormat !== POINTER_MEMO_FORMAT_V5_HEX && mFormat !== POINTER_MEMO_FORMAT_V5) return false;
-    return true;
+    const validType = mType === POINTER_MEMO_TYPE_HEX || mType === POINTER_MEMO_TYPE;
+    const validFormat = mFormat === POINTER_MEMO_FORMAT_V5_HEX || mFormat === POINTER_MEMO_FORMAT_V5;
+    return validType && validFormat;
   });
   if (!memoMatches) {
     return { matched: true, ok: false, reason: "anchor_tx_memo_mismatch" };
@@ -439,11 +443,16 @@ export async function defaultVerifyAnchorTxOnL1({
   };
 
   // Try direct transaction lookup first if the RPC supports it.
+  // If direct lookup returns a summary omitting memos, fall back to account_tx before rejecting.
+  let incompleteDirectResult = null;
   try {
     const direct = await rpc("tx", { tx_id: targetHash, hash: targetHash });
     if (direct && typeof direct === "object") {
       const check = matchesAnchorTxRow(direct, criteria);
-      if (check.matched) return check;
+      if (check.matched) {
+        if (check.ok || check.reason !== "anchor_tx_memo_missing") return check;
+        incompleteDirectResult = check;
+      }
     }
   } catch {
     // Fall back to paginated account_tx scan if direct tx lookup is unsupported.
@@ -477,7 +486,7 @@ export async function defaultVerifyAnchorTxOnL1({
     cursor = nextCursor;
   }
 
-  return { ok: false, reason: "anchor_tx_not_found_on_l1" };
+  return incompleteDirectResult || { ok: false, reason: "anchor_tx_not_found_on_l1" };
 }
 
 export async function getAccountHistoryPortStatus(

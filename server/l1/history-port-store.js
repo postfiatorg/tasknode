@@ -562,6 +562,38 @@ export async function checkLegacyCidReference(
         }
       }
     }
+    if (store.contextHistoryByAccount instanceof Map) {
+      for (const [otherAcct, hist] of store.contextHistoryByAccount.entries()) {
+        if (otherAcct === cleanAccountId || !hist) continue;
+        const ptrs = [...(hist.contextUpdates || []), ...(hist.taskEvents || [])];
+        if (ptrs.some((p) => cleanText(p?.cid, 240) === cleanCid)) {
+          return { referenced: true, uncertain: false, reason: "referenced_in_context_history" };
+        }
+      }
+    }
+    if (store.legacyContextRowsByAccount instanceof Map) {
+      for (const [otherAcct, rows] of store.legacyContextRowsByAccount.entries()) {
+        if (otherAcct === cleanAccountId || !Array.isArray(rows)) continue;
+        if (rows.some((r) => cleanText(r?.cid, 240) === cleanCid)) {
+          return { referenced: true, uncertain: false, reason: "referenced_in_legacy_context" };
+        }
+      }
+    }
+    if (store.taskProjectionsByAccount instanceof Map) {
+      for (const [otherAcct, rows] of store.taskProjectionsByAccount.entries()) {
+        if (otherAcct === cleanAccountId || !Array.isArray(rows)) continue;
+        if (
+          rows.some(
+            (r) =>
+              cleanText(r?.last_event_cid, 240) === cleanCid ||
+              cleanText(r?.request_bundle_cid, 240) === cleanCid ||
+              cleanText(r?.context_cid, 240) === cleanCid
+          )
+        ) {
+          return { referenced: true, uncertain: false, reason: "referenced_in_task_projections" };
+        }
+      }
+    }
     return { referenced: false, uncertain: false, reason: "" };
   }
 
@@ -624,7 +656,8 @@ export async function checkLegacyCidReference(
         return { referenced: true, uncertain: false, reason: `referenced_in_${check.name}` };
       }
     } catch (error) {
-      if (error?.code === "42P01" && !check.required) continue;
+      const msg = String(error?.message || "").toLowerCase();
+      if (error?.code === "42P01" && !check.required && msg.includes(check.name)) continue;
       return {
         referenced: true,
         uncertain: true,

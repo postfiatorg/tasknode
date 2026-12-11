@@ -294,6 +294,41 @@ test("P1/P2 regression: defaultVerifyAnchorTxOnL1 requires positive acceptance, 
   assert.equal(wrongSender.ok, false);
   assert.equal(wrongSender.reason, "anchor_tx_sender_mismatch");
 
+  // Rejects untyped memo (missing memo_type / memo_format).
+  const untypedMemo = await defaultVerifyAnchorTxOnL1({
+    anchorTxHash: hash,
+    expectedAccount: sender,
+    expectedMemoHex: memoHex,
+    chainId: CHAIN_ID,
+    rpcFn: async (method) =>
+      method === "tx"
+        ? { tx_id: hash, accepted: true, from: sender, chain_id: CHAIN_ID, memos: [{ memo_data: memoHex }] }
+        : { transactions: [] },
+  });
+  assert.equal(untypedMemo.ok, false);
+  assert.equal(untypedMemo.reason, "anchor_tx_memo_mismatch");
+
+  // Rejects explicit failure receipt code even if accepted: true is present.
+  const contradictoryReceipt = await defaultVerifyAnchorTxOnL1({
+    anchorTxHash: hash,
+    expectedAccount: sender,
+    expectedMemoHex: memoHex,
+    chainId: CHAIN_ID,
+    rpcFn: async (method) =>
+      method === "tx"
+        ? {
+            tx_id: hash,
+            accepted: true,
+            receipt_code: "rejected",
+            from: sender,
+            chain_id: CHAIN_ID,
+            memos: [{ memo_type: POINTER_MEMO_TYPE_HEX, memo_format: POINTER_MEMO_FORMAT_V5_HEX, memo_data: memoHex }],
+          }
+        : { transactions: [] },
+  });
+  assert.equal(contradictoryReceipt.ok, false);
+  assert.equal(contradictoryReceipt.reason, "anchor_tx_not_confirmed_accepted");
+
   // Paginates account_tx to page 2 and accepts verified tx with exact typed v5 memo.
   let pagesRead = 0;
   const okPaged = await defaultVerifyAnchorTxOnL1({
@@ -415,6 +450,17 @@ test("P1/P2 regression: key rotation creates fresh checkpoint, shared-ref lookup
   const noDbRef = await checkLegacyCidReference(sharedPayloadCid, "acct_rot");
   assert.equal(noDbRef.referenced, true);
   assert.equal(noDbRef.uncertain, true);
+
+  // Store-backed shared-reference lookup detects CIDs referenced in another account's taskProjectionsByAccount.
+  const sharedInOtherTask = await checkLegacyCidReference(sharedPayloadCid, "acct_rot", {
+    store: createInMemoryHistoryPortStore({
+      taskProjectionsByAccount: {
+        acct_other: [{ task_id: "t_other", request_bundle_cid: sharedPayloadCid }],
+      },
+    }),
+  });
+  assert.equal(sharedInOtherTask.referenced, true);
+  assert.equal(sharedInOtherTask.uncertain, false);
 
   // Kubo bare HTTP 404 without "not pinned" does NOT falsely succeed.
   const kubo404 = await unpinIpfsCid({

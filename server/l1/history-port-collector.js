@@ -409,7 +409,7 @@ export async function collectAccountLegacyHistory(
       decryptTasknodePayloadFn,
       serviceDecryptionReady,
     });
-    if (outcome.contentVerifiedArchived && outcome.decrypted !== null) {
+    if (outcome.contentVerifiedArchived && outcome.decrypted !== null && outcome.decrypted !== undefined) {
       const payloadBytes = Buffer.byteLength(canonicalJson(outcome.decrypted), "utf8");
       if (runningArchiveBytes + payloadBytes > RUNNING_ARCHIVE_BUDGET_BYTES) {
         const capped = {
@@ -421,7 +421,6 @@ export async function collectAccountLegacyHistory(
         hydrationCache.set(normalized, capped);
         return capped;
       }
-      runningArchiveBytes += payloadBytes;
       unpinEligibleCidSet.add(normalized);
     } else if (outcome.status.startsWith("metadata_only_")) {
       skippedHydrationCount += 1;
@@ -471,7 +470,9 @@ export async function collectAccountLegacyHistory(
         ledgerIndex: ptr?.ledgerIndex ?? null,
         hydrationStatus: hydration.status,
         ...(hydration.error ? { hydrationError: hydration.error } : {}),
-        ...(hydration.decrypted ? { payload: hydration.decrypted } : {}),
+        ...(hydration.contentVerifiedArchived && hydration.decrypted !== null && hydration.decrypted !== undefined
+          ? { payload: hydration.decrypted }
+          : {}),
       },
     });
   }
@@ -492,7 +493,9 @@ export async function collectAccountLegacyHistory(
         wordCount: row?.word_count ?? null,
         hydrationStatus: hydration.status,
         ...(hydration.error ? { hydrationError: hydration.error } : {}),
-        ...(hydration.decrypted ? { payload: hydration.decrypted } : {}),
+        ...(hydration.contentVerifiedArchived && hydration.decrypted !== null && hydration.decrypted !== undefined
+          ? { payload: hydration.decrypted }
+          : {}),
       },
     });
   }
@@ -536,7 +539,9 @@ export async function collectAccountLegacyHistory(
         source: ev?.source || "context_history_task_event",
         hydrationStatus: hydration.status,
         ...(hydration.error ? { hydrationError: hydration.error } : {}),
-        ...(hydration.decrypted ? { payload: hydration.decrypted } : {}),
+        ...(hydration.contentVerifiedArchived && hydration.decrypted !== null && hydration.decrypted !== undefined
+          ? { payload: hydration.decrypted }
+          : {}),
       },
     });
   }
@@ -567,7 +572,9 @@ export async function collectAccountLegacyHistory(
         source: "task_projection",
         hydrationStatus: hydration.status,
         ...(hydration.error ? { hydrationError: hydration.error } : {}),
-        ...(hydration.decrypted ? { payload: hydration.decrypted } : {}),
+        ...(hydration.contentVerifiedArchived && hydration.decrypted !== null && hydration.decrypted !== undefined
+          ? { payload: hydration.decrypted }
+          : {}),
       },
     });
   }

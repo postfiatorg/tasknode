@@ -123,12 +123,17 @@ export async function buildAndPinHistoryArchive({
     );
   }
 
+  const userXWingPub = Buffer.from(cleanUserXWingHex, "hex");
+  const userKeyIdHex = computeRecipientKeyId(userXWingPub).toString("hex");
   const normalizedItems = items.map((item, idx) => normalizeArchiveItem(item, idx)).sort(compareArchiveItems);
   const resolvedProvenanceHash =
     cleanText(provenanceHash, 128).toLowerCase() ||
     computeHistoryProvenanceHash({
       accountId: cleanAccountId,
       sourceWallet,
+      chainId: resolvedChainId,
+      targetL1Address: cleanTarget,
+      recipientXWingKeyIdHex: userKeyIdHex,
       legacyCids,
       items: normalizedItems,
     });
@@ -146,8 +151,6 @@ export async function buildAndPinHistoryArchive({
     );
   }
 
-  const userXWingPub = Buffer.from(cleanUserXWingHex, "hex");
-  const userKeyIdHex = computeRecipientKeyId(userXWingPub).toString("hex");
   const recipients = [{ account: cleanTarget, xwingPublicKey: userXWingPub }];
   let includesTasknodeReader = false;
 
