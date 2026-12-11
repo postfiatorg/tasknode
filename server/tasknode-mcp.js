@@ -48,13 +48,28 @@ const contextView = ({ context: doc = {} }) => ({
 const actionFlags = ["canAccept", "canRefuse", "canCancel", "canSubmitInitialEvidence", "canSubmitVerificationEvidence"];
 
 export const mcpTools = [
-  { name: "tasknode_status", description: "Account, linked wallet and task counts.", route: () => ["GET", "status"] },
+  { name: "tasknode_status", description: "Account, network mode, linked wallet and task counts.", route: () => ["GET", "status"] },
+  {
+    name: "tasknode_network_mode",
+    description: "Read or switch the account's active network mode (legacy postfiatd or l1_testnet_1 postfiat-testnet-1).",
+    properties: {
+      mode: text("Optional target mode. Omit to read the current mode.", { enum: ["legacy", "l1_testnet_1"] }),
+    },
+    write: true,
+    route: ({ mode } = {}) => (mode ? ["PUT", "network-mode", { mode }] : ["GET", "network-mode"]),
+  },
   {
     name: "tasknode_list_tasks",
     description: "List tasks in one tab.",
     properties: { tab: text("Default outstanding.", { enum: ["outstanding", "verification", "refused", "rewarded"] }) },
     route: ({ tab = "outstanding" }) => ["GET", `tasks?tab=${encodeURIComponent(tab)}`],
-    shape: ({ tab, counts, tasks = [] }) => ({ tab, counts, tasks: tasks.map(taskSummary) }),
+    shape: ({ networkMode, chainId, tab, counts, tasks = [] }) => ({
+      ...(networkMode ? { networkMode } : {}),
+      ...(chainId ? { chainId } : {}),
+      tab,
+      counts,
+      tasks: tasks.map(taskSummary),
+    }),
   },
   {
     name: "tasknode_get_task",
@@ -62,7 +77,9 @@ export const mcpTools = [
     properties: { taskId },
     required: ["taskId"],
     route: (args) => ["GET", path("tasks", args.taskId)],
-    shape: ({ task, terminal = {}, actions = {}, currentVerificationRequest, rewardOutcome }) => ({
+    shape: ({ networkMode, chainId, task, terminal = {}, actions = {}, currentVerificationRequest, rewardOutcome }) => ({
+      ...(networkMode ? { networkMode } : {}),
+      ...(chainId ? { chainId } : {}),
       task: taskSummary(task),
       brief: terminal.briefText,
       evidenceMode: terminal.evidencePrompt?.mode,
@@ -112,7 +129,9 @@ export const mcpTools = [
     name: "tasknode_list_requests",
     description: "Recent task requests and their generation status.",
     route: () => ["GET", "requests"],
-    shape: ({ items = [], nextCursor }) => ({
+    shape: ({ networkMode, chainId, items = [], nextCursor }) => ({
+      ...(networkMode ? { networkMode } : {}),
+      ...(chainId ? { chainId } : {}),
       nextCursor,
       requests: items.map((item) => ({
         requestId: item.requestId,
@@ -153,7 +172,19 @@ export const mcpTools = [
     description: "Recent task rewards.",
     properties: { limit: { type: "integer", minimum: 1, maximum: 50 } },
     route: ({ limit = 10 }) => ["GET", `rewards?limit=${Number(limit) || 10}`],
-    shape: ({ rewards = [] }) => ({ rewards: rewards.map((task) => ({ ...taskSummary(task), rewardedAt: task.lastEventAt || task.updatedAt })) }),
+    shape: ({ networkMode, chainId, rewards = [] }) => ({
+      ...(networkMode ? { networkMode } : {}),
+      ...(chainId ? { chainId } : {}),
+      rewards: rewards.map((task) => ({
+        ...taskSummary(task),
+        rewardedAt: task.lastEventAt || task.updatedAt,
+        chainId: task.chainId || undefined,
+        lane: task.lane || undefined,
+        orderHash: task.orderHash || undefined,
+        txHash: task.txHash || undefined,
+        explorerUrl: task.explorerUrl || undefined,
+      })),
+    }),
   },
 ];
 const toolsByName = new Map(mcpTools.map((tool) => [tool.name, tool]));
@@ -221,7 +252,7 @@ function metadata(origin, pathname) {
 }
 
 // Re-enter the terminal API in-process with a captured response.
-async function callTool(tool, args, req, origin, session) {
+async function callTool(tool, args, req, origin, session, terminalDeps = null) {
   const missing = (tool.required || []).filter((key) => args[key] === undefined || args[key] === "");
   if (missing.length) return { status: 400, body: JSON.stringify({ ok: false, error: "missing_arguments", missing }) };
   const [method, route, body] = tool.route(args);
@@ -235,7 +266,7 @@ async function callTool(tool, args, req, origin, session) {
   const out = { status: 200, body: "", writeHead(status) { this.status = status; }, setHeader() {}, end(chunk = "") { this.body += chunk; } };
   const url = new URL(`/api/terminal/tasknode/${route}`, origin);
   if (!(await enforceRoutePolicy(inner, url, out, session))) {
-    await handleTaskNodeTerminalRoute({ json, readJson, req: inner, res: out, url, origin, responseHeadersForAuthResult: () => ({}) });
+    await handleTaskNodeTerminalRoute({ json, readJson, req: inner, res: out, url, origin, responseHeadersForAuthResult: () => ({}), terminalDeps });
   }
   return out;
 }
@@ -251,7 +282,16 @@ export function withAccount(text, identity) {
   try {
     const value = JSON.parse(text);
     if (value && typeof value === "object" && !Array.isArray(value)) {
-      return JSON.stringify({ ...value, account: { name: identityName(identity), github: identity.github, walletShort: identity.walletShort } });
+      return JSON.stringify({
+        ...value,
+        account: {
+          name: identityName(identity),
+          github: identity.github,
+          walletShort: identity.walletShort,
+          ...(identity.networkMode ? { networkMode: identity.networkMode } : {}),
+          ...(identity.chainId ? { chainId: identity.chainId } : {}),
+        },
+      });
     }
   } catch {
     // Non-JSON tool output passes through unchanged.
@@ -259,7 +299,7 @@ export function withAccount(text, identity) {
   return text;
 }
 
-async function rpcResult(message, req, origin, session) {
+async function rpcResult(message, req, origin, session, terminalDeps = null) {
   const { method, params = {} } = message;
   if (method === "initialize") {
     const identity = await agentAccountIdentity({ accountId: session.accountId, githubUsername: session.githubUsername });
@@ -275,14 +315,14 @@ async function rpcResult(message, req, origin, session) {
   if (method === "tools/call") {
     const tool = toolsByName.get(params.name);
     if (!tool) throw Object.assign(new Error(`Unknown tool: ${params.name}`), { code: -32602 });
-    const out = await callTool(tool, params.arguments || {}, req, origin, session);
+    const out = await callTool(tool, params.arguments || {}, req, origin, session, terminalDeps);
     const identity = await agentAccountIdentity({ accountId: session.accountId, githubUsername: session.githubUsername });
     return { content: [{ type: "text", text: withAccount(toolText(tool, out), identity) }], isError: out.status >= 400 };
   }
   throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
 }
 
-async function handleMcp({ req, res, origin }) {
+async function handleMcp({ req, res, origin, terminalDeps = null }) {
   const token = bearerToken(req);
   const session = token ? await getTerminalSessionByToken(token, { ip: requestIp(req) }) : null;
   if (!session?.accountId) {
@@ -298,7 +338,7 @@ async function handleMcp({ req, res, origin }) {
     return;
   }
   try {
-    json(res, 200, { jsonrpc: "2.0", id: message.id, result: await rpcResult(message, req, origin, session) });
+    json(res, 200, { jsonrpc: "2.0", id: message.id, result: await rpcResult(message, req, origin, session, terminalDeps) });
   } catch (error) {
     json(res, 200, { jsonrpc: "2.0", id: message.id, error: { code: error.code || -32603, message: error.message } });
   }

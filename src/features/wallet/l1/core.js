@@ -49,8 +49,11 @@ export class L1WalletCore {
   #builder = null;
   #rpc = null;
   #rootBackup = null;
+  #rootPublicKeyHex = null;
   #everydayBackup = null;
   #everydayPublicKeyHex = null;
+  #xwingKeypair = null;
+  #linkingPromise = null;
   #keyEpoch = 0;
   #lastFastPayAtoms = 0n;
   #fastPayReadSeq = 0;
@@ -76,8 +79,11 @@ export class L1WalletCore {
     clearCustodyMaterialRegistry();
     this.#generation += 1;
     this.#rootBackup = null;
+    this.#rootPublicKeyHex = null;
     this.#everydayBackup = null;
     this.#everydayPublicKeyHex = null;
+    this.#xwingKeypair = null;
+    this.#linkingPromise = null;
     this.#keyEpoch = 0;
     this.#lastFastPayAtoms = 0n;
     this.#fastPayReadSeq = 0;
@@ -261,6 +267,28 @@ export class L1WalletCore {
     this.#appointing = run;
     return run;
   }
+  async linkL1WalletToAccount({ force = false, observedKeyEpoch = 0, fetchImpl = globalThis.fetch } = {}) {
+    this.requireUnlocked();
+    const generation = this.#generation;
+    if (this.#linkingPromise && !force) return this.#linkingPromise;
+    const run = (async () => {
+      const { reconcileAndLinkOptionDAccount } = await import('./lib/account-link.js');
+      this.assertCurrent(generation);
+      return reconcileAndLinkOptionDAccount({
+        accountId: this.accountId, l1Address: this.address, chainId: CHAIN_ID, observedKeyEpoch,
+        everydayBackupJson: this.#everydayBackup, everydayPublicKeyHex: this.#everydayPublicKeyHex,
+        rootPublicKeyHex: this.#rootPublicKeyHex || '', force, fetchImpl, rpcResult,
+        callRpc: (m, p) => this.call(m, p),
+        assertCurrent: () => this.assertCurrent(generation),
+        onKeyEpoch: ep => { this.assertCurrent(generation); this.#keyEpoch = ep; },
+        onXWingKeypair: kp => { this.assertCurrent(generation); this.#xwingKeypair = kp; },
+      });
+    })().finally(() => { if (this.#linkingPromise === run) this.#linkingPromise = null; });
+    this.#linkingPromise = run;
+    return run;
+  }
+  get xwingPublicKeyHex() { return this.#xwingKeypair?.publicKeyHex || ''; }
+  get xwingKeyId() { return this.#xwingKeypair?.keyIdHex || ''; }
   quote(intent) { return this.builder().quote(intent, this.address); }
   async sign(intent, quote) {
     const generation = this.#generation;
@@ -620,8 +648,10 @@ export class L1WalletCore {
       extra: [everydaySeed, vaultPayload, result.everyday_backup_json],
     });
     this.#rootBackup = result.root_backup_json;
+    this.#rootPublicKeyHex = result.root_public_key_hex || null;
     this.#everydayBackup = result.everyday_backup_json;
     this.#everydayPublicKeyHex = result.everyday_public_key_hex;
+    this.#xwingKeypair = null;
     this.#keyEpoch = 0;
     this.address = result.address;
     return this.address;
@@ -645,8 +675,10 @@ export class L1WalletCore {
       extra: [everydaySeed, decrypted, result.everyday_backup_json],
     });
     this.#rootBackup = result.root_backup_json;
+    this.#rootPublicKeyHex = result.root_public_key_hex || null;
     this.#everydayBackup = result.everyday_backup_json;
     this.#everydayPublicKeyHex = result.everyday_public_key_hex;
+    this.#xwingKeypair = null;
     this.#keyEpoch = 0;
     this.address = result.address;
     return this.address;
@@ -681,8 +713,10 @@ export class L1WalletCore {
       extra: [everydaySeed, decrypted, result.everyday_backup_json],
     });
     this.#rootBackup = result.root_backup_json;
+    this.#rootPublicKeyHex = result.root_public_key_hex || null;
     this.#everydayBackup = result.everyday_backup_json;
     this.#everydayPublicKeyHex = result.everyday_public_key_hex;
+    this.#xwingKeypair = null;
     this.#keyEpoch = 0;
     this.address = result.address;
     return this.address;

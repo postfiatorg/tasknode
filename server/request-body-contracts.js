@@ -590,3 +590,40 @@ export const historyPortConfirmAnchorBody = strictBody(8192, {
   anchorTxHash: text(128, 64),
   unpinLegacy: boolean,
 }, { required: ["portId", "anchorTxHash"] });
+
+export const l1WalletChallengeBody = strictBody(4096, {
+  expectedAccountId: text(180, 1),
+  l1Address: text(128, 66),
+  chainId: text(80, 1),
+  keyEpoch: integer(1),
+  xwingKeyId: text(64, 64),
+}, { required: ["l1Address", "keyEpoch", "xwingKeyId"] });
+
+export const l1WalletLinkBody = strictBody(64 * KiB, {
+  expectedAccountId: text(180, 1),
+  challengeId: text(180, 1),
+  l1Address: text(128, 66),
+  chainId: text(80, 1),
+  everydayPublicKeyHex: text(5200, 5184),
+  keyEpoch: integer(1),
+  signatureHex: text(9300, 9254),
+  rootPublicKeyHex: text(512, 0),
+  xwingPublicKeyHex: text(2460, 2432),
+  xwingBindSignatureHex: text(9300, 9254),
+  createdAtUnixMs: integer(0),
+  xwingBindingCreatedAtUnixMs: integer(0),
+}, {
+  required: [
+    "challengeId",
+    "l1Address",
+    "everydayPublicKeyHex",
+    "keyEpoch",
+    "signatureHex",
+    "xwingPublicKeyHex",
+    "xwingBindSignatureHex",
+  ],
+});
+
+export const terminalNetworkModeBody = strictBody(4096, {
+  mode: text(40, 1, { enum: ["legacy", "l1_testnet_1"] }),
+}, { required: ["mode"] });

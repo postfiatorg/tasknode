@@ -252,6 +252,9 @@ export function publicTask(row) {
       networkProjectId: generatedTask.network_project_id || networkTask.project_id || undefined,
       networkAllocationId: generatedTask.network_allocation_id || networkTask.allocation_id || undefined,
       routingProfileDigest: generatedTask.routing_profile_digest || networkTask.routing_profile_digest || undefined,
+      paymentLane: safeText(metadata.payment_lane || metadata.reward_payment_guard?.lane || metadata.lastTransitionMetadata?.payment_lane || "", 40) || undefined,
+      orderHash: safeText(metadata.order_hash || metadata.reward_payment_guard?.order_hash || metadata.lastTransitionMetadata?.order_hash || "", 128) || undefined,
+      chainId: safeText(metadata.chainId || metadata.chain_id || metadata.l1Anchor?.chainId || "", 80) || undefined,
     },
   };
 }

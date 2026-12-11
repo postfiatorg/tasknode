@@ -23,7 +23,14 @@ import {
   conversationIdForSession,
 } from "./runtime-store.js";
 import { getLinkedProviderForAccount } from "./repositories/accounts.js";
-import { getLinkedWallet } from "./repositories/account-wallets.js";
+import {
+  activeWalletForTerminalSession,
+  decorateTerminalReward,
+  guardTerminalTaskWrite,
+  handleTerminalNetworkModeRoute,
+  l1WalletNotLinkedBody,
+  mapTerminalWalletError,
+} from "./l1/terminal-l1-parity.js";
 import {
   consumeTerminalAuthRequestSession,
   createTerminalAuthRequest,
@@ -136,44 +143,8 @@ function terminalChatPayload(payload = {}, session = {}, conversationId = "") {
   };
 }
 
-async function linkedWalletForSession(session = {}) {
-  const linkedWallet = await getLinkedWallet({ accountId: session.accountId || "" });
-  return linkedWallet.status === "linked" && linkedWallet.address
-    ? linkedWallet
-    : { status: linkedWallet.status || "not_linked", address: "" };
-}
-
-function mapWalletRequired(result = {}, origin = "", taskId = "") {
-  const error = result?.body?.error || "";
-  if (![
-    "task_wallet_required",
-    "task_submission_wallet_required",
-    "tasknode_encryption_key_missing",
-  ].includes(error)) {
-    return result;
-  }
-  return {
-    status: 409,
-    body: {
-      ok: false,
-      error: "wallet_action_required",
-      message: "Open Task Node web wallet to complete this task action.",
-      handoffUrl: terminalHandoffUrl(origin, taskId),
-      upstreamError: error,
-    },
-  };
-}
-
-function terminalWriteUnavailable(origin = "", taskId = "") {
-  return {
-    status: 409,
-    body: {
-      ok: false,
-      error: "wallet_action_required",
-      message: "This Task Node deployment still requires wallet-signed task actions.",
-      handoffUrl: terminalHandoffUrl(origin, taskId),
-    },
-  };
+function mapWalletRequired(result = {}, origin = "", taskId = "", active = null) {
+  return mapTerminalWalletError(result, { handoffUrl: terminalHandoffUrl(origin, taskId), active, actionDescription: "complete this task action" });
 }
 
 function cleanText(value = "", max = 4000) {
@@ -327,20 +298,8 @@ function withTerminalTaskRendering(detail = {}) {
   };
 }
 
-function mapTaskRequestTerminalResult(result = {}, origin = "") {
-  const error = result?.body?.error || "";
-  if (error === "task_request_wallet_required") {
-    return {
-      status: 409,
-      body: {
-        ok: false,
-        error: "wallet_not_linked",
-        message: "Link a PFT wallet in Task Node before requesting a task.",
-        handoffUrl: terminalHandoffUrl(origin),
-      },
-    };
-  }
-  return result;
+function mapTaskRequestTerminalResult(result = {}, origin = "", active = null) {
+  return mapTerminalWalletError(result, { handoffUrl: terminalHandoffUrl(origin), active, actionDescription: "request a task" });
 }
 
 function terminalAuthCompleteHtml() {
@@ -470,8 +429,9 @@ async function handleTerminalAuthRoute({
   return false;
 }
 
-async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, origin }) {
+async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, origin, terminalDeps = null }) {
   if (!url.pathname.startsWith("/api/terminal/tasknode")) return false;
+  const deps = terminalDeps || {};
   const resolved = await terminalSession(req, origin);
   if (resolved.error) {
     json(res, resolved.error.status, resolved.error.body);
@@ -486,9 +446,14 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
     return handleCollaborationRoute({ json, readJson, req, res, url: teamUrl, session });
   }
 
+  if (url.pathname === "/api/terminal/tasknode/network-mode") {
+    return handleTerminalNetworkModeRoute({ json, readJson, req, res, session, env: deps.env });
+  }
+
   if (url.pathname === "/api/terminal/tasknode/status") {
-    const wallet = await linkedWalletForSession(session);
-    const projection = await listTaskProjectionCounts({
+    const wallet = await activeWalletForTerminalSession(session, deps);
+    const listCountsFn = deps.listTaskProjectionCountsFn || listTaskProjectionCounts;
+    const projection = await listCountsFn({
       accountId: session.accountId,
       walletAddress: wallet.address || "",
     });
@@ -496,6 +461,9 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
     json(res, 200, {
       ok: true,
       accountId: session.accountId,
+      networkMode: wallet.networkMode,
+      chainId: wallet.chainId,
+      ...(wallet.isL1 ? { l1Wallet: wallet.l1Wallet } : {}),
       github: {
         linked: Boolean(github),
         username: github?.username || session.githubUsername || "",
@@ -504,13 +472,13 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
       wallet: {
         linked: wallet.status === "linked",
         address: wallet.address || "",
-        signingRequiredForActions: !terminalTaskActionsEnabled(),
+        signingRequiredForActions: wallet.isL1 ? false : !terminalTaskActionsEnabled(),
       },
       counts: projection.counts,
       sync: projection.sync,
       server: {
         offchainTaskLifecycle: offchainTaskLifecycleEnabled(),
-        terminalTaskActions: terminalTaskActionsEnabled(),
+        terminalTaskActions: wallet.isL1 ? true : terminalTaskActionsEnabled(),
       },
     });
     return true;
@@ -778,8 +746,9 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
 
   if (url.pathname === "/api/terminal/tasknode/tasks") {
     const tab = safeText(url.searchParams.get("tab") || "outstanding", 40);
-    const wallet = await linkedWalletForSession(session);
-    const state = await listTaskProjectionTasks({
+    const wallet = await activeWalletForTerminalSession(session, deps);
+    const listTasksFn = deps.listTaskProjectionTasksFn || listTaskProjectionTasks;
+    const state = await listTasksFn({
       accountId: session.accountId,
       walletAddress: wallet.address || "",
       tab,
@@ -787,6 +756,8 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
     });
     json(res, 200, {
       ok: true,
+      networkMode: wallet.networkMode,
+      chainId: wallet.chainId,
       tab: state.tab,
       tasks: state.tasks,
       counts: state.counts,
@@ -796,9 +767,10 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
   }
 
   if (url.pathname === "/api/terminal/tasknode/requests") {
-    const wallet = await linkedWalletForSession(session);
+    const wallet = await activeWalletForTerminalSession(session, deps);
     if (req.method === "GET") {
-      const requests = await listTaskRequests({
+      const listRequestsFn = deps.listTaskRequestsFn || listTaskRequests;
+      const requests = await listRequestsFn({
         accountId: session.accountId,
         walletAddress: wallet.address || "",
         limit: Math.min(Math.max(Number(url.searchParams.get("limit") || 20), 1), 50),
@@ -806,28 +778,22 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
       });
       json(res, 200, {
         ok: true,
+        networkMode: wallet.networkMode,
+        chainId: wallet.chainId,
         ...requests,
       });
       return true;
     }
 
-    if (wallet.status !== "linked" || !wallet.address) {
-      json(res, 409, {
-        ok: false,
-        error: "wallet_not_linked",
-        message: "Link a PFT wallet in Task Node before requesting a task.",
-        handoffUrl: terminalHandoffUrl(origin),
-      });
-      return true;
-    }
-
-    if (!terminalTaskActionsEnabled()) {
-      json(res, 409, {
-        ok: false,
-        error: "wallet_action_required",
-        message: "This Task Node deployment still requires a wallet-signed task request.",
-        handoffUrl: terminalHandoffUrl(origin),
-      });
+    const blocked = guardTerminalTaskWrite({
+      active: wallet,
+      terminalWriteEnabled: terminalTaskActionsEnabled(),
+      handoffUrl: terminalHandoffUrl(origin),
+      actionDescription: "request a task",
+      requireLegacyWallet: true,
+    });
+    if (blocked) {
+      json(res, blocked.status, blocked.body);
       return true;
     }
 
@@ -838,19 +804,25 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
       source: "pfterminal",
       sourceConversationTitle: payload.sourceConversationTitle || "Corbanu Terminal",
       requestedTaskKind: payload.requestedTaskKind || "personal",
-    }, req.method, session);
-    const mapped = mapTaskRequestTerminalResult(result, origin);
+    }, req.method, session, {
+      env: deps.env,
+      deps: { ...(deps.taskDeps || {}), expectedNetworkMode: wallet.networkMode, expectedWalletAddress: wallet.address },
+    });
+    const mapped = mapTaskRequestTerminalResult(result, origin, wallet);
     json(res, mapped.status, mapped.body);
     return true;
   }
 
   if (url.pathname === "/api/terminal/tasknode/balance") {
-    const wallet = await linkedWalletForSession(session);
+    const wallet = await activeWalletForTerminalSession(session, deps);
     const result = await resolveTerminalBalance({
       accountId: session.accountId,
-      legacyWallet: wallet,
+      legacyWallet: wallet.legacyWallet,
+      networkMode: wallet.networkMode,
       force: url.searchParams.get("force") === "1",
-      fetchLegacyBalanceFn: fetchPftBalance,
+      env: deps.env,
+      rpc: deps.l1BalanceRpc || null,
+      fetchLegacyBalanceFn: deps.fetchLegacyBalanceFn || fetchPftBalance,
     });
     json(res, result.status || (result.ok ? 200 : 502), result);
     return true;
@@ -858,15 +830,18 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
 
   if (url.pathname === "/api/terminal/tasknode/rewards") {
     const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 10), 1), 50);
-    const wallet = await linkedWalletForSession(session);
-    const projection = await listTaskProjectionRewards({
+    const wallet = await activeWalletForTerminalSession(session, deps);
+    const listRewardsFn = deps.listTaskProjectionRewardsFn || listTaskProjectionRewards;
+    const projection = await listRewardsFn({
       accountId: session.accountId,
       walletAddress: wallet.address || "",
       limit,
     });
     json(res, 200, {
       ok: true,
-      rewards: projection.rewards,
+      networkMode: wallet.networkMode,
+      chainId: wallet.chainId,
+      rewards: projection.rewards.map((reward) => decorateTerminalReward(reward, { active: wallet, env: deps.env })),
       sync: projection.sync,
     });
     return true;
@@ -874,20 +849,32 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
 
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[3] === "requests" && parts[4] && req.method === "GET") {
-    const request = await getOwnedTaskRequest({
+    const wallet = await activeWalletForTerminalSession(session, deps);
+    if (!wallet.address) {
+      json(res, 409, wallet.isL1
+        ? l1WalletNotLinkedBody({ chainId: wallet.chainId, handoffUrl: terminalHandoffUrl(origin), actionDescription: "read a task request" })
+        : { ok: false, error: "wallet_not_linked", message: "Link a PFT wallet in Task Node before reading task requests." });
+      return true;
+    }
+    const getRequestFn = deps.getOwnedTaskRequestFn || getOwnedTaskRequest;
+    const request = await getRequestFn({
       accountId: session.accountId,
       requestId: decodeURIComponent(parts[4]),
     });
-    if (!request) {
+    const reqWallet = safeText(request?.subjectWallet || request?.subject_wallet || "", 128);
+    const reqMode = safeText(request?.metadata?.networkMode || "", 40);
+    if (!request || !reqWallet || reqWallet !== wallet.address || (reqMode && reqMode !== wallet.networkMode)) {
       json(res, 404, {
         ok: false,
         error: "terminal_task_request_not_found",
-        message: "No Task Node request was found for this account.",
+        message: "No Task Node request was found for this account and active wallet.",
       });
       return true;
     }
     json(res, 200, {
       ok: true,
+      networkMode: wallet.networkMode,
+      chainId: wallet.chainId,
       request,
     });
     return true;
@@ -895,15 +882,24 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
 
   const taskId = parts[3] === "tasks" && parts[4] ? decodeURIComponent(parts[4]) : "";
   if (taskId && parts.length === 5 && req.method === "GET") {
-    const wallet = await linkedWalletForSession(session);
+    const wallet = await activeWalletForTerminalSession(session, deps);
+    const getDetailFn = deps.getTerminalTaskProjectionDetailFn || getTerminalTaskProjectionDetail;
     const detail = wallet.address
-      ? await getTerminalTaskProjectionDetail({
+      ? await getDetailFn({
           accountId: session.accountId,
           walletAddress: wallet.address,
           taskId,
         })
       : null;
     if (!detail) {
+      if (!wallet.address && wallet.isL1) {
+        json(res, 409, l1WalletNotLinkedBody({
+          chainId: wallet.chainId,
+          handoffUrl: terminalHandoffUrl(origin, taskId),
+          actionDescription: "read task detail",
+        }));
+        return true;
+      }
       json(res, wallet.address ? 404 : 409, {
         ok: false,
         error: wallet.address ? "task_not_found" : "wallet_not_linked",
@@ -913,14 +909,21 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
       });
       return true;
     }
-    json(res, 200, withTerminalTaskRendering(detail));
+    json(res, 200, { ...withTerminalTaskRendering(detail), networkMode: wallet.networkMode, chainId: wallet.chainId });
     return true;
   }
 
   if (taskId && parts[5] === "action") {
-    if (!terminalTaskActionsEnabled()) {
-      const result = terminalWriteUnavailable(origin, taskId);
-      json(res, result.status, result.body);
+    const wallet = await activeWalletForTerminalSession(session, deps);
+    const blocked = guardTerminalTaskWrite({
+      active: wallet,
+      terminalWriteEnabled: terminalTaskActionsEnabled(),
+      handoffUrl: terminalHandoffUrl(origin, taskId),
+      actionDescription: "update a task",
+      requireLegacyWallet: true,
+    });
+    if (blocked) {
+      json(res, blocked.status, blocked.body);
       return true;
     }
     const payload = req.method === "POST" ? await readJson(req, 64 * 1024) : {};
@@ -930,23 +933,36 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
       taskId,
       taskAction: payload.action || payload.taskAction || payload.task_action,
       source: "pfterminal",
-    }, req.method, session);
-    const mapped = mapWalletRequired(result, origin, taskId);
+    }, req.method, session, {
+      env: deps.env,
+      deps: { ...(deps.taskDeps || {}), expectedNetworkMode: wallet.networkMode, expectedWalletAddress: wallet.address },
+    });
+    const mapped = mapWalletRequired(result, origin, taskId, wallet);
     json(res, mapped.status, mapped.body);
     return true;
   }
 
   if (taskId && parts[5] === "evidence") {
-    if (!terminalTaskActionsEnabled()) {
-      const result = terminalWriteUnavailable(origin, taskId);
-      json(res, result.status, result.body);
+    const wallet = await activeWalletForTerminalSession(session, deps);
+    const blocked = guardTerminalTaskWrite({
+      active: wallet,
+      terminalWriteEnabled: terminalTaskActionsEnabled(),
+      handoffUrl: terminalHandoffUrl(origin, taskId),
+      actionDescription: "submit task evidence",
+      requireLegacyWallet: true,
+    });
+    if (blocked) {
+      json(res, blocked.status, blocked.body);
       return true;
     }
     const payload = req.method === "POST" ? await readJson(req, 1024 * 1024) : {};
     const result = await taskSubmissionAction(
-      terminalTaskEvidenceSubmission(payload, taskId), req.method, session
+      terminalTaskEvidenceSubmission(payload, taskId), req.method, session, {
+        env: deps.env,
+        deps: { ...(deps.taskDeps || {}), expectedNetworkMode: wallet.networkMode, expectedWalletAddress: wallet.address },
+      }
     );
-    const mapped = mapWalletRequired(result, origin, taskId);
+    const mapped = mapWalletRequired(result, origin, taskId, wallet);
     json(res, mapped.status, mapped.body);
     return true;
   }
@@ -960,8 +976,20 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
 }
 
 export async function handleTaskNodeTerminalRoute(params) {
-  return (
-    await handleTerminalAuthRoute(params) ||
-    await handleTerminalTaskNodeRoute(params)
-  );
+  try {
+    return (
+      await handleTerminalAuthRoute(params) ||
+      await handleTerminalTaskNodeRoute(params)
+    );
+  } catch (error) {
+    if (error?.code === "l1_wallet_storage_unavailable" || error?.status === 503) {
+      params.json(params.res, 503, {
+        ok: false,
+        error: error.code || "terminal_storage_unavailable",
+        message: "Wallet link storage is temporarily unavailable. Retry shortly.",
+      });
+      return true;
+    }
+    throw error;
+  }
 }

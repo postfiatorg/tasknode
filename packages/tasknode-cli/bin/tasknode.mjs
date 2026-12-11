@@ -769,7 +769,7 @@ async function revoke(origin, token) {
 }
 
 const accountName = (account) => printable(account?.handle || account?.github || account?.displayName || account?.accountId || "your account");
-const walletNote = (account) => (account?.walletShort ? ` (wallet ${printable(account.walletShort)})` : "");
+const walletNote = (account) => (account?.walletShort ? ` (wallet ${printable(account.walletShort)}${account?.networkMode === "l1_testnet_1" && account?.chainId ? ` (${printable(account.chainId)})` : ""})` : "");
 const sameAccount = (a, b) => (a?.accountId && b?.accountId ? a.accountId === b.accountId : accountName(a) === accountName(b));
 const originOf = (url) => attempt(() => new URL(url).origin, null);
 const httpUrl = (value) => attempt(() => (/^https?:$/.test(new URL(value).protocol) ? printable(value) : null), null);

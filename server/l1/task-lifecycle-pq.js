@@ -91,6 +91,8 @@ export const encodePointerV5Memo = buildPointerV5Memo;
 export async function resolveTaskLifecycleWallet({
   accountId = "",
   env = process.env,
+  expectedNetworkMode = "",
+  expectedWalletAddress = "",
   getAccountNetworkModeFn = undefined,
   getLinkedL1WalletFn = getLinkedL1Wallet,
   getLinkedWalletFn = getLinkedWallet,
@@ -98,6 +100,23 @@ export async function resolveTaskLifecycleWallet({
   const cleanAccountId = safeText(accountId, 180);
   const chainId = configuredPqChainId(env);
   const accountOnL1 = await isAccountOnL1Network(cleanAccountId, { env, getAccountNetworkModeFn });
+  const resolvedMode = accountOnL1 ? NETWORK_MODES.L1_TESTNET_1 : NETWORK_MODES.LEGACY;
+  const cleanExpectedMode = safeText(expectedNetworkMode, 40).toLowerCase();
+  const cleanExpectedWallet = safeText(expectedWalletAddress, 128);
+  if (cleanExpectedMode && cleanExpectedMode !== resolvedMode) {
+    return {
+      ok: false,
+      status: 409,
+      isL1: accountOnL1,
+      networkMode: resolvedMode,
+      chainId: accountOnL1 ? chainId : LEGACY_CHAIN_ID,
+      l1Wallet: null,
+      wallet: null,
+      errorCode: "network_mode_changed",
+      message: "Active network mode changed before this task write completed. Refresh and retry.",
+      actionRequired: "Retry the action under the current network mode.",
+    };
+  }
 
   if (accountOnL1) {
     const l1Wallet = await getLinkedL1WalletFn({ accountId: cleanAccountId, chainId });
@@ -112,6 +131,20 @@ export async function resolveTaskLifecycleWallet({
         errorCode: "task_l1_wallet_required",
         message: `Link an Option D ${chainId} wallet before running tasks on Post Fiat L1.`,
         actionRequired: "Open the Wallet tab to set up and link your Post Fiat L1 wallet, then retry.",
+      };
+    }
+    if (cleanExpectedWallet && l1Wallet.l1Address !== cleanExpectedWallet) {
+      return {
+        ok: false,
+        status: 409,
+        isL1: true,
+        networkMode: NETWORK_MODES.L1_TESTNET_1,
+        chainId: l1Wallet.chainId || chainId,
+        l1Wallet: null,
+        wallet: null,
+        errorCode: "wallet_changed",
+        message: "Active L1 wallet changed before this task write completed. Refresh and retry.",
+        actionRequired: "Retry the action with the active L1 wallet.",
       };
     }
     return {
@@ -138,6 +171,20 @@ export async function resolveTaskLifecycleWallet({
       l1Wallet: null,
       wallet,
       errorCode: "wallet_required",
+    };
+  }
+  if (cleanExpectedWallet && wallet.address !== cleanExpectedWallet) {
+    return {
+      ok: false,
+      status: 409,
+      isL1: false,
+      networkMode: NETWORK_MODES.LEGACY,
+      chainId: LEGACY_CHAIN_ID,
+      l1Wallet: null,
+      wallet: null,
+      errorCode: "wallet_changed",
+      message: "Active wallet changed before this task write completed. Refresh and retry.",
+      actionRequired: "Retry the action with the active wallet.",
     };
   }
 
