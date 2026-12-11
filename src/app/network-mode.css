@@ -1,54 +1,53 @@
 @import "./l1-interface.css";
-.network-mode-switch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 10px 4px;
-  padding: 7px 8px 7px 10px;
-  border: 1px dashed var(--tn-dark-border, rgba(0, 0, 0, 0.14));
-  border-radius: 10px;
-  color: var(--tn-dark-muted, rgba(0, 0, 0, 0.55));
+.network-tabs {
+  flex: none;
+  color: var(--tn-text);
+  font: 14px Arial, sans-serif;
+  padding: 4px 8px 10px;
 }
-
-.network-mode-switch.is-on {
-  border-style: solid;
-  border-color: #b7791f;
-  background: rgba(183, 121, 31, 0.08);
-  color: var(--tn-dark-text, #0d0d0d);
-}
-
-.network-mode-copy {
+.network-tabs-options {
   display: grid;
-  flex: 1 1 auto;
-  min-width: 0;
-  line-height: 1.2;
+  grid-template-columns: 1fr 1.2fr;
+  border-bottom: 1px solid var(--tn-border);
 }
-
-.network-mode-copy strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.network-mode-copy small {
-  font-size: 11px;
-  opacity: 0.8;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.network-tabs-options button {
+  background: transparent;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  color: var(--tn-text-muted);
+  cursor: pointer;
+  font: inherit;
+  min-height: 44px;
+  padding: 4px;
   white-space: nowrap;
 }
-
-.network-mode-switch .toggle-switch {
-  flex: 0 0 auto;
-  cursor: pointer;
+.network-tabs-options button[aria-pressed="true"] {
+  color: var(--action, var(--tn-text));
+  border-bottom-color: currentColor;
+  font-weight: bold;
 }
-
-.network-mode-switch .toggle-switch:disabled {
-  opacity: 0.6;
-  cursor: default;
+.network-tabs-options button:hover { background: var(--tn-surface-hover); }
+.network-tabs-options button:disabled { cursor: progress; }
+.network-tabs-options button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.network-tabs small { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+.network-tabs [role="alert"] { color: var(--tn-danger); }
+.workspace > .network-tabs {
+  background: var(--tn-bg);
+  border-top: 1px solid var(--tn-border);
+  padding: 0 12px env(safe-area-inset-bottom, 0px);
 }
-
-.network-mode-switch.is-on .toggle-switch.on {
-  background: #b7791f;
+.workspace > .network-tabs .network-tabs-options {
+  max-width: 420px;
+  margin: auto;
+  grid-template-columns: 1fr 1fr;
+  border: 0;
+}
+.workspace > .network-tabs small { margin: 0 0 6px; text-align: center; }
+@media (max-width: 760px) {
+  .workspace:has(> .network-tabs) :is(.model-menu, .plus-menu) {
+    bottom: calc(131px + env(safe-area-inset-bottom));
+    max-height: min(520px, 100dvh - 175px);
+  }
 }
 
 .network-mode-banner {

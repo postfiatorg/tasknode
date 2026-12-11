@@ -40,14 +40,12 @@
   box-shadow: inset 3px 0 var(--action);
   font-weight: bold;
 }
-.app-shell[data-l1] .network-mode-switch.is-on,
 .app-shell[data-l1] .balance-pill {
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
-.app-shell[data-l1] .network-mode-switch.is-on .toggle-switch.on { background: var(--action); }
 .app-shell[data-l1] .network-mode-banner {
   flex: none;
   padding: 12px 0;

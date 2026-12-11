@@ -10,6 +10,12 @@ Task Node is a chat-first, AI-assisted work system where people keep a live cont
 
 The AI parts help generate tasks, explain app state, summarize context, route network work, draft evidence, score some outputs, and make recommendations. The user still controls account actions through the app surfaces. Do not assume that a human reviewed, verified, assigned, or approved something unless the app explicitly says that.
 
+## Switching networks
+
+If both networks are available, select **Post Fiat L1** or **Legacy** at the bottom of the sidebar. With the sidebar closed, the same controls appear at the bottom of the screen. The underline marks your selection. Task Node saves the choice for your account. If saving fails, the previous network stays active.
+
+On L1, check the chain name at the top of the page. Open **Wallet** to set up or unlock your L1 wallet. **Balance split** shows how much PFT is available in FastPay and how much is on L1 consensus. Switching networks does not transfer funds or port history.
+
 ## Appearance
 
 Open the account menu, then **Settings → General → Appearance**. Choose **System**, **Light**, or **Dark**; the change applies immediately. System follows your device's appearance and updates when it changes.

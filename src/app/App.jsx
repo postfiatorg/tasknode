@@ -861,6 +861,9 @@ export function App() {
     const changed = await networkMode.setMode("legacy");
     if (changed && viewFromLocation() === "l1-wallet") navigateToView("wallet", { replace: true });
   };
+  const networkTabs = signedIn && networkMode.available && (
+    <Suspense fallback={null}><NetworkModeSwitch network={networkMode} onLegacy={switchToLegacy} /></Suspense>
+  );
   const taskWalletProps = {
     linkedWalletAddress: taskAddress,
     directOffchainTaskLifecycle: networkMode.isL1 || taskLifecycleDirectOffchain(runtimeConfig),
@@ -1100,7 +1103,7 @@ export function App() {
           </section>
         )}
         <div className="sidebar-footer">
-          {signedIn && sidebarOpen && networkMode.available && <Suspense fallback={null}><NetworkModeSwitch available forcedL1Only={networkMode.forcedL1Only} isL1={networkMode.isL1} l1ChainId={networkMode.l1ChainId} saving={networkMode.saving} error={networkMode.error} onToggle={networkMode.isL1 ? switchToLegacy : networkMode.toggleMode} sidebarOpen /></Suspense>}
+          {sidebarOpen && networkTabs}
           {sidebarOpen && (
             <SidebarBalance
               chatCredit={chatCredit}
@@ -1274,7 +1277,7 @@ export function App() {
           )}
         </header>
         {chatDeleteBanner}
-        {networkMode.isL1 && <Suspense fallback={null}><NetworkModeBanner accountId={session?.accountId || ""} isL1 forcedL1Only={networkMode.forcedL1Only} chainId={networkMode.chainId} l1WalletLinked={networkMode.l1WalletLinked} l1ExplorerUrl={runtimeConfig?.l1ExplorerUrl || ""} saving={networkMode.saving} error={networkMode.error} onSwitchToLegacy={switchToLegacy} onOpenWallet={() => navigateToView("wallet")} /></Suspense>}
+        {networkMode.isL1 && <Suspense fallback={null}><NetworkModeBanner accountId={session?.accountId || ""} isL1 chainId={networkMode.chainId} l1WalletLinked={networkMode.l1WalletLinked} l1ExplorerUrl={runtimeConfig?.l1ExplorerUrl || ""} saving={networkMode.saving} onOpenWallet={() => navigateToView("wallet")} /></Suspense>}
         {signedIn && !accountTransitioning && <ReinstatementCard key={session.accountId} view={view} navigate={navigateToView} onResolved={refreshAppState} />}
         {loadError && <StatusBanner tone="error">{loadError}</StatusBanner>}
         {appStateLoading && <StatusBanner>Loading product state</StatusBanner>}
@@ -1404,6 +1407,7 @@ export function App() {
           )}
         </RouteErrorBoundary>
         )}
+        {!sidebarOpen && networkTabs}
       </section>
       {accountTransitioning && <div className="account-transition-overlay" role="status">Switching accounts securely…</div>}
       <RouteErrorBoundary resetKey={`${loginOpen}-${settingsOpen}`}>
