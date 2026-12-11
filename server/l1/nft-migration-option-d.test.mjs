@@ -187,6 +187,7 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
       item: null,
     });
   };
+  let appointed = { publicKeyHex: owner.publicKeyHex, epoch: 1 };
   const callMigrate = (payload) =>
     profileNftMigrate({
       method: "POST",
@@ -195,7 +196,7 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
       linkedWalletAddress: oldOwner,
       env: openEnv,
       fetchImpl,
-      resolveEverydayKey: async (addr) => (addr === ownerAccount ? { publicKeyHex: owner.publicKeyHex, epoch: 1 } : null),
+      resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed : null),
       loadNft: async () => ({ id: "nft_1", nftTokenId: TOKEN_A, walletAddress: oldOwner, title: "ZOZ #1", imageCid: "bafyimg" }),
       prepareBurn: async (f) => ({ txJson: { TransactionType: "NFTokenBurn", Account: f.account, NFTokenID: f.nftokenId, Memos: [{ Memo: { MemoType: f.memoTypeHex, MemoData: f.memoDataHex } }] } }),
       submitBurn: async () => ({ txHash: "AB".repeat(32), ledgerIndex: 8739000 }),
@@ -232,6 +233,26 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
   assert.equal(claimed.status, 200);
   assert.equal(claimed.body.phase, "burn_ready");
 
+  const resume = (key) => callMigrate({
+    phase: "start", nftId: "nft_1", newOwnerAccount: ownerAccount, newOwnerPublicKeyHex: key.publicKeyHex,
+  });
+  assert.equal((await resume(owner)).body.phase, "burn_ready");
+  const priorHash = rows.get(TOKEN_A).claim_hash_hex;
+  const rotated = generateMlDsa87Keypair(seed32("rotated-owner"), { account: ownerAccount });
+  appointed = { publicKeyHex: rotated.publicKeyHex, epoch: 2 };
+  assert.equal((await resume(owner)).body.error, "new_owner_everyday_key_mismatch");
+  assert.equal(rows.get(TOKEN_A).claim_hash_hex, priorHash);
+  const restarted = await resume(rotated);
+  assert.equal(restarted.body.phase, "claim_pending");
+  assert.equal(rows.get(TOKEN_A).claim_hash_hex, "");
+  assert.equal(rows.get(TOKEN_A).claim_envelope_b64, "");
+  const replacement = await callMigrate({
+    phase: "claim", nftId: "nft_1",
+    signatureHex: Buffer.from(ml_dsa87.sign(Buffer.from(restarted.body.claimPreimageHex, "hex"), rotated.secretKey)).toString("hex"),
+  });
+  assert.equal(replacement.body.phase, "burn_ready");
+  assert.notEqual(rows.get(TOKEN_A).claim_hash_hex, priorHash);
+
   const burned = await callMigrate({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" });
   assert.equal(burned.status, 200);
   assert.equal(burned.body.phase, "minting");
@@ -246,7 +267,7 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
       {
         issuer,
         ledgerStore: new FileMigrationLedgerStore(path.join(tmpDir, "ledger.json")),
-        resolveEverydayKey: async (addr) => (addr === ownerAccount ? owner.publicKeyHex : ""),
+        resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed.publicKeyHex : ""),
         connect: async () => ({
           pinRawBlock: async () => {},
           verifyOldChainBurn: async () => ({
