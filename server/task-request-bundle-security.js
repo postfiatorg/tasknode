@@ -73,6 +73,14 @@ export function __resetPreparedRequestBundlesForTests() {
   preparedRequestBundles.clear();
 }
 
+function jsonbNormalizedBundle(obj = {}) {
+  try {
+    return JSON.parse(JSON.stringify(obj));
+  } catch {
+    return obj;
+  }
+}
+
 export function assertVerifiedRequestBundleOwnership(
   bundle = {},
   request = {},
@@ -100,8 +108,9 @@ export function assertVerifiedRequestBundleOwnership(
   const expectedDigest = normalizeDigestHex(request.metadata?.requestBundleDigest || "");
   if (!allowDigestDrift && expectedDigest) {
     const stableDigest = normalizeDigestHex(taskRequestBundleDigest(obj));
+    const jsonbStableDigest = normalizeDigestHex(taskRequestBundleDigest(jsonbNormalizedBundle(obj)));
     const jsonDigest = sha256Hex(JSON.stringify(obj));
-    if (expectedDigest !== stableDigest && expectedDigest !== jsonDigest) {
+    if (expectedDigest !== stableDigest && expectedDigest !== jsonbStableDigest && expectedDigest !== jsonDigest) {
       throw new Error("task_request_bundle_digest_mismatch");
     }
   }

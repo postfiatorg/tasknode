@@ -22,6 +22,7 @@ import {
 import { linkL1WalletToAccount } from "../repositories/account-wallets.js";
 import { taskRequestAction, terminalTaskRequestAction } from "../task-request.js";
 import { __resetPreparedRequestBundlesForTests } from "../task-request-bundle-security.js";
+import { buildMinimalTaskRequestBundle, taskRequestBundleDigest } from "../task-request-terminal-bundle.js";
 import {
   publishOffer,
   taskRequestBundleForGeneration,
@@ -293,6 +294,101 @@ test("1. bundleCid oracle: task-request and task-generation-worker block untrust
       { fetchAndDecryptTasknodePayloadFn: async () => ({ cid: victimCid, payload: victimBundle }) }
     );
     assert.equal(validBundleRes.payload.subject_wallet, victimBundle.subject_wallet);
+
+    // Postgres JSONB key reordering + context enrichment digest update + retry verification
+    const reverseKeys = (val) => {
+      if (Array.isArray(val)) return val.map(reverseKeys);
+      if (val && typeof val === "object") {
+        const out = {};
+        for (const k of Object.keys(val).reverse()) {
+          if (val[k] !== undefined) out[k] = reverseKeys(val[k]);
+        }
+        return out;
+      }
+      return val;
+    };
+    const minimalBundle = buildMinimalTaskRequestBundle({
+      accountId: "acct_pg_enrich",
+      walletAddress: "rPgEnrichWallet111111111111111111",
+      request: {
+        requestId: "req_pg_enrich_1",
+        bundleId: "bundle_pg_enrich_1",
+        requestText: "Request a task",
+        userDetailText: "Build dashboard",
+        requestedTaskKind: "personal",
+        source: "pfterminal",
+        sourceConversationTitle: "Tasks",
+        conversationId: "",
+        attachments: [],
+      },
+    });
+    const minimalDigest = taskRequestBundleDigest(minimalBundle);
+    const enrichedBundle = {
+      ...minimalBundle,
+      context: { primary_context_doc: { summary: "MY_CONTEXT", cid: null, digest: "sha256:abc", revision: 1, word_count: 1 } },
+      extraOptionalUndefined: undefined,
+    };
+    const pgSavedDigest = taskRequestBundleDigest(JSON.parse(JSON.stringify(enrichedBundle)));
+    const pgReorderedEnriched = reverseKeys(enrichedBundle);
+    const enrichedResult = await taskRequestBundleForGeneration(
+      {
+        requestId: "req_pg_enrich_1",
+        bundleId: "bundle_pg_enrich_1",
+        accountId: "acct_pg_enrich",
+        subjectWallet: "rPgEnrichWallet111111111111111111",
+        requestBundleCid: "postgres:req_pg_enrich_1",
+        metadata: {
+          contextEnrichmentPending: true,
+          requestBundle: reverseKeys(minimalBundle),
+          requestBundleDigest: minimalDigest,
+        },
+      },
+      {
+        heartbeatRequestAttemptFn: async (req) => req,
+        buildRequestBundleFn: async () => enrichedBundle,
+        saveTaskRequestContextFn: async () => ({
+          metadata: {
+            contextEnrichmentPending: false,
+            requestBundle: pgReorderedEnriched,
+            requestBundleDigest: pgSavedDigest,
+            initialRequestBundleDigest: minimalDigest,
+          },
+        }),
+      }
+    );
+    assert.equal(enrichedResult.payload.context.primary_context_doc.summary, "MY_CONTEXT");
+
+    // Subsequent retry after enrichment (e.g., after 402 credit outage) passes with reordered JSONB keys
+    const retryAfterEnrich = await taskRequestBundleForGeneration({
+      requestId: "req_pg_enrich_1",
+      bundleId: "bundle_pg_enrich_1",
+      accountId: "acct_pg_enrich",
+      subjectWallet: "rPgEnrichWallet111111111111111111",
+      requestBundleCid: "postgres:req_pg_enrich_1",
+      metadata: {
+        contextEnrichmentPending: false,
+        requestBundle: pgReorderedEnriched,
+        requestBundleDigest: pgSavedDigest,
+      },
+    });
+    assert.equal(retryAfterEnrich.payload.context.primary_context_doc.summary, "MY_CONTEXT");
+
+    // Tampered enriched bundle still fails closed with task_request_bundle_digest_mismatch
+    await assert.rejects(
+      () => taskRequestBundleForGeneration({
+        requestId: "req_pg_enrich_1",
+        bundleId: "bundle_pg_enrich_1",
+        accountId: "acct_pg_enrich",
+        subjectWallet: "rPgEnrichWallet111111111111111111",
+        requestBundleCid: "postgres:req_pg_enrich_1",
+        metadata: {
+          contextEnrichmentPending: false,
+          requestBundle: { ...pgReorderedEnriched, context: { primary_context_doc: { summary: "TAMPERED" } } },
+          requestBundleDigest: pgSavedDigest,
+        },
+      }),
+      /task_request_bundle_digest_mismatch/
+    );
   } finally {
     if (prevDbDisabled === undefined) delete process.env.TASKNODE_DATABASE_DISABLED;
     else process.env.TASKNODE_DATABASE_DISABLED = prevDbDisabled;
