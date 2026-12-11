@@ -417,6 +417,8 @@ export async function sealTaskPayloadPq({
   };
 }
 
+export const buildOptionDTaskEnvelope = sealTaskPayloadPq;
+
 export async function openTaskPayloadPq({
   rawEnvelopeBytes,
   recipientXWingSecretKey = null,

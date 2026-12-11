@@ -270,5 +270,5 @@ test("verifyOptionDWalletBootstrap + account-wallets L1 persistence enforce owne
 test("Migration 181_account_l1_wallets.sql is discovered in order", async () => {
   const migrations = await discoverMigrationNames();
   assert.ok(migrations.includes("181_account_l1_wallets.sql"));
-  assert.equal(migrations.at(-1), "181_account_l1_wallets.sql");
+  assert.ok(migrations.indexOf("181_account_l1_wallets.sql") > migrations.indexOf("180_hive_outbox_index.sql"));
 });

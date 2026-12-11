@@ -2,6 +2,9 @@ import { pinContextIpfsJson } from "./context-ipfs.js";
 import { runPftlCacheReducerOnce } from "./pftl-cache-reducer.js";
 import { syncPftlWalletTransactions } from "./pftl-cache-sync.js";
 import { buildPftPointerMemo, POINTER_FLAGS } from "./pftl-pointer.js";
+import { isAccountOnL1Network, NETWORK_MODES } from "./l1/account-network-mode.js";
+import { isOptionDAddress } from "./l1/message-protocol.js";
+import { buildL1TaskAnchorMetadata, sealAndAnchorTaskPayloadPq } from "./l1/task-lifecycle-pq.js";
 import { preparePftPointerTransaction, submitSignedPftTransaction } from "./pftl-submit.js";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
 import { query, transaction } from "./db/pool.js";
@@ -74,15 +77,94 @@ export async function publishAuthorityPointer({
   accountId = "",
   amountDrops = "1",
   onPrepared = null,
+  networkMode = null,
+  env = process.env,
 }, {
   recipientKeys = taskPayloadRecipientPublicKeys,
   encryptPayload = encryptTasknodePayload,
   pinPayload = pinContextIpfsJson,
   prepareTransaction = preparePftPointerTransaction,
   submitTransaction = submitSignedPftTransaction,
+  pinBlockImpl = null,
+  l1Signer = null,
+  submitL1AnchorFn = null,
+  allowUnpinnedLocal = false,
+  getAccountNetworkModeFn = undefined,
+  getLinkedL1WalletFn = undefined,
 } = {}) {
   let stage = "payload_preparation";
   try {
+    const useL1Pq = networkMode === NETWORK_MODES.L1_TESTNET_1
+      || isOptionDAddress(destination)
+      || await isAccountOnL1Network(accountId, { env, getAccountNetworkModeFn });
+    if (useL1Pq) {
+      stage = "pq_envelope_seal";
+      const anchored = await sealAndAnchorTaskPayloadPq({
+        payload,
+        schemaName: payload?.schema || "pf.task.update.v1",
+        kind: kind || contentKind,
+        accountId,
+        expectedRecipientAddress: destination || "",
+        requireRecipientXWing: true,
+        taskId: payload?.task_id || "",
+        env,
+        signer: l1Signer,
+        pinBlockImpl,
+        allowUnpinnedLocal,
+        ...(getLinkedL1WalletFn ? { getLinkedL1WalletFn } : {}),
+      });
+      let txHash = "";
+      let ledgerIndex = 0;
+      let anchorState = "pending_anchor";
+      let engineResult = "l1_pq_direct_write";
+      if (typeof submitL1AnchorFn === "function") {
+        stage = "transaction_submit";
+        const submitted = await submitL1AnchorFn({
+          chainId: anchored.chainId,
+          senderAccount: anchored.senderAccount,
+          destination,
+          cid: anchored.cid,
+          memo: anchored.memo,
+        });
+        txHash = String(submitted?.txHash || submitted?.tx_hash || "").trim();
+        ledgerIndex = Number(submitted?.blockHeight || submitted?.ledgerIndex || 0);
+        anchorState = txHash ? "anchored" : "pending_anchor";
+        engineResult = txHash ? "l1_anchored" : "l1_pq_direct_write";
+      }
+      const l1Anchor = buildL1TaskAnchorMetadata({ ...anchored, anchorState });
+      stage = "persist_transaction_receipt";
+      if (onPrepared) {
+        await onPrepared({
+          protocol: "pf.msg.v1",
+          pointer_format: "v5",
+          tx_hash: txHash,
+          cid: anchored.cid,
+          account: anchored.senderAccount,
+          destination,
+          anchor_state: anchorState,
+          pin_status: l1Anchor.pinStatus,
+          memo: l1Anchor.memo,
+        });
+      }
+      return {
+        protocol: "pf.msg.v1",
+        pointerFormat: "v5",
+        chainId: anchored.chainId,
+        cid: anchored.cid,
+        digest: `sha256:${anchored.sha256}`,
+        txHash,
+        offchainEventId: payload?.event_id || `l1evt:${anchored.sha256.slice(0, 32)}`,
+        ledgerIndex,
+        anchorState,
+        pinStatus: l1Anchor.pinStatus,
+        engineResult,
+        cekCommitmentHex: anchored.cekCommitmentHex,
+        pointer: anchored.pointer,
+        memo: l1Anchor.memo,
+        l1Anchor,
+      };
+    }
+
     const recipientPublicKeys = await recipientKeys({
       tasknodeKey,
       accountId,

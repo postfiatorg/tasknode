@@ -17,6 +17,7 @@ import {
   verifyEnvelopeRaw,
 } from "./message-protocol.js";
 import { pinRawCidv1Block } from "../context-ipfs.js";
+import { l1Enabled } from "./release-config.js";
 import {
   DEFAULT_FASTPAY_CHAIN_ID,
   FASTPAY_OPTION_D_MAX_INPUTS,
@@ -425,8 +426,9 @@ export function createFastPayPayoutDriver({
     awaitPin = false,
     onPrepared = null,
     extraInputs = null,
+    allowPerAccountOptIn = false,
   } = {}) {
-    if (!isFastPayPayoutsEnabled(env)) {
+    if (!isFastPayPayoutsEnabled(env) && !(allowPerAccountOptIn && l1Enabled(env))) {
       throw new Error("fastpay_payouts_disabled");
     }
     const id = safeText(payoutId || taskId, 180);

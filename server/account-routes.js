@@ -9,6 +9,10 @@ import { getAccountDeletionAuditSnapshot, unlinkProviderFromAccount } from "./re
 import { getLinkedWallet } from "./repositories/account-wallets.js";
 import { getEthereumDepositAccount } from "./repositories/ethereum-deposit-accounts.js";
 import { recordUserObservabilityEvent } from "./repositories/user-observability.js";
+import {
+  getAccountNetworkModeSnapshot,
+  setAccountNetworkMode,
+} from "./l1/account-network-mode.js";
 
 function safeText(value = "", max = 500) {
   return String(value || "").trim().slice(0, max);
@@ -55,6 +59,49 @@ export async function handleAccountRoute({
   sessionId = "",
   url,
 }) {
+  if (url.pathname === "/api/account/network-mode") {
+    if (req.method !== "GET" && req.method !== "PUT") {
+      json(res, 405, {
+        ok: false,
+        error: "network_mode_method_not_allowed",
+        message: "Use GET or PUT for account network mode.",
+      });
+      return true;
+    }
+    if (!session?.accountId) {
+      json(res, 401, {
+        ok: false,
+        error: "account_network_mode_login_required",
+        message: "Sign in before reading or changing account network mode.",
+      });
+      return true;
+    }
+    try {
+      if (req.method === "PUT") {
+        const payload = await readJson(req, 4096);
+        const expectedAccountId = safeText(payload?.expectedAccountId, 180);
+        if (expectedAccountId && expectedAccountId !== session.accountId) {
+          json(res, 409, {
+            ok: false,
+            error: "account_network_mode_account_changed",
+            message: "Active account changed before the network switch completed. Refresh and retry.",
+          });
+          return true;
+        }
+        await setAccountNetworkMode(session.accountId, payload?.mode);
+      }
+      const snapshot = await getAccountNetworkModeSnapshot(session.accountId);
+      json(res, 200, snapshot);
+    } catch (error) {
+      json(res, error?.status || 500, {
+        ok: false,
+        error: error?.code || error?.message || "account_network_mode_failed",
+        message: error?.message || "Account network mode could not be updated.",
+      });
+    }
+    return true;
+  }
+
   if (url.pathname === "/api/account/unlink-provider") {
     if (req.method !== "POST") {
       json(res, 405, {

@@ -57,12 +57,13 @@ export function validateRewardTransaction({ row, guard, receipt, result }) {
   };
 }
 
-export function isFastPayRewardGuard(guard = {}, row = {}, env = process.env) {
+export function isFastPayRewardGuard(guard = {}, row = {}, env = process.env, { accountOnL1 = false } = {}) {
   return Boolean(
     safeText(guard?.lane, 40).toLowerCase() === "fastpay" ||
     safeText(guard?.order_hash, 128) ||
     isL1Address(row?.subject_wallet) ||
-    isL1OnlyMode(env)
+    isL1OnlyMode(env) ||
+    accountOnL1
   );
 }
 
@@ -318,6 +319,8 @@ export async function reconcileRewardPayments(
   for (const row of rows) {
     const guard = row.guard;
     try {
+      // Classify pending payments from the persisted guard/row (never from the
+      // account's current toggle) so toggling networks never strands in-flight payouts.
       if (isFastPayRewardGuard(guard, row, env)) {
         const orderHash = safeText(guard?.order_hash, 128).toLowerCase();
         const lockId = safeText(guard?.fastpay_lock_id, 128).toLowerCase();

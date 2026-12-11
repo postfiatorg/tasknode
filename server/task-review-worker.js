@@ -63,7 +63,7 @@ export async function processTaskReviewQueueOnce({
   const submitted = await claimSubmittedTasks({ limit });
   for (const row of submitted) {
     try {
-      results.push(await processSubmittedTask(row, { logger }));
+      results.push(await processSubmittedTask(row, { logger, env }));
     } catch (error) {
       const message = safeText(error?.message || error, 1000);
       await clearWorkerClaim({

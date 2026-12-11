@@ -13,6 +13,7 @@ import {
   signFastPayRewardTransition,
 } from "./l1/fastpay-payout.js";
 import { resolveFastPayRecipient } from "./l1/fastpay-config.js";
+import { isAccountOnL1Network } from "./l1/account-network-mode.js";
 import {
   agentDecisionsEnabled,
   boardForTask,
@@ -418,6 +419,7 @@ export async function processVerificationResponse(row, {
     agentDecisionsEnabledFn = agentDecisionsEnabled,
     getLinkedL1WalletFn = undefined,
     findLinkedL1WalletOwnerFn = undefined,
+    getAccountNetworkModeFn = undefined,
   } = deps;
   const workerName = "reward_scoring";
   if (String(row.task_id).startsWith("task_reinstate_")) return { ok: true, skipped: true, reason: "unpaid_reinstatement" };
@@ -435,8 +437,10 @@ export async function processVerificationResponse(row, {
     return { ok: true, taskId: row.task_id, skipped: true, reason: "account_blacklisted_parked" };
   }
   const l1Only = isL1OnlyMode(env);
+  const accountOnL1 = await isAccountOnL1Network(row.account_id, { env, getAccountNetworkModeFn });
+  const effectiveL1 = l1Only || accountOnL1;
   const fastpayEnabled = isFastPayPayoutsEnabled(env);
-  const fastpayRecipient = (fastpayEnabled || l1Only)
+  const fastpayRecipient = (fastpayEnabled || effectiveL1)
     ? await resolveFastPayRecipient({
         row,
         accountId: row.account_id,
@@ -448,13 +452,22 @@ export async function processVerificationResponse(row, {
       })
     : { recipientAccount: "", recipientPubkeyHex: "", recipientXWingPublicKey: null, serviceXWingPublicKey: null };
   const useFastPay = Boolean(
-    fastpayEnabled &&
+    (fastpayEnabled || effectiveL1) &&
     fastpayDriver &&
     isL1Address(fastpayRecipient.recipientAccount)
   );
-  if (l1Only && !useFastPay) {
-    const err = new Error(!fastpayDriver ? "fastpay_driver_required_in_l1_only_mode" : "fastpay_l1_recipient_wallet_required");
-    err.submissionAttempted = false;
+  if (effectiveL1 && !useFastPay) {
+    const code = !fastpayDriver
+      ? (l1Only ? "fastpay_driver_required_in_l1_only_mode" : "fastpay_driver_required_for_l1_account")
+      : "fastpay_l1_recipient_wallet_required";
+    const err = Object.assign(new Error(code), {
+      code,
+      status: 409,
+      submissionAttempted: false,
+      actionRequired: !fastpayDriver
+        ? "Configure the Option D FastPay payout driver before settling L1 rewards."
+        : "Link an Option D postfiat-testnet-1 wallet in the Wallet tab before receiving L1 task rewards.",
+    });
     throw err;
   }
   let tasknodeKey = null;
@@ -797,6 +810,7 @@ export async function processVerificationResponse(row, {
         serviceXWingPublicKey: fastpayRecipient.serviceXWingPublicKey || null,
         amountAtoms: rewardAmountDrops,
         summary: score.reason || "Task Node reward payout",
+        allowPerAccountOptIn: accountOnL1,
         onPrepared: ({ orderHash, lockId, cid }) => updateRewardPaymentGuardFn({
           taskId: row.task_id,
           patch: {

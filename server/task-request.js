@@ -3,7 +3,6 @@ import { buildRequestBundle } from "./task-request-context.js";
 export { buildRequestBundle } from "./task-request-context.js";
 import { taskRequestCommandIds, taskRequestCorrelationId } from "./task-request-command.js";
 import { createHash } from "node:crypto";
-import { getLinkedWallet } from "./repositories/account-wallets.js";
 import { pinContextIpfsJson } from "./context-ipfs.js";
 import {
   encryptedPayloadHasRecipient,
@@ -32,6 +31,11 @@ import {
   enforceAgentActionRateLimit,
   recordAgentActionJournal,
 } from "./agent-quality-gates.js";
+import {
+  buildL1TaskConfigFields,
+  prepareOrAnchorTaskPqPayload,
+  resolveTaskLifecycleWallet,
+} from "./l1/task-lifecycle-pq.js";
 
 const ACTION_ID = "task_request";
 const TASK_POINTER_SCHEMA = 1;
@@ -111,7 +115,7 @@ function requestInputForSession(payload = {}, session = null, walletAddress = ""
   return { request, agentOrigin };
 }
 
-async function requireSessionWallet(session = null) {
+async function requireSessionWallet(session = null, { env = process.env, deps = {} } = {}) {
   if (!session?.accountId) {
     return {
       error: actionResponse({
@@ -123,8 +127,24 @@ async function requireSessionWallet(session = null) {
     };
   }
 
-  const wallet = await getLinkedWallet({ accountId: session.accountId });
-  if (wallet.status !== "linked" || !wallet.address) {
+  const walletRes = await resolveTaskLifecycleWallet({
+    accountId: session.accountId,
+    env,
+    ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
+    ...(deps.getLinkedL1WalletFn ? { getLinkedL1WalletFn: deps.getLinkedL1WalletFn } : {}),
+    ...(deps.getLinkedWalletFn ? { getLinkedWalletFn: deps.getLinkedWalletFn } : {}),
+  });
+  if (!walletRes.ok) {
+    if (walletRes.isL1) {
+      return {
+        error: actionResponse({
+          status: 409,
+          error: walletRes.errorCode || "task_l1_wallet_required",
+          message: walletRes.message,
+          actionRequired: walletRes.actionRequired,
+        }),
+      };
+    }
     return {
       error: actionResponse({
         status: 409,
@@ -137,14 +157,18 @@ async function requireSessionWallet(session = null) {
 
   return {
     accountId: session.accountId,
-    wallet,
+    wallet: walletRes.wallet,
+    isL1: walletRes.isL1,
+    networkMode: walletRes.networkMode,
+    chainId: walletRes.chainId,
+    l1Wallet: walletRes.l1Wallet,
   };
 }
 
 
 
-async function taskRequestConfig({ payload, session }) {
-  const resolved = await requireSessionWallet(session);
+async function taskRequestConfig({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionWallet(session, { env, deps });
   if (resolved.error) return resolved.error;
   const { request, agentOrigin } = requestInputForSession(payload, session, resolved.wallet.address);
   if (!request.userDetailText) {
@@ -153,6 +177,29 @@ async function taskRequestConfig({ payload, session }) {
       error: "task_request_detail_required",
       message: "Task requests need detail text.",
       actionRequired: "Describe the work you want generated before publishing the task request.",
+    });
+  }
+
+  if (resolved.isL1) {
+    const l1Config = buildL1TaskConfigFields({ resolved, kind: "TASK", schemaName: "pf.task.request.v1", env });
+    if (l1Config.error) return actionResponse(l1Config.error);
+    const requestBundle = buildMinimalTaskRequestBundle({
+      accountId: resolved.accountId,
+      walletAddress: resolved.wallet.address,
+      request,
+    });
+    return okResponse({
+      phase: "config",
+      requestId: request.requestId,
+      bundleId: request.bundleId,
+      requestText: request.requestText,
+      userDetailText: request.userDetailText,
+      requestedTaskKind: request.requestedTaskKind,
+      source: request.source,
+      sourceConversationTitle: request.sourceConversationTitle,
+      requestBundle,
+      requestBundleDigest: `sha256:${sha256(JSON.stringify(requestBundle))}`,
+      ...l1Config.fields,
     });
   }
 
@@ -270,10 +317,47 @@ async function pinEncryptedPayload({ payload, encryptedPayload, schema, contentK
   return { pin, tasknodeEncryptionKey };
 }
 
-async function prepareRequestBundle({ payload, session }) {
-  const resolved = await requireSessionWallet(session);
+async function prepareRequestBundle({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionWallet(session, { env, deps });
   if (resolved.error) return resolved.error;
   const { request } = requestInputForSession(payload, session, resolved.wallet.address);
+  if (resolved.isL1) {
+    const requestBundle = payload?.requestBundle || buildMinimalTaskRequestBundle({
+      accountId: resolved.accountId,
+      walletAddress: resolved.wallet.address,
+      request,
+    });
+    const prepared = await prepareOrAnchorTaskPqPayload({
+      payload,
+      resolved,
+      schemaName: "pf.task.request_bundle.v1",
+      kind: "TASK",
+      contextId: request.bundleId,
+      plaintextPayload: { schema: "pf.task.request_bundle.v1", request_id: request.requestId, bundle_id: request.bundleId, bundle: requestBundle },
+      env,
+      pinBlockImpl: deps.pinBlockImpl || null,
+      signer: deps.l1Signer || null,
+      allowUnpinnedLocal: Boolean(deps.allowUnpinnedLocal),
+    });
+    if (!prepared.ok) return actionResponse(prepared);
+    return okResponse({
+      phase: "bundle_prepared",
+      protocol: "pf.msg.v1",
+      pointerFormat: "v5",
+      networkMode: resolved.networkMode,
+      chainId: resolved.chainId,
+      requestId: request.requestId,
+      bundleId: request.bundleId,
+      bundleCid: prepared.anchored.cid,
+      bundleDigest: `sha256:${prepared.anchored.sha256}`,
+      payloadSha256: prepared.anchored.sha256,
+      sizeBytes: prepared.anchored.sizeBytes,
+      cekCommitmentHex: prepared.anchored.cekCommitmentHex,
+      pointer: prepared.anchored.pointer,
+      memo: prepared.l1Anchor.memo,
+      l1Anchor: prepared.l1Anchor,
+    });
+  }
   const pinned = await pinEncryptedPayload({
     payload: { accountId: resolved.accountId, walletAddress: resolved.wallet.address },
     encryptedPayload: payload?.encryptedBundlePayload,
@@ -293,10 +377,54 @@ async function prepareRequestBundle({ payload, session }) {
   });
 }
 
-async function prepareRequestEvent({ payload, session }) {
-  const resolved = await requireSessionWallet(session);
+async function prepareRequestEvent({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionWallet(session, { env, deps });
   if (resolved.error) return resolved.error;
   const { request } = requestInputForSession(payload, session, resolved.wallet.address);
+  if (resolved.isL1) {
+    const prepared = await prepareOrAnchorTaskPqPayload({
+      payload,
+      resolved,
+      schemaName: "pf.task.request.v1",
+      kind: "TASK",
+      contextId: request.requestId,
+      plaintextPayload: {
+        schema: "pf.task.request.v1",
+        protocol: "pf.msg.v1",
+        chain_id: resolved.chainId,
+        request_id: request.requestId,
+        bundle_id: request.bundleId,
+        subject_wallet: resolved.wallet.address,
+        request_text: request.requestText,
+        user_detail_text: request.userDetailText,
+        requested_task_kind: request.requestedTaskKind,
+        created_at: new Date().toISOString(),
+      },
+      env,
+      pinBlockImpl: deps.pinBlockImpl || null,
+      signer: deps.l1Signer || null,
+      allowUnpinnedLocal: Boolean(deps.allowUnpinnedLocal),
+    });
+    if (!prepared.ok) return actionResponse(prepared);
+    return okResponse({
+      phase: "prepared",
+      protocol: "pf.msg.v1",
+      pointerFormat: "v5",
+      networkMode: resolved.networkMode,
+      chainId: resolved.chainId,
+      message: "Task request sealed as postfiat.message.v1 with pf.ptr v5 metadata.",
+      requestId: request.requestId,
+      bundleId: request.bundleId,
+      cid: prepared.anchored.cid,
+      eventCid: prepared.anchored.cid,
+      payloadSha256: prepared.anchored.sha256,
+      sizeBytes: prepared.anchored.sizeBytes,
+      cekCommitmentHex: prepared.anchored.cekCommitmentHex,
+      pointer: prepared.anchored.pointer,
+      memo: prepared.l1Anchor.memo,
+      l1Anchor: prepared.l1Anchor,
+    });
+  }
   const encryptedPayload = payload?.encryptedEventPayload || payload?.encryptedPayload || payload?.encrypted_payload;
   const pinned = await pinEncryptedPayload({
     payload: { accountId: resolved.accountId, walletAddress: resolved.wallet.address },
@@ -363,8 +491,8 @@ async function bestEffortRefreshTaskRequest({ accountId, walletAddress }) {
   }
 }
 
-async function submitTaskRequest({ payload, session }) {
-  const resolved = await requireSessionWallet(session);
+async function submitTaskRequest({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionWallet(session, { env, deps });
   if (resolved.error) return resolved.error;
   const { request, agentOrigin } = requestInputForSession(payload, session, resolved.wallet.address);
 
@@ -374,9 +502,64 @@ async function submitTaskRequest({ payload, session }) {
     actionRequired: "Use the board task assignment API for Network Tasks.",
   });
 
-  if (offchainTaskLifecycleEnabled() && !offchainTaskLifecycleDualWriteEnabled() &&
-      await getOwnedTaskRequest({ accountId: resolved.accountId, requestId: request.requestId })) {
-    return recordDirectTaskRequest({ resolved, request, agentOrigin });
+  const getOwnedFn = deps.getOwnedTaskRequestFn || getOwnedTaskRequest;
+  const scheduleFn = deps.scheduleTaskGenerationQueueFn || scheduleTaskGenerationQueue;
+  const directLane = resolved.isL1 || (offchainTaskLifecycleEnabled(env) && !offchainTaskLifecycleDualWriteEnabled(env));
+  const existingRequest = await getOwnedFn({ accountId: resolved.accountId, requestId: request.requestId }).catch(() => null);
+  if (existingRequest) {
+    const storedMode = existingRequest.metadata?.networkMode || "";
+    if (storedMode && storedMode !== resolved.networkMode) {
+      return actionResponse({
+        status: 409,
+        error: "task_request_network_mode_mismatch",
+        message: "This task request ID already exists on a different network mode.",
+        actionRequired: "Start a new task request with a fresh request ID.",
+      });
+    }
+    if (directLane) {
+      const existingAnchor = existingRequest.metadata?.l1Anchor || null;
+      const generationScheduled = existingRequest.status === "queued"
+        ? scheduleFn({ delayMs: 250, limit: 3, reason: "task_request_replayed" })
+        : { scheduled: false, reason: "task_request_already_progressed" };
+      return okResponse({
+        phase: "submitted",
+        message: existingAnchor
+          ? "Task request already recorded in Task Node (pf.msg.v1 / pf.ptr v5)."
+          : "Task request already recorded in Task Node.",
+        ...(existingAnchor
+          ? {
+              protocol: "pf.msg.v1",
+              pointerFormat: "v5",
+              networkMode: existingRequest.metadata?.networkMode || resolved.networkMode,
+              chainId: existingRequest.metadata?.chainId || resolved.chainId,
+              anchorState: existingAnchor.anchorState || "pending_anchor",
+              pinStatus: existingAnchor.pinStatus || (existingAnchor.pinned ? "pinned" : "pending_pin"),
+              pointer: existingAnchor.pointer,
+              memo: existingAnchor.memo,
+              l1Anchor: existingAnchor,
+            }
+          : {}),
+        requestId: existingRequest.requestId,
+        bundleId: existingRequest.bundleId,
+        cid: existingRequest.requestEventCid,
+        bundleCid: existingRequest.requestBundleCid,
+        bundleDigest: existingRequest.metadata?.requestBundleDigest || "",
+        txHash: existingRequest.requestTxHash,
+        replayed: true,
+        visibleRequest: { ok: true, replayed: true, request: existingRequest },
+        generationScheduled,
+        refresh: {
+          ok: true,
+          source: existingAnchor ? "l1_pq_direct_write" : "direct_write",
+          reducerBypassed: true,
+        },
+        offchainLifecycle: {
+          enabled: true,
+          dualWrite: false,
+          writeSource: existingAnchor ? "l1_pq_direct_write" : "direct_write",
+        },
+      });
+    }
   }
 
   const rateGate = await enforceAgentActionRateLimit({
@@ -399,9 +582,9 @@ async function submitTaskRequest({ payload, session }) {
     };
   }
 
-  const directOffchain = offchainTaskLifecycleEnabled() && !offchainTaskLifecycleDualWriteEnabled();
+  const directOffchain = resolved.isL1 || (offchainTaskLifecycleEnabled(env) && !offchainTaskLifecycleDualWriteEnabled(env));
   if (directOffchain) {
-    return recordDirectTaskRequest({ resolved, request, agentOrigin });
+    return recordDirectTaskRequest({ resolved, request, agentOrigin, payload, env, deps });
   }
 
   const submit = await submitSignedPftTransaction({
@@ -523,17 +706,48 @@ export async function terminalTaskRequestAction(payload = {}, method = "POST", s
   }
 }
 
-async function recordDirectTaskRequest({ resolved, request, agentOrigin }) {
+async function recordDirectTaskRequest({ resolved, request, agentOrigin, payload = {}, env = process.env, deps = {} }) {
     const requestBundle = buildMinimalTaskRequestBundle({
       accountId: resolved.accountId,
       walletAddress: resolved.wallet.address,
       request,
     });
     const requestBundleDigest = taskRequestBundleDigest(requestBundle);
-    const requestBundleCid = `postgres:${request.requestId}`;
-    const requestEventCid = `postgres:${request.requestId}`;
+    let l1Anchor = null;
+    if (resolved.isL1) {
+      const prepared = await prepareOrAnchorTaskPqPayload({
+        payload,
+        resolved,
+        schemaName: "pf.task.request.v1",
+        kind: "TASK",
+        contextId: request.requestId,
+        plaintextPayload: {
+          schema: "pf.task.request.v1",
+          protocol: "pf.msg.v1",
+          chain_id: resolved.chainId,
+          request_id: request.requestId,
+          bundle_id: request.bundleId,
+          subject_wallet: resolved.wallet.address,
+          request_text: request.requestText,
+          user_detail_text: request.userDetailText,
+          requested_task_kind: request.requestedTaskKind,
+          bundle_digest: requestBundleDigest,
+          created_at: new Date().toISOString(),
+        },
+        env,
+        pinBlockImpl: deps.pinBlockImpl || null,
+        signer: deps.l1Signer || null,
+        allowUnpinnedLocal: true,
+      });
+      if (!prepared.ok) return actionResponse(prepared);
+      l1Anchor = prepared.l1Anchor;
+    }
+    const requestBundleCid = safeText(payload?.bundleCid, 240) || `postgres:${request.requestId}`;
+    const requestEventCid = l1Anchor?.cid || `postgres:${request.requestId}`;
     const txHash = `offchain:${request.requestId}`;
-    const visibleRequest = await upsertTaskRequest({
+    const upsertFn = deps.upsertTaskRequestFn || upsertTaskRequest;
+    const scheduleFn = deps.scheduleTaskGenerationQueueFn || scheduleTaskGenerationQueue;
+    const visibleRequest = await upsertFn({
       requestId: request.requestId,
       bundleId: request.bundleId,
       accountId: resolved.accountId,
@@ -556,14 +770,29 @@ async function recordDirectTaskRequest({ resolved, request, agentOrigin }) {
         ...agentDisclosureMetadata(agentOrigin),
         requestBundle,
         requestBundleDigest,
+        ...(l1Anchor ? { protocol: "pf.msg.v1", pointerFormat: "v5", networkMode: resolved.networkMode, chainId: resolved.chainId, l1Anchor } : {}),
         offchainLifecycle: {
           enabled: true,
           dualWrite: false,
-          writeSource: "direct_write",
+          writeSource: l1Anchor ? "l1_pq_direct_write" : "direct_write",
         },
       },
     });
     if (!visibleRequest.ok) throw new Error("task_request_not_persisted");
+    if (visibleRequest.replayed) {
+      const winningMode = visibleRequest.request?.metadata?.networkMode || "";
+      if (winningMode && winningMode !== resolved.networkMode) {
+        return actionResponse({
+          status: 409,
+          error: "task_request_network_mode_mismatch",
+          message: "This task request ID was recorded on a different network mode.",
+          actionRequired: "Start a new task request with a fresh request ID.",
+        });
+      }
+    }
+    const persistedAnchor = visibleRequest.replayed
+      ? (visibleRequest.request?.metadata?.l1Anchor || null)
+      : (visibleRequest.request?.metadata?.l1Anchor || l1Anchor);
     if (request.conversationId && !visibleRequest.replayed) {
       await taskRequestIntentStart({
         ...request, accountId: resolved.accountId, requestEventCid, requestBundleCid, txHash,
@@ -572,12 +801,12 @@ async function recordDirectTaskRequest({ resolved, request, agentOrigin }) {
     }
     if (agentOrigin) await recordAgentActionJournal({
       agentOrigin, action: "task_request", status: "recorded", outcomeStatus: "submitted",
-      accountId: resolved.accountId, requestId: request.requestId, cid: requestEventCid, txHash,
-      metadata: { requestedTaskKind: request.requestedTaskKind, writeSource: "direct_write" },
-      idempotencyKey: `agent_task_request:${resolved.accountId}:${request.requestId}:${txHash}`,
+      accountId: resolved.accountId, requestId: request.requestId, cid: visibleRequest.request.requestEventCid, txHash: visibleRequest.request.requestTxHash,
+      metadata: { requestedTaskKind: request.requestedTaskKind, writeSource: persistedAnchor ? "l1_pq_direct_write" : "direct_write" },
+      idempotencyKey: `agent_task_request:${resolved.accountId}:${request.requestId}:${visibleRequest.request.requestTxHash}`,
     });
     const generationScheduled = visibleRequest?.ok
-      ? scheduleTaskGenerationQueue({
+      ? scheduleFn({
           delayMs: 250,
           limit: 3,
           reason: "task_request_recorded",
@@ -586,7 +815,18 @@ async function recordDirectTaskRequest({ resolved, request, agentOrigin }) {
 
     return okResponse({
       phase: "submitted",
-      message: "Task request recorded in Task Node.",
+      message: persistedAnchor ? "Task request recorded in Task Node (pf.msg.v1 / pf.ptr v5)." : "Task request recorded in Task Node.",
+      ...(persistedAnchor ? {
+        protocol: "pf.msg.v1",
+        pointerFormat: "v5",
+        networkMode: visibleRequest.request.metadata?.networkMode || resolved.networkMode,
+        chainId: visibleRequest.request.metadata?.chainId || resolved.chainId,
+        anchorState: persistedAnchor.anchorState || "pending_anchor",
+        pinStatus: persistedAnchor.pinStatus || (persistedAnchor.pinned ? "pinned" : "pending_pin"),
+        pointer: persistedAnchor.pointer,
+        memo: persistedAnchor.memo,
+        l1Anchor: persistedAnchor,
+      } : {}),
       requestId: visibleRequest.request.requestId,
       bundleId: visibleRequest.request.bundleId,
       cid: visibleRequest.request.requestEventCid,
@@ -598,18 +838,20 @@ async function recordDirectTaskRequest({ resolved, request, agentOrigin }) {
       generationScheduled,
       refresh: {
         ok: true,
-        source: "direct_write",
+        source: persistedAnchor ? "l1_pq_direct_write" : "direct_write",
         reducerBypassed: true,
       },
       offchainLifecycle: {
         enabled: true,
         dualWrite: false,
-        writeSource: "direct_write",
+        writeSource: persistedAnchor ? "l1_pq_direct_write" : "direct_write",
       },
     });
 }
 
-export async function taskRequestAction(payload = {}, method = "POST", session = null) {
+export async function taskRequestAction(payload = {}, method = "POST", session = null, options = {}) {
+  const env = options?.env || process.env;
+  const deps = options?.deps || {};
   if (method !== "POST") {
     return actionResponse({
       status: 405,
@@ -633,10 +875,10 @@ export async function taskRequestAction(payload = {}, method = "POST", session =
       scheduleTaskGenerationQueue({ reason: "user_retry" });
       return okResponse({ requestId: request.requestId, request });
     }
-    if (phase === "prepare_bundle") return await prepareRequestBundle({ payload, session });
-    if (phase === "prepare" || phase === "prepare_event") return await prepareRequestEvent({ payload, session });
-    if (phase === "submit") return await submitTaskRequest({ payload, session });
-    return await taskRequestConfig({ payload, session });
+    if (phase === "prepare_bundle") return await prepareRequestBundle({ payload, session, env, deps });
+    if (phase === "prepare" || phase === "prepare_event") return await prepareRequestEvent({ payload, session, env, deps });
+    if (phase === "submit") return await submitTaskRequest({ payload, session, env, deps });
+    return await taskRequestConfig({ payload, session, env, deps });
   } catch (error) {
     return actionResponse({
       status: error?.status || 502,

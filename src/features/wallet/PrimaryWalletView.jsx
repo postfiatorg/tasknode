@@ -23,10 +23,10 @@ export default function PrimaryWalletView({
   if (showLegacy) {
     return (
       <div className="l1-legacy-wrap">
-        <div className="l1-legacy-bar" role="region" aria-label="Legacy XRPL wallet notice">
+        <div className="l1-legacy-bar" role="region" aria-label="Current-chain wallet notice">
           <span>
             <History size={14} aria-hidden />
-            <strong>Legacy XRPL wallet</strong> — read-only <code>r…</code> lookup &amp; ZOZ NFT migration.
+            <strong>Current-chain wallet</strong> — your <code>r…</code> wallet on <code>postfiatd</code>. It works as before.
           </span>
           <button type="button" className="l1-btn is-sm is-primary" onClick={() => setShowLegacy(false)}>
             <ArrowLeft size={14} aria-hidden />

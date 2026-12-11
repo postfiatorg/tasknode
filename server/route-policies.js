@@ -143,6 +143,7 @@ export const apiRoutePolicies = [
   { id: "auth_accounts_remove", path: "/api/auth/accounts/remove", methods: ["POST"], auth: "session", rateLimit: { limit: 20, windowMs: tenMinutes }, body: requestBodies.accountTargetBody },
   { id: "auth_logout_all", path: "/api/auth/logout-all", methods: ["POST"], auth: "optional", rateLimit: { limit: 10, windowMs: tenMinutes }, body: requestBodies.emptyRequestBody },
   { id: "account_password_status", path: "/api/account/password", methods: ["GET"], auth: "session" },
+  { id: "account_network_mode", path: "/api/account/network-mode", methods: ["GET", "PUT"], auth: "session", rateLimit: { limit: 60, windowMs: tenMinutes }, body: bodyPolicy(4096, { allowUnknown: false, required: ["mode"], properties: { mode: { type: "string", enum: ["legacy", "l1_testnet_1"] }, expectedAccountId: { type: "string", minLength: 1, maxLength: 180 } } }) },
   {
     id: "account_password_enable_start",
     path: "/api/account/password/enable/start",

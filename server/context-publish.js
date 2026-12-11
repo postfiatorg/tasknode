@@ -17,6 +17,10 @@ import {
   resolveTasknodeServiceXWingIdentity,
   verifyContextPqRawEnvelopeUpload,
 } from "./l1/context-pq.js";
+import {
+  NETWORK_MODES,
+  getAccountNetworkModeRecord,
+} from "./l1/account-network-mode.js";
 import { POINTER_FLAG, isHexString } from "./l1/message-protocol.js";
 
 const ACTION_ID = "ink_manifest";
@@ -342,18 +346,19 @@ async function resolveSessionContextTransport(session, env = process.env) {
   }
 
   const chainId = configuredPqChainId(env);
-  const l1Only = isTasknodeL1Only(env);
-  const l1Wallet = await getLinkedL1Wallet({ accountId: session.accountId, chainId });
-  if (l1Wallet?.status === "linked" && l1Wallet.l1Address && l1Wallet.xwingPubkeyHex) {
-    return {
-      mode: "pq_l1",
-      chainId,
-      accountId: session.accountId,
-      l1Wallet,
-      wallet: { address: l1Wallet.l1Address },
-    };
-  }
-  if (l1Only) {
+  const modeRecord = await getAccountNetworkModeRecord(session.accountId, { env });
+  const accountOnL1 = modeRecord.mode === NETWORK_MODES.L1_TESTNET_1;
+  if (accountOnL1) {
+    const l1Wallet = await getLinkedL1Wallet({ accountId: session.accountId, chainId });
+    if (l1Wallet?.status === "linked" && l1Wallet.l1Address && l1Wallet.xwingPubkeyHex) {
+      return {
+        mode: "pq_l1",
+        chainId,
+        accountId: session.accountId,
+        l1Wallet,
+        wallet: { address: l1Wallet.l1Address },
+      };
+    }
     return {
       error: actionResponse({
         status: 409,

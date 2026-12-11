@@ -117,11 +117,49 @@ export function l1FastPayOrderExplorerUrl(
   return `${templated.out}/l1/${encodedChain}/fastpay/orders/${encodedHash}`;
 }
 
-// Legacy XRPL / postfiatd transaction explorer helper preserved for read-only historical rows.
-export function transactionExplorerHref(txHash = "", explorerBase = "") {
+export function explorerBaseForNetworkMode({
+  networkMode = "legacy",
+  pftlExplorerUrl = "",
+  l1ExplorerUrl = "",
+  chainId = L1_OPTION_D_CHAIN_ID,
+} = {}) {
+  if (String(networkMode || "").trim().toLowerCase() === "l1_testnet_1") {
+    const cleanChain = String(chainId || L1_OPTION_D_CHAIN_ID).trim() || L1_OPTION_D_CHAIN_ID;
+    const base = resolveL1ExplorerBase(l1ExplorerUrl);
+    if (!base) return "";
+    if (base.includes("/l1/") || base.includes("{")) return base;
+    return `${base}/l1/${encodeURIComponent(cleanChain)}`;
+  }
+  return String(pftlExplorerUrl || "").trim();
+}
+
+function parseL1BaseAndChain(explorerBase = "", fallbackChainId = L1_OPTION_D_CHAIN_ID) {
+  const clean = trimTrailingSlashes(explorerBase);
+  const match = clean.match(/^(https?:\/\/[^/]+)\/l1\/([^/]+)$/);
+  if (match) return { rootBase: match[1], chainId: decodeURIComponent(match[2]) };
+  return { rootBase: clean, chainId: fallbackChainId };
+}
+
+// Routes Option D postfiat-testnet-1 links when in l1_testnet_1 mode (or given an
+// /l1/ explorer base) while preserving legacy XRPL / postfiatd links untouched.
+export function transactionExplorerHref(txHash = "", explorerBase = "", options = {}) {
   const hash = String(txHash || "").trim();
   const base = String(explorerBase || "").trim();
-  if (!hash || !base) return "";
+  if (!hash) return "";
+  const isL1Mode =
+    String(options?.networkMode || "").trim().toLowerCase() === "l1_testnet_1" ||
+    base.includes("/l1/");
+  if (isL1Mode) {
+    const clean = hash.toLowerCase();
+    if (!isL1HexDigest(clean)) return "";
+    const { rootBase, chainId } = parseL1BaseAndChain(
+      options?.l1ExplorerBase || base || DEFAULT_L1_EXPLORER_URL,
+      options?.chainId || L1_OPTION_D_CHAIN_ID
+    );
+    const kind = clean.length === 96 ? "fastpay/orders" : "tx";
+    return `${rootBase}/l1/${encodeURIComponent(chainId)}/${kind}/${clean}`;
+  }
+  if (!base) return "";
   const encoded = encodeURIComponent(hash);
   if (base.includes("{txHash}")) return base.replace("{txHash}", encoded);
   if (base.includes("{tx}")) return base.replace("{tx}", encoded);

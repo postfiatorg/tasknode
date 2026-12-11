@@ -452,7 +452,7 @@ function fastpayDomainFromEnv(env = process.env, chainId = DEFAULT_FASTPAY_CHAIN
 }
 
 export function createConfiguredFastPayDriver(env = process.env, db = null, overrides = {}) {
-  if (!overrides.forceEnabled && !isFastPayPayoutsEnabled(env)) {
+  if (!overrides.forceEnabled && !isFastPayPayoutsEnabled(env) && env?.TASKNODE_L1_ENABLED !== "true") {
     return null;
   }
   const payoutSigner = overrides.payoutSigner || loadFastPayPayoutSignerFromEnv(env);

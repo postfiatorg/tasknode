@@ -19,14 +19,14 @@ export function resolveDailyAirdropFastPayDriver({ fastpayDriver = undefined, en
   return createConfiguredFastPayDriver(env);
 }
 
-export function shouldUseDailyAirdropFastPay({ recipientWallet = "", fastpayDriver = null, env = process.env } = {}) {
-  if (isL1OnlyMode(env)) return true;
+export function shouldUseDailyAirdropFastPay({ recipientWallet = "", fastpayDriver = null, accountOnL1 = false, env = process.env } = {}) {
+  if (isL1OnlyMode(env) || accountOnL1) return true;
   if (!isFastPayPayoutsEnabled(env) || !fastpayDriver) return false;
   return isL1Address(recipientWallet);
 }
 
-export function isFastPayAirdropRow(row = {}, env = process.env) {
-  if (isL1OnlyMode(env)) return true;
+export function isFastPayAirdropRow(row = {}, env = process.env, { accountOnL1 = false } = {}) {
+  if (isL1OnlyMode(env) || accountOnL1) return true;
   if (isL1Address(row.recipient_wallet) || isL1Address(row.source_wallet)) return true;
   const candidateHash = safeText(row.signed_tx_hash || row.tx_hash, 128).toLowerCase();
   return isLowerHexOfLength(candidateHash, 96);
@@ -47,6 +47,7 @@ export async function issueDailyAirdropViaFastPay({
   sha256,
   getLinkedL1WalletFn,
   findLinkedL1WalletOwnerFn,
+  accountOnL1 = false,
 } = {}) {
   if (!fastpayDriver) {
     const error = new Error("daily_airdrop_fastpay_driver_required");
@@ -69,8 +70,12 @@ export async function issueDailyAirdropViaFastPay({
     ...(findLinkedL1WalletOwnerFn ? { findLinkedL1WalletOwnerFn } : {}),
   });
   if (!isL1Address(recipient.recipientAccount)) {
-    const error = new Error("daily_airdrop_fastpay_recipient_invalid");
-    error.submissionAttempted = false;
+    const error = Object.assign(new Error("daily_airdrop_l1_wallet_required"), {
+      code: "daily_airdrop_l1_wallet_required",
+      status: 409,
+      submissionAttempted: false,
+      actionRequired: "Link an Option D postfiat-testnet-1 wallet in the Wallet tab before receiving L1 daily airdrops.",
+    });
     throw error;
   }
   const payloadDigest = `sha256:${sha256(payload)}`;
@@ -84,6 +89,7 @@ export async function issueDailyAirdropViaFastPay({
     serviceXWingPublicKey: recipient.serviceXWingPublicKey,
     amountAtoms,
     summary: safeText(claim.run.what_raised_today || "Post Fiat daily airdrop payout", 500),
+    allowPerAccountOptIn: Boolean(accountOnL1),
     onPrepared: async ({ orderHash, cid }) => {
       await markIssuanceSubmitting({
         issuanceId: claim.issuance.id,

@@ -41,6 +41,7 @@ import { listTaskState } from "./repositories/tasks.js";
 import { scheduleLinkedWalletTaskProjectionRefresh } from "./task-projection-refresh.js";
 import { expertAccessFromTaskState } from "./expert-badge.js";
 import { chatResearchAccess } from "./chat-research-provider.js";
+import { getAccountNetworkModeSnapshot, NETWORK_MODES } from "./l1/account-network-mode.js";
 
 const signedOutUsageSummary = Object.freeze({
   currentSpendUsd: 0,
@@ -487,6 +488,7 @@ export async function appState(session = null, { refreshTaskProjection = false }
     contextDocument,
     researchAccess,
     validatorMembership,
+    networkMode,
   ] = await Promise.all([
     timed("readiness", () => readiness({ creditWaitMs: 0 }), () => ({
       wallet: {
@@ -526,11 +528,23 @@ export async function appState(session = null, { refreshTaskProjection = false }
     ),
     timed("deep_research_access", () => chatResearchAccess({ accountId }), () => ({ available: false, provider: "goodalexander", atCost: true })),
     accountId ? timed("validator_membership", () => publicValidatorBindingsByAccount([accountId]), () => new Map()) : new Map(),
+    timed("network_mode", () => getAccountNetworkModeSnapshot(accountId), () => ({
+      ok: true,
+      available: false,
+      forcedL1Only: false,
+      mode: NETWORK_MODES.LEGACY,
+      chainId: "postfiatd",
+      l1ChainId: "postfiat-testnet-1",
+      l1WalletLinked: false,
+      l1Address: null,
+    })),
   ]);
 
   const creditedUsdcUsd = Number(ethDepositAccount?.creditedBalances?.USDC?.amount || 0);
   const walletLinked = linkedWallet.status === "linked" && Boolean(linkedWallet.address);
   const walletAddress = walletLinked ? linkedWallet.address : "";
+  const isL1NetworkMode = networkMode?.mode === NETWORK_MODES.L1_TESTNET_1;
+  const activeTaskWalletAddress = isL1NetworkMode ? (networkMode?.l1Address || "") : walletAddress;
 
   // Phase 2: everything that depends on the linked wallet.
   const [initiationGift, usdcTopUpGrantStatus, tasks, contextHistory] = await Promise.all([
@@ -554,7 +568,7 @@ export async function appState(session = null, { refreshTaskProjection = false }
       "task_state",
       () => listTaskState({
         accountId,
-        walletAddress,
+        walletAddress: activeTaskWalletAddress,
       }),
       () => ({
         outstanding: [],
@@ -566,7 +580,7 @@ export async function appState(session = null, { refreshTaskProjection = false }
           sync: {
             source: "task_requests",
             status: "database_error",
-            walletAddress,
+            walletAddress: activeTaskWalletAddress,
             requestCount: 0,
             lastUpdatedAt: null,
           },
@@ -582,7 +596,7 @@ export async function appState(session = null, { refreshTaskProjection = false }
         sync: {
           source: "task_projections",
           status: "database_error",
-          walletAddress: walletLinked ? linkedWallet.address : null,
+          walletAddress: activeTaskWalletAddress || null,
           projectionCount: 0,
           lastSyncedAt: null,
           requiresRefresh: true,
@@ -596,11 +610,11 @@ export async function appState(session = null, { refreshTaskProjection = false }
     ),
     timed(
       "context_history",
-      () => getContextHistory({ accountId, walletAddress }),
-      () => fallbackContextHistory({ accountId, walletAddress })
+      () => getContextHistory({ accountId, walletAddress: activeTaskWalletAddress }),
+      () => fallbackContextHistory({ accountId, walletAddress: activeTaskWalletAddress })
     ),
   ]);
-  if (refreshTaskProjection && walletLinked && tasks?.sync?.forceProjectionRefresh) {
+  if (refreshTaskProjection && !isL1NetworkMode && walletLinked && tasks?.sync?.forceProjectionRefresh) {
     scheduleLinkedWalletTaskProjectionRefresh({
       accountId,
       walletAddress: linkedWallet.address,
@@ -636,6 +650,7 @@ export async function appState(session = null, { refreshTaskProjection = false }
 
   return {
     generatedAt: new Date().toISOString(),
+    networkMode,
     session: { ...sessionState(session, providers, runtimeReadiness, linkedWallet, identityProfile),
       validator: { bindings: validatorMembership.get(accountId) || [] } },
     chat: {

@@ -32,10 +32,26 @@ import {
   publicationLockPublishedRef,
   releaseReviewPublicationLock,
 } from "./task-review-publication.js";
+import { isAccountOnL1Network } from "./l1/account-network-mode.js";
+import { configuredPqChainId } from "./l1/context-pq.js";
+import { isOptionDAddress } from "./l1/message-protocol.js";
+import {
+  buildL1TaskAnchorMetadata,
+  resolveTasknodeL1AuthoritySigner,
+  sealAndAnchorTaskPayloadPq,
+} from "./l1/task-lifecycle-pq.js";
 
-export async function processSubmittedTask(row, { logger = console } = {}) {
+export async function processSubmittedTask(row, { logger = console, env = process.env, deps = {} } = {}) {
   const workerName = "verification_request";
-  const authorityWallet = walletFromSeed(authoritySeed(), "task_authority_seed_missing");
+  const accountOnL1 = isOptionDAddress(row.subject_wallet)
+    || await isAccountOnL1Network(row.account_id, { env, getAccountNetworkModeFn: deps.getAccountNetworkModeFn });
+  const l1AuthoritySigner = accountOnL1 ? (deps.l1Signer || resolveTasknodeL1AuthoritySigner(env)) : null;
+  if (accountOnL1 && !l1AuthoritySigner) {
+    throw new Error("task_pq_authority_signer_missing");
+  }
+  const authorityWallet = accountOnL1
+    ? { classicAddress: l1AuthoritySigner.account, isL1: true }
+    : walletFromSeed(authoritySeed(env), "task_authority_seed_missing");
   const detail = await getTaskDetail({
     accountId: row.account_id,
     walletAddress: row.subject_wallet,
@@ -150,11 +166,12 @@ export async function processSubmittedTask(row, { logger = console } = {}) {
       verificationGenerationMetadata = verification.metadata;
     }
     const now = new Date().toISOString();
+    const l1ChainId = accountOnL1 ? configuredPqChainId(env) : "";
     const payload = {
-      schema: "pf.task.update.v1",
-      protocol: "tasknode.pftl",
+      schema: accountOnL1 ? "pf.task.verification_request.v1" : "pf.task.update.v1",
+      protocol: accountOnL1 ? "pf.msg.v1" : "tasknode.pftl",
       created_at: now,
-      chain: process.env.TASKNODE_PFTL_CHAIN_NAME || "pftl-testnet",
+      chain: accountOnL1 ? l1ChainId : (env.TASKNODE_PFTL_CHAIN_NAME || "pftl-testnet"),
       task_id: row.task_id,
       event_id: `evt_${sha256({ taskId: row.task_id, verificationRequest }).slice(0, 24)}`,
       actor_wallet: authorityWallet.classicAddress,
@@ -197,13 +214,33 @@ export async function processSubmittedTask(row, { logger = console } = {}) {
       return { ok: true, taskId: row.task_id, skipped: true, reason: "verification_request_already_indexed_before_publish" };
     }
     publicationAttempted = true;
+    let l1Anchor = null;
+    if (accountOnL1) {
+      const anchored = await sealAndAnchorTaskPayloadPq({
+        payload,
+        schemaName: "pf.task.verification_request.v1",
+        kind: "TASK_UPDATE",
+        accountId: row.account_id,
+        expectedRecipientAddress: row.subject_wallet || "",
+        requireRecipientXWing: true,
+        taskId: row.task_id,
+        env,
+        signer: l1AuthoritySigner,
+        pinBlockImpl: deps.pinBlockImpl || null,
+        allowUnpinnedLocal: true,
+        ...(deps.getLinkedL1WalletFn ? { getLinkedL1WalletFn: deps.getLinkedL1WalletFn } : {}),
+      });
+      l1Anchor = buildL1TaskAnchorMetadata(anchored);
+    }
     const recorded = await directWriteReviewTransition({
       row,
       transition: "verification_requested",
-      payload,
+      payload: l1Anchor ? { ...payload, l1_anchor: l1Anchor } : payload,
+      ...(l1Anchor ? { sourceCid: l1Anchor.cid } : {}),
       metadata: {
         phase: "verification_request",
         workerName,
+        ...(l1Anchor ? { protocol: "pf.msg.v1", pointerFormat: "v5", l1Anchor } : {}),
       },
     });
     const published = directWritePublishedRef(recorded);

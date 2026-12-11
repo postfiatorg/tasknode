@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { getLinkedWallet } from "./repositories/account-wallets.js";
 import { pinContextIpfsJson } from "./context-ipfs.js";
 import {
   encryptedPayloadHasRecipient,
@@ -26,6 +25,11 @@ import {
   offchainTaskLifecycleEnabled,
   transitionForSubmissionMode,
 } from "./offchain-task-lifecycle.js";
+import {
+  buildL1TaskConfigFields,
+  prepareOrAnchorTaskPqPayload,
+  resolveTaskLifecycleWallet,
+} from "./l1/task-lifecycle-pq.js";
 
 const ACTION_ID = "task_submission";
 const TASK_POINTER_SCHEMA = 1;
@@ -71,7 +75,7 @@ function submissionSchemaForMode(mode = "") {
   return "pf.task.submission.v1";
 }
 
-async function requireSessionTask({ payload = {}, session = null } = {}) {
+async function requireSessionTask({ payload = {}, session = null, env = process.env, deps = {} } = {}) {
   if (!session?.accountId) {
     return {
       error: submissionResponse({
@@ -83,8 +87,24 @@ async function requireSessionTask({ payload = {}, session = null } = {}) {
     };
   }
 
-  const wallet = await getLinkedWallet({ accountId: session.accountId });
-  if (wallet.status !== "linked" || !wallet.address) {
+  const walletRes = await resolveTaskLifecycleWallet({
+    accountId: session.accountId,
+    env,
+    ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
+    ...(deps.getLinkedL1WalletFn ? { getLinkedL1WalletFn: deps.getLinkedL1WalletFn } : {}),
+    ...(deps.getLinkedWalletFn ? { getLinkedWalletFn: deps.getLinkedWalletFn } : {}),
+  });
+  if (!walletRes.ok) {
+    if (walletRes.isL1) {
+      return {
+        error: submissionResponse({
+          status: 409,
+          error: walletRes.errorCode || "task_l1_wallet_required",
+          message: walletRes.message,
+          actionRequired: walletRes.actionRequired,
+        }),
+      };
+    }
     return {
       error: submissionResponse({
         status: 409,
@@ -94,6 +114,7 @@ async function requireSessionTask({ payload = {}, session = null } = {}) {
       }),
     };
   }
+  const wallet = walletRes.wallet;
 
   const taskId = safeText(payload?.taskId || payload?.task_id, 180);
   if (!taskId) {
@@ -107,7 +128,8 @@ async function requireSessionTask({ payload = {}, session = null } = {}) {
     };
   }
 
-  const taskResult = await query(
+  const queryFn = deps.queryFn || query;
+  const taskResult = await queryFn(
     `
       SELECT task_id, account_id, subject_wallet, authority_wallet, allocation_wallet, request_id, status, title, description,
              task_kind, reward_offer_pft,
@@ -136,11 +158,15 @@ async function requireSessionTask({ payload = {}, session = null } = {}) {
     accountId: session.accountId,
     wallet,
     task,
+    isL1: walletRes.isL1,
+    networkMode: walletRes.networkMode,
+    chainId: walletRes.chainId,
+    l1Wallet: walletRes.l1Wallet,
   };
 }
 
-async function processTaskSubmissionEvidence({ payload, session }) {
-  const resolved = await requireSessionTask({ payload, session });
+async function processTaskSubmissionEvidence({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionTask({ payload, session, env, deps });
   if (resolved.error) return resolved.error;
   const allowed = validateSubmissionAllowed(resolved.task);
   if (allowed.error) return allowed.error;
@@ -219,13 +245,33 @@ async function guardAgentSubmission({ payload, session, resolved, mode }) {
   return { agentOrigin, action };
 }
 
-async function taskSubmissionConfig({ payload, session }) {
-  const resolved = await requireSessionTask({ payload, session });
+async function taskSubmissionConfig({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionTask({ payload, session, env, deps });
   if (resolved.error) return resolved.error;
   const allowed = validateSubmissionAllowed(resolved.task);
   if (allowed.error) return allowed.error;
   const agentGate = await guardAgentSubmission({ payload, session, resolved, mode: allowed.mode });
   if (agentGate.error) return agentGate.error;
+
+  const schema = submissionSchemaForMode(allowed.mode);
+  if (resolved.isL1) {
+    const l1Config = buildL1TaskConfigFields({ resolved, kind: "TASK_SUBMISSION", schemaName: schema, env });
+    if (l1Config.error) return submissionResponse(l1Config.error);
+    return okResponse({
+      phase: "config",
+      taskId: resolved.task.task_id,
+      status: resolved.task.status,
+      title: resolved.task.title || "",
+      submissionMode: allowed.mode,
+      schema,
+      wallets: {
+        user: resolved.wallet.address,
+        authority: resolved.task.authority_wallet || l1Config.fields.tasknodeServiceAddress || "",
+        allocation: resolved.task.allocation_wallet || "",
+      },
+      ...l1Config.fields,
+    });
+  }
 
   const offchainEnabled = offchainTaskLifecycleEnabled();
   const offchainDualWrite = offchainTaskLifecycleDualWriteEnabled();
@@ -242,7 +288,6 @@ async function taskSubmissionConfig({ payload, session }) {
     });
   }
 
-  const schema = submissionSchemaForMode(allowed.mode);
   return okResponse({
     phase: "config",
     taskId: resolved.task.task_id,
@@ -274,8 +319,8 @@ async function taskSubmissionConfig({ payload, session }) {
   });
 }
 
-async function prepareTaskSubmission({ payload, session }) {
-  const resolved = await requireSessionTask({ payload, session });
+async function prepareTaskSubmission({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionTask({ payload, session, env, deps });
   if (resolved.error) return resolved.error;
   const allowed = validateSubmissionAllowed(resolved.task);
   if (allowed.error) return allowed.error;
@@ -283,6 +328,49 @@ async function prepareTaskSubmission({ payload, session }) {
   if (agentGate.error) return agentGate.error;
 
   const schema = submissionSchemaForMode(allowed.mode);
+  if (resolved.isL1) {
+    const prepared = await prepareOrAnchorTaskPqPayload({
+      payload,
+      resolved,
+      schemaName: schema,
+      kind: "TASK_SUBMISSION",
+      taskId: resolved.task.task_id,
+      plaintextPayload: {
+        schema,
+        protocol: "pf.msg.v1",
+        chain_id: resolved.chainId,
+        task_id: resolved.task.task_id,
+        subject_wallet: resolved.wallet.address,
+        submission_mode: allowed.mode,
+        summary: safeText(payload?.summary || payload?.response || payload?.evidence || "", 4000),
+        evidence: payload?.evidence || payload?.items || null,
+        created_at: new Date().toISOString(),
+      },
+      env,
+      pinBlockImpl: deps.pinBlockImpl || null,
+      signer: deps.l1Signer || null,
+      allowUnpinnedLocal: Boolean(deps.allowUnpinnedLocal),
+    });
+    if (!prepared.ok) return submissionResponse(prepared);
+    return okResponse({
+      phase: "prepared",
+      protocol: "pf.msg.v1",
+      pointerFormat: "v5",
+      networkMode: resolved.networkMode,
+      chainId: resolved.chainId,
+      message: "Evidence sealed as postfiat.message.v1 with pf.ptr v5 metadata.",
+      taskId: resolved.task.task_id,
+      submissionMode: allowed.mode,
+      schema,
+      cid: prepared.anchored.cid,
+      payloadSha256: prepared.anchored.sha256,
+      sizeBytes: prepared.anchored.sizeBytes,
+      cekCommitmentHex: prepared.anchored.cekCommitmentHex,
+      pointer: prepared.anchored.pointer,
+      memo: prepared.l1Anchor.memo,
+      l1Anchor: prepared.l1Anchor,
+    });
+  }
   const encryptedPayload = payload?.encryptedPayload || payload?.encrypted_payload;
   if (!validateEncryptedPayload(encryptedPayload)) {
     return submissionResponse({
@@ -417,8 +505,8 @@ function scheduleBestEffortRefreshTaskProjection({ accountId, walletAddress, tas
   };
 }
 
-async function submitTaskSubmission({ payload, session }) {
-  const resolved = await requireSessionTask({ payload, session });
+async function submitTaskSubmission({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionTask({ payload, session, env, deps });
   if (resolved.error) return resolved.error;
 
   const allowed = validateSubmissionAllowed(resolved.task);
@@ -448,7 +536,7 @@ async function submitTaskSubmission({ payload, session }) {
     };
   }
 
-  if (offchainTaskLifecycleEnabled() && !offchainTaskLifecycleDualWriteEnabled()) {
+  if (resolved.isL1 || (offchainTaskLifecycleEnabled(env) && !offchainTaskLifecycleDualWriteEnabled(env))) {
     const transition = transitionForSubmissionMode(allowed.mode);
     if (!transition) {
       return submissionResponse({
@@ -462,16 +550,46 @@ async function submitTaskSubmission({ payload, session }) {
         },
       });
     }
-    const recorded = await applyOffchainTaskTransition({
+    const schema = submissionSchemaForMode(allowed.mode);
+    let l1Anchor = null;
+    if (resolved.isL1) {
+      const prepared = await prepareOrAnchorTaskPqPayload({
+        payload,
+        resolved,
+        schemaName: schema,
+        kind: "TASK_SUBMISSION",
+        taskId: resolved.task.task_id,
+        plaintextPayload: {
+          schema,
+          protocol: "pf.msg.v1",
+          chain_id: resolved.chainId,
+          task_id: resolved.task.task_id,
+          subject_wallet: resolved.wallet.address,
+          submission_mode: allowed.mode,
+          summary: safeText(payload?.summary || payload?.response || payload?.evidence || "", 4000),
+          evidence: payload?.evidence || payload?.items || null,
+          created_at: new Date().toISOString(),
+        },
+        env,
+        pinBlockImpl: deps.pinBlockImpl || null,
+        signer: deps.l1Signer || null,
+        allowUnpinnedLocal: true,
+      });
+      if (!prepared.ok) return submissionResponse(prepared);
+      l1Anchor = prepared.l1Anchor;
+    }
+    const applyFn = deps.applyOffchainTaskTransitionFn || applyOffchainTaskTransition;
+    const recorded = await applyFn({
       accountId: resolved.accountId,
       walletAddress: resolved.wallet.address,
       task: resolved.task,
       transition,
-      payload,
+      payload: l1Anchor ? { ...payload, cid: l1Anchor.cid, sourceCid: l1Anchor.cid, l1_anchor: l1Anchor } : payload,
       metadata: {
         endpoint: "POST /api/tasks/submission",
         submissionMode: allowed.mode,
-        schema: submissionSchemaForMode(allowed.mode),
+        schema,
+        ...(l1Anchor ? { protocol: "pf.msg.v1", pointerFormat: "v5", networkMode: resolved.networkMode, chainId: resolved.chainId, l1Anchor } : {}),
       },
     });
     const txHash = recorded.event.sourceTxHash;
@@ -484,31 +602,32 @@ async function submitTaskSubmission({ payload, session }) {
           accountId: resolved.accountId,
           taskId: resolved.task.task_id,
           requestId: resolved.task.request_id || "",
-          cid: recorded.event.sourceCid,
+          cid: l1Anchor?.cid || recorded.event.sourceCid,
           txHash,
           metadata: {
             phase: "submit",
             submissionMode: allowed.mode,
             previousStatus: resolved.task.status,
-            writeSource: "direct_write",
+            writeSource: l1Anchor ? "l1_pq_direct_write" : "direct_write",
           },
           idempotencyKey: `agent_task_submission:${agentGate.agentOrigin.walletAddress || resolved.accountId}:${resolved.task.task_id}:${allowed.mode}:${txHash}`,
         })
       : null;
     return okResponse({
       phase: "submitted",
-      message: "Task evidence recorded directly in Task Node.",
+      message: l1Anchor ? "Task evidence recorded on Post Fiat L1 (pf.msg.v1 / pf.ptr v5)." : "Task evidence recorded directly in Task Node.",
+      ...(l1Anchor ? { protocol: "pf.msg.v1", pointerFormat: "v5", networkMode: resolved.networkMode, chainId: resolved.chainId, pointer: l1Anchor.pointer, memo: l1Anchor.memo, l1Anchor } : {}),
       taskId: resolved.task.task_id,
-      cid: recorded.event.sourceCid,
+      cid: l1Anchor?.cid || recorded.event.sourceCid,
       txHash,
       refresh: {
         scheduled: false,
-        source: "direct_write",
+        source: l1Anchor ? "l1_pq_direct_write" : "direct_write",
         reducerBypassed: true,
       },
       offchainLifecycle: {
         enabled: true,
-        writeSource: "direct_write",
+        writeSource: l1Anchor ? "l1_pq_direct_write" : "direct_write",
         eventId: recorded.event.eventId,
         transition,
       },
@@ -600,7 +719,9 @@ async function submitTaskSubmission({ payload, session }) {
   });
 }
 
-export async function taskSubmissionAction(payload = {}, method = "POST", session = null) {
+export async function taskSubmissionAction(payload = {}, method = "POST", session = null, options = {}) {
+  const env = options?.env || process.env;
+  const deps = options?.deps || {};
   if (method !== "POST") {
     return submissionResponse({
       status: 405,
@@ -612,12 +733,12 @@ export async function taskSubmissionAction(payload = {}, method = "POST", sessio
 
   const phase = safeText(payload?.phase || "", 40).toLowerCase();
   try {
-    if (phase === "process_evidence") return await processTaskSubmissionEvidence({ payload, session });
-    if (phase === "prepare") return await prepareTaskSubmission({ payload, session });
+    if (phase === "process_evidence") return await processTaskSubmissionEvidence({ payload, session, env, deps });
+    if (phase === "prepare") return await prepareTaskSubmission({ payload, session, env, deps });
     if (phase === "submit" || payload?.signedTxBlob || payload?.signed_tx_blob) {
-      return await submitTaskSubmission({ payload, session });
+      return await submitTaskSubmission({ payload, session, env, deps });
     }
-    return await taskSubmissionConfig({ payload, session });
+    return await taskSubmissionConfig({ payload, session, env, deps });
   } catch (error) {
     const evidenceError = phase === "process_evidence" && String(error?.message || "").startsWith("evidence_");
     const evidenceMessage = String(error?.message || "").startsWith("evidence_file_type_unsupported")

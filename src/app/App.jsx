@@ -35,8 +35,9 @@ import { AGENT_CONNECT_GUIDE_URL, APP_VIEWS, BlacklistView, DirectoryView, setti
 const LoginDialog = lazy(() => import("../features/settings/AppDialogs.jsx").then((module) => ({ default: module.LoginDialog })));
 const SettingsModal = lazy(() => import("../features/settings/AppDialogs.jsx").then((module) => ({ default: module.SettingsModal })));
 const ContextView = lazy(() => import("../features/context/ContextView.jsx").then((module) => ({ default: module.ContextView })));
-const L1WalletView = lazy(() => import("../features/wallet/l1/L1WalletView.jsx"));
-const PrimaryWalletView = lazy(() => import("../features/wallet/PrimaryWalletView.jsx"));
+const L1WalletView = lazy(() => import("../features/wallet/l1/L1WalletView.jsx")), PrimaryWalletView = lazy(() => import("../features/wallet/PrimaryWalletView.jsx"));
+import { useAccountNetworkMode } from "./NetworkMode.jsx";
+const NetworkModeBanner = lazy(() => import("./NetworkModeUi.jsx").then((m) => ({ default: m.NetworkModeBanner }))), NetworkModeSwitch = lazy(() => import("./NetworkModeUi.jsx").then((m) => ({ default: m.NetworkModeSwitch })));
 const HelpView = lazy(() => import("../features/docs/DocsView").then((module) => ({ default: module.DocsView })));
 const DocsLibraryView = lazy(() => import("../features/docs-library/DocsLibraryView").then((module) => ({ default: module.DocsLibraryView })));
 const HiveView = lazy(() => import("../features/hive/HiveView").then((module) => ({ default: module.HiveView })));
@@ -193,10 +194,9 @@ export function App() {
   const profileAvatarImages = profileNftImageCandidates(profileAvatarNft);
   const profileSubtext = appStateLoading ? "Loading account" : profileSessionText(session);
   const walletAccountId = signedIn ? session?.accountId || "" : "";
-  const linkedWallet =
-    signedIn && appState?.wallet?.pftWallet?.status === "linked"
-      ? appState.wallet.pftWallet
-      : null;
+  const networkMode = useAccountNetworkMode({ accountId: walletAccountId, available: signedIn && runtimeConfig?.l1Wallet?.enabled === true, l1ChainId: runtimeConfig?.l1ChainId || "postfiat-testnet-1", bootstrap: appState?.networkMode || null, onChanged: refreshAppState });
+  const activeExplorerUrl = networkMode.isL1 ? `${(runtimeConfig?.l1ExplorerUrl || "https://explorer.postfiat.org").replace(/\/+$/, "")}/l1/${encodeURIComponent(networkMode.l1ChainId)}` : (runtimeConfig?.pftlExplorerUrl || "");
+  const linkedWallet = signedIn && appState?.wallet?.pftWallet?.status === "linked" ? appState.wallet.pftWallet : null;
   const linkedWalletAddress = linkedWallet?.address || "";
   const directOffchainTaskLifecycle = taskLifecycleDirectOffchain(runtimeConfig);
   const memberProfileAccountId = view === "profile" ? memberProfileAccountIdFromLocation(locationHash) : "";
@@ -510,12 +510,9 @@ export function App() {
     walletVaultUnlocked,
   ]);
   const openWalletSummary = useCallback(() => {
-    if (runtimeConfig?.l1Wallet?.enabled !== true && walletVaultAvailable && !walletVaultUnlocked) {
-      openWalletVaultControl();
-      return;
-    }
+    if (!networkMode.isL1 && walletVaultAvailable && !walletVaultUnlocked) { openWalletVaultControl(); return; }
     navigateToView("wallet");
-  }, [navigateToView, openWalletVaultControl, runtimeConfig?.l1Wallet?.enabled, walletVaultAvailable, walletVaultUnlocked]);
+  }, [navigateToView, networkMode.isL1, openWalletVaultControl, walletVaultAvailable, walletVaultUnlocked]);
   const startNewChat = useCallback(() => {
     setActiveChat(null);
     setChatActionMenu(null);
@@ -949,8 +946,8 @@ export function App() {
             label="Wallet"
             onClick={openWalletSummary}
             sidebarOpen={sidebarOpen}
-            tooltip={runtimeConfig?.l1Wallet?.enabled === true ? "Wallet · FastPay & L1" : `Wallet · ${vaultDisplay.label}`}
-            trailing={runtimeConfig?.l1Wallet?.enabled === true ? undefined : (
+            tooltip={networkMode.isL1 ? `Wallet · Post Fiat L1 (${networkMode.chainId})` : `Wallet · ${vaultDisplay.label}`}
+            trailing={networkMode.isL1 ? undefined : (
               <small className={`nav-vault-state is-${vaultDisplay.tone}`} title={vaultDisplay.detail}>
                 {vaultDisplay.tone === "unlocked" ? <Unlock size={10} strokeWidth={2} /> : <Lock size={10} strokeWidth={2} />}
                 {vaultDisplay.label}
@@ -1082,6 +1079,7 @@ export function App() {
           </section>
         )}
         <div className="sidebar-footer">
+          {signedIn && sidebarOpen && networkMode.available && <Suspense fallback={null}><NetworkModeSwitch available forcedL1Only={networkMode.forcedL1Only} isL1={networkMode.isL1} l1ChainId={networkMode.l1ChainId} saving={networkMode.saving} error={networkMode.error} onToggle={networkMode.toggleMode} sidebarOpen /></Suspense>}
           {sidebarOpen && (
             <button className="balance-pill" onClick={openWalletSummary} type="button">
               <span className="balance-stack">
@@ -1267,6 +1265,7 @@ export function App() {
           )}
         </header>
         {chatDeleteBanner}
+        {networkMode.isL1 && <Suspense fallback={null}><NetworkModeBanner isL1 forcedL1Only={networkMode.forcedL1Only} chainId={networkMode.chainId} l1WalletLinked={networkMode.l1WalletLinked} saving={networkMode.saving} error={networkMode.error} onSwitchToLegacy={() => networkMode.setMode("legacy")} onOpenWallet={() => navigateToView("wallet")} /></Suspense>}
         {signedIn && !accountTransitioning && <ReinstatementCard key={session.accountId} view={view} navigate={navigateToView} onResolved={refreshAppState} />}
         {loadError && <StatusBanner tone="error">{loadError}</StatusBanner>}
         {appStateLoading && <StatusBanner>Loading product state</StatusBanner>}
@@ -1314,7 +1313,7 @@ export function App() {
           )}
           {view === "hive" && (
             <Suspense fallback={<StatusBanner>Loading hive</StatusBanner>}>
-              <HiveView pftlExplorerUrl={runtimeConfig?.pftlExplorerUrl || ""} onOpenChat={() => navigateToView("hive-chat")} />
+              <HiveView pftlExplorerUrl={activeExplorerUrl} onOpenChat={() => navigateToView("hive-chat")} />
             </Suspense>
           )}
           {view === "directory" && (
@@ -1327,7 +1326,7 @@ export function App() {
           {view === "wallet" && (
             <Suspense fallback={<StatusBanner>Loading wallet</StatusBanner>}>
               <PrimaryWalletView
-                l1Enabled={runtimeConfig?.l1Wallet?.enabled === true}
+                l1Enabled={networkMode.isL1}
                 l1AccountId={signedIn && !accountTransitioning ? walletAccountId : ""}
                 isAccountCurrent={() => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId}
                 legacyProps={{
@@ -1368,7 +1367,7 @@ export function App() {
                 onProfileAvatarChange={setProfileAvatarNft}
                 onProfileIdentityChange={refreshAppState}
                 onWalletUnlock={openWalletVaultControl}
-                pftlExplorerUrl={runtimeConfig?.pftlExplorerUrl || ""}
+                pftlExplorerUrl={activeExplorerUrl}
                 profilePublic={profilePublic}
                 profileTab={profileTab}
                 session={appState?.session}
@@ -1441,7 +1440,7 @@ export function App() {
           walletSecret={walletSecretRef.current}
           walletUnlockPending={walletUnlockOpen}
           walletVault={walletVaultStatus}
-          pftlExplorerUrl={runtimeConfig?.pftlExplorerUrl || ""}
+          pftlExplorerUrl={activeExplorerUrl}
         />
       )}
       {chatSearchOpen && (

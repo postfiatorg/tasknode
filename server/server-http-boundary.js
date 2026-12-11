@@ -110,6 +110,8 @@ export function runtimeConfig() {
     environment,
     siteOrigin: process.env.VITE_SITE_ORIGIN || process.env.TASKNODE_PUBLIC_URL || "",
     pftlExplorerUrl: process.env.VITE_PFTL_EXPLORER_URL || process.env.PFTL_EXPLORER_URL || "",
+    l1ExplorerUrl: process.env.VITE_L1_EXPLORER_URL || process.env.L1_EXPLORER_URL || "",
+    l1ChainId: process.env.TASKNODE_L1_CHAIN_ID || "postfiat-testnet-1",
     pftlWssUrl: process.env.VITE_PFTL_WSS_URL || "",
     analyticsEnabled: process.env.VITE_ANALYTICS_ENABLED !== "false",
     posthogHost: process.env.VITE_POSTHOG_HOST || process.env.POSTHOG_UI_HOST || "",

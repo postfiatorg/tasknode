@@ -30,6 +30,8 @@ import {
   resolveDailyAirdropFastPayDriver,
   shouldUseDailyAirdropFastPay,
 } from "./l1/fastpay-daily-airdrop.js";
+import { isAccountOnL1Network } from "./l1/account-network-mode.js";
+import { getLinkedL1Wallet } from "./repositories/account-wallets.js";
 
 export {
   dailyAirdropIssuanceBlocksRetry,
@@ -82,10 +84,13 @@ export async function claimDailyAirdropIssuanceForPublish({
   expectedRecoveryDigest = "",
   fastpayDriver = undefined,
   env = process.env,
+  getAccountNetworkModeFn = undefined,
+  getLinkedL1WalletFn = getLinkedL1Wallet,
 } = {}) {
   const normalizedAccount = safeText(accountId, 180);
   if (!normalizedAccount) throw new Error("daily_airdrop_account_required");
   const activeFastPayDriver = resolveDailyAirdropFastPayDriver({ fastpayDriver, env });
+  const accountOnL1 = await isAccountOnL1Network(normalizedAccount, { env, getAccountNetworkModeFn });
   return transaction(async (client) => {
     const runResult = await client.query(
       `SELECT *
@@ -109,12 +114,19 @@ export async function claimDailyAirdropIssuanceForPublish({
     }
     const amountPft = Number(run.daily_airdrop_pft || 0);
     if (!Number.isFinite(amountPft) || amountPft <= 0) throw new Error("daily_airdrop_amount_not_positive");
-    const recipientWallet = safeText(
-      run.input_snapshot?.airdrop_recipient?.wallet_address || run.input_snapshot?.airdrop_recipient?.l1_address,
+    const snapshotRecipient = run.input_snapshot?.airdrop_recipient || {};
+    let recipientWallet = safeText(
+      accountOnL1
+        ? (snapshotRecipient.l1_address || snapshotRecipient.l1Address || "")
+        : (snapshotRecipient.wallet_address || snapshotRecipient.l1_address),
       120
     );
-    if (!recipientWallet) throw new Error("daily_airdrop_recipient_missing");
-    const useFastPay = shouldUseDailyAirdropFastPay({ recipientWallet, fastpayDriver: activeFastPayDriver, env });
+    if (accountOnL1 && !recipientWallet && typeof getLinkedL1WalletFn === "function") {
+      const linkedL1 = await getLinkedL1WalletFn({ accountId: normalizedAccount }).catch(() => null);
+      if (linkedL1?.status === "linked" && linkedL1.l1Address) recipientWallet = safeText(linkedL1.l1Address, 120);
+    }
+    if (!recipientWallet) throw new Error(accountOnL1 ? "daily_airdrop_l1_wallet_required" : "daily_airdrop_recipient_missing");
+    const useFastPay = shouldUseDailyAirdropFastPay({ recipientWallet, fastpayDriver: activeFastPayDriver, accountOnL1, env });
     if (useFastPay && !activeFastPayDriver) throw new Error("daily_airdrop_fastpay_driver_required");
     const rewardWallet = useFastPay
       ? { classicAddress: activeFastPayDriver.senderAccount, isFastPay: true }
@@ -141,7 +153,7 @@ export async function claimDailyAirdropIssuanceForPublish({
     const existingIssuance = existing.rows[0] || null;
     const existingStatus = normalizeDailyAirdropIssuanceStatus(existingIssuance);
     if (existingStatus === "submitted") {
-      return { run, issuance: existingIssuance, rewardWallet, alreadySubmitted: true };
+      return { run, issuance: existingIssuance, rewardWallet, useFastPay, accountOnL1, alreadySubmitted: true };
     }
     if (existingIssuance && !dailyAirdropIssuanceRetryable(existingIssuance)) {
       throw new Error(`daily_airdrop_issuance_blocked:${existingStatus || "unknown"}`);
@@ -221,7 +233,7 @@ export async function claimDailyAirdropIssuanceForPublish({
       );
     const issuance = claimed.rows[0] || null;
     if (!issuance) throw new Error("daily_airdrop_issuance_claim_failed");
-    return { run, issuance, rewardWallet, alreadySubmitted: false };
+    return { run, issuance, rewardWallet, useFastPay, accountOnL1, alreadySubmitted: false };
   });
 }
 
@@ -744,6 +756,8 @@ export async function reconcileDailyAirdropIssuance(
   if (!row) throw new Error("daily_airdrop_issuance_missing");
   const status = normalizeDailyAirdropIssuanceStatus(row);
   if (status === "submitted") return { ok: true, alreadySubmitted: true, issuance: normalizeIssuance(row) };
+  // Classify pending airdrop rows from the persisted issuance record (never the
+  // account's current toggle) so switching networks never strands an in-flight payout.
   if (isFastPayAirdropRow(row, env)) {
     return reconcileDailyAirdropViaFastPay({
       row,
@@ -892,7 +906,16 @@ export async function issueLatestDailyAirdrop({
   const submittedFn = deps.markIssuanceSubmitted || markIssuanceSubmitted;
   const failureFn = deps.markFailure || markDailyAirdropIssuancePublishFailure;
   const observabilityFn = deps.recordObservability || recordUserObservabilityEvent;
-  const claim = await claimFn({ accountId, runId, allowDryRunPromotion, expectedRecoveryDigest, fastpayDriver: activeFastPayDriver, env });
+  const claim = await claimFn({
+    accountId,
+    runId,
+    allowDryRunPromotion,
+    expectedRecoveryDigest,
+    fastpayDriver: activeFastPayDriver,
+    env,
+    ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
+    ...(deps.getLinkedL1WalletFn ? { getLinkedL1WalletFn: deps.getLinkedL1WalletFn } : {}),
+  });
   if (claim.alreadySubmitted) {
     return { ok: true, alreadySubmitted: true, runId: claim.run.id, issuance: normalizeIssuance(claim.issuance) };
   }
@@ -909,8 +932,11 @@ export async function issueLatestDailyAirdrop({
 
   let submissionAttempted = false;
   try {
+    // Use the lane committed at claim time so a concurrent preference toggle cannot
+    // split the claimed reward wallet from the execution rail.
+    const accountOnL1 = Boolean(claim.accountOnL1 ?? claim.rewardWallet?.isFastPay);
     const useFastPay = Boolean(
-      claim.rewardWallet?.isFastPay || shouldUseDailyAirdropFastPay({ recipientWallet, fastpayDriver: activeFastPayDriver, env })
+      claim.useFastPay ?? claim.rewardWallet?.isFastPay ?? shouldUseDailyAirdropFastPay({ recipientWallet, fastpayDriver: activeFastPayDriver, accountOnL1, env })
     );
     if (useFastPay) {
       return await issueDailyAirdropViaFastPay({
@@ -918,6 +944,7 @@ export async function issueLatestDailyAirdrop({
         markIssuanceSubmitting: submittingFn, markIssuanceSubmitted: submittedFn,
         recordUserObservabilityEvent: observabilityFn, pftToDrops, sha256,
         getLinkedL1WalletFn: deps.getLinkedL1WalletFn, findLinkedL1WalletOwnerFn: deps.findLinkedL1WalletOwnerFn,
+        accountOnL1,
       });
     }
     const tasknodeKey = await resolveTasknodeEncryptionKey(env, { checkOnchain: true });

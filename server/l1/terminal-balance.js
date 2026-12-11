@@ -8,6 +8,7 @@ import {
   getLinkedL1Wallet,
 } from "../repositories/account-wallets.js";
 import { localRpc } from "./read-rpc.js";
+import { NETWORK_MODES, getAccountNetworkModeRecord, normalizeNetworkMode } from "./account-network-mode.js";
 
 const PFT_ATOMS_PER_PFT = 1_000_000n;
 const FASTPAY_ASSET = "PFT";
@@ -287,6 +288,8 @@ export async function resolveTerminalBalance({
   legacyWallet = null,
   force = false,
   env = process.env,
+  networkMode = null,
+  getAccountNetworkModeFn = null,
   getLinkedL1WalletFn = getLinkedL1Wallet,
   fetchL1BalanceFn = fetchOptionDL1UnifiedBalance,
   fetchLegacyBalanceFn = null,
@@ -294,9 +297,24 @@ export async function resolveTerminalBalance({
   fetchImpl = fetch,
 } = {}) {
   const chainId = safeText(env?.TASKNODE_L1_CHAIN_ID || DEFAULT_OPTION_D_CHAIN_ID, 80) || DEFAULT_OPTION_D_CHAIN_ID;
-  const l1Only = env?.TASKNODE_L1_ONLY === "true";
+  let accountOnL1 = env?.TASKNODE_L1_ONLY === "true";
+  let explicitlyLegacy = false;
+  if (networkMode) {
+    const normalized = normalizeNetworkMode(networkMode, { fallback: null });
+    if (normalized === NETWORK_MODES.L1_TESTNET_1) accountOnL1 = true;
+    else if (normalized === NETWORK_MODES.LEGACY && !accountOnL1) explicitlyLegacy = true;
+  } else if (typeof getAccountNetworkModeFn === "function") {
+    const resolved = await getAccountNetworkModeFn(accountId, { env });
+    const normalized = normalizeNetworkMode(resolved, { fallback: null });
+    if (normalized === NETWORK_MODES.L1_TESTNET_1) accountOnL1 = true;
+    else if (normalized === NETWORK_MODES.LEGACY && !accountOnL1) explicitlyLegacy = true;
+  } else {
+    const record = await getAccountNetworkModeRecord(accountId, { env });
+    if (record.mode === NETWORK_MODES.L1_TESTNET_1) accountOnL1 = true;
+    else if (record.explicit && record.mode === NETWORK_MODES.LEGACY) explicitlyLegacy = true;
+  }
 
-  if (accountId && typeof getLinkedL1WalletFn === "function") {
+  if (!explicitlyLegacy && accountId && typeof getLinkedL1WalletFn === "function") {
     const l1Wallet = await getLinkedL1WalletFn({ accountId, chainId }).catch(() => null);
     if (l1Wallet?.status === "linked" && isOptionDAddress(l1Wallet.l1Address)) {
       return fetchL1BalanceFn({
@@ -310,7 +328,7 @@ export async function resolveTerminalBalance({
     }
   }
 
-  if (l1Only) {
+  if (accountOnL1) {
     return {
       ok: false,
       status: 409,
