@@ -144,7 +144,10 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
   const [appointState, setAppointState] = useState('');
   const [appointError, setAppointError] = useState('');
   const [linkStatus, setLinkStatus] = useState({ key: '', state: '', error: '' });
-  const linkAttemptedKeyRef = useRef('');
+  // App refresh callbacks can change during the handshake. Only a new
+  // wallet, account or epoch should invalidate an in-flight result.
+  const onLinkedRef = useRef(onL1WalletLinked);
+  useEffect(() => { onLinkedRef.current = onL1WalletLinked; }, [onL1WalletLinked]);
   const linkSeqRef = useRef(0);
   const pftAccount = balances?.pft?.account || balances?.pft;
   const pftBalance = BigInt(pftAccount?.balance ?? 0);
@@ -198,25 +201,20 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
   const runAccountLink = useCallback(async ({ force = false } = {}) => {
     if (!linkKey || typeof client.linkL1WalletToAccount !== 'function') return;
     const seq = ++linkSeqRef.current;
-    const targetAccountId = client.accountId || '';
     setLinkStatus({ key: linkKey, state: 'linking', error: '' });
     try {
       const res = await client.linkL1WalletToAccount({ force, observedKeyEpoch: keyEpoch });
-      if (res?.ok) {
-        if (mountedRef.current && seq === linkSeqRef.current) setLinkStatus({ key: linkKey, state: 'linked', error: '' });
-        if (targetAccountId === (client.accountId || '')) onL1WalletLinked?.();
-      } else if (mountedRef.current && seq === linkSeqRef.current) {
-        setLinkStatus({ key: linkKey, state: '', error: '' });
-      }
+      if (!mountedRef.current || seq !== linkSeqRef.current) return;
+      if (!res?.ok) throw new Error('The network is still updating your wallet. Retry the connection shortly.');
+      setLinkStatus({ key: linkKey, state: 'linked', error: '' });
+      onLinkedRef.current?.();
     } catch (failure) {
       if (!mountedRef.current || seq !== linkSeqRef.current) return;
-      setLinkStatus({ key: linkKey, state: 'failed', error: failure?.message || 'Could not link L1 wallet.' });
+      setLinkStatus({ key: linkKey, state: 'failed', error: failure?.name === 'TimeoutError' ? 'Connection timed out. Retry to check the link.' : failure?.message || 'Could not connect your wallet.' });
     }
-  }, [client, keyEpoch, linkKey, onL1WalletLinked]);
+  }, [client, keyEpoch, linkKey]);
   useEffect(() => {
     if (!linkKey) return undefined;
-    if (linkAttemptedKeyRef.current === linkKey) return undefined;
-    linkAttemptedKeyRef.current = linkKey;
     void runAccountLink();
     return () => { linkSeqRef.current += 1; };
   }, [linkKey, runAccountLink]);
@@ -258,8 +256,8 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
         {appointState === 'appointing' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Activating post-quantum everyday key">Signing SLH-DSA root appointment for your ML-DSA-87 everyday key…</Notice></div>}
         {appointState === 'appointed' && <div style={{ marginBottom: 16 }}><Notice tone="success" title="Post-quantum wallet active">Your ML-DSA-87 everyday key is appointed (epoch {Math.max(1, keyEpoch)}) and ready to transact.</Notice></div>}
         {appointState === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Everyday key activation pending" action={<button type="button" className="l1-btn is-sm" onClick={() => { setAppointState('appointing'); setAppointError(''); client.ensureEverydayAppointed?.().then(() => { setAppointState('appointed'); void refresh(); }).catch(e => { setAppointState('failed'); setAppointError(e?.message || ''); }); }}>Retry activation</button>}>{appointError || 'Click retry to finish activating your everyday key.'}</Notice></div>}
-        {activeLinkState === 'linking' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Linking wallet to your Task Node account">Verifying your Option D everyday key and X-Wing encryption binding…</Notice></div>}
-        {activeLinkState === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Account wallet link pending" action={<button type="button" className="l1-btn is-sm" onClick={() => { void runAccountLink({ force: true }); }}>Retry link</button>}>{activeLinkError || 'Retry to enable FastPay task rewards, CLI access, and history porting.'}</Notice></div>}
+        {activeLinkState === 'linking' && <div style={{ marginBottom: 16 }}><Notice tone="info">Connecting your wallet to Task Node…</Notice></div>}
+        {activeLinkState === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Wallet connection pending" action={<button type="button" className="l1-btn is-sm" onClick={() => { void runAccountLink({ force: true }); }}>Retry link</button>}>{activeLinkError || 'Retry to enable FastPay task rewards, CLI access, and history porting.'}</Notice></div>}
         <details className="l1-holdings">
           <summary>
             <strong>PFUSDC &amp; NAVCoins</strong>

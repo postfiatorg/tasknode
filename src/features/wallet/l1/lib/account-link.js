@@ -1,6 +1,7 @@
 // Lazy-loaded browser cryptography + HTTP handshake for verified Option D L1
 // wallet account linking. Dynamically imported by L1WalletCore so @noble/post-quantum
 // stays out of the main bundle and L1WalletView initial chunk.
+import { appointedEverydayKey } from '../../../../../shared/l1-everyday-key.js';
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import {
@@ -114,8 +115,11 @@ export async function reconcileAndLinkOptionDAccount({
   assertCurrent();
   const acct = acctRes?.account || acctRes;
   const epoch = Number(acct?.root_authority?.epoch ?? 0);
-  const onChainPub = String(acct?.root_authority?.everyday_public_key_hex || '').trim().toLowerCase();
+  const onChainPub = appointedEverydayKey(acct);
   if (epoch < 1) return { ok: false, reason: 'everyday_key_not_appointed' };
+  if (acct?.root_authority?.epochs !== undefined && !onChainPub) {
+    throw new Error('Could not confirm this wallet’s active signing key. Refresh and retry the connection.');
+  }
   if (onChainPub && onChainPub !== String(everydayPublicKeyHex || '').trim().toLowerCase()) {
     throw new Error('On-chain everyday key does not match this unlocked browser wallet');
   }
@@ -159,6 +163,7 @@ export async function performOptionDAccountLink({
   if (!force) {
     const modeRes = await fetchImpl('/api/account/network-mode', {
       method: 'GET',
+      signal: AbortSignal.timeout(15_000),
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
     });
@@ -192,6 +197,7 @@ export async function performOptionDAccountLink({
 
   const challengeRes = await fetchImpl('/api/account/l1-wallet/challenge', {
     method: 'POST',
+    signal: AbortSignal.timeout(30_000),
     credentials: 'same-origin',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -267,6 +273,7 @@ export async function performOptionDAccountLink({
 
   const linkRes = await fetchImpl('/api/account/l1-wallet/link', {
     method: 'POST',
+    signal: AbortSignal.timeout(30_000),
     credentials: 'same-origin',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(linkPayload),
