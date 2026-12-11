@@ -582,7 +582,6 @@ const historyPortClientDoc = {
 export const historyPortRunBody = strictBody(8 * MiB, {
   expectedAccountId: text(180, 1),
   clientDocs: { type: "array", maxItems: 200, items: historyPortClientDoc },
-  submitAnchor: boolean,
 });
 
 export const historyPortConfirmAnchorBody = strictBody(8192, {

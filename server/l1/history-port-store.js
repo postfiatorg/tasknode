@@ -1,5 +1,5 @@
-// Checkpoint persistence and cross-account legacy CID safety lookups for
-// 1-Click Historical IPFS Port (v4 -> postfiat.message.v1 / pf.ptr v5).
+// Checkpoint persistence, atomic state transitions, and cross-account legacy
+// CID safety lookups for 1-Click Historical IPFS Port (v4 -> postfiat.message.v1).
 import { randomUUID } from "node:crypto";
 import { databaseEnabled, query } from "../db/pool.js";
 
@@ -45,6 +45,10 @@ function normalizeStringArray(value) {
 function normalizeStatus(value) {
   const status = cleanText(value, 32).toLowerCase();
   return VALID_STATUSES.has(status) ? status : "pending";
+}
+
+function httpError(status, code, message) {
+  return Object.assign(new Error(message || code), { status, code });
 }
 
 function normalizeCheckpointRow(row) {
@@ -218,14 +222,17 @@ export async function getLatestCheckpointForAccount(accountId, { db = null, stor
 export async function findIdempotentCheckpoint(
   accountId,
   provenanceHash,
-  { targetL1Address = "", db = null, store = null } = {}
+  { chainId = "", targetL1Address = "", db = null, store = null } = {}
 ) {
   const cleanAccountId = cleanText(accountId, 180);
   const cleanHash = cleanText(provenanceHash, 128).toLowerCase();
+  const cleanChain = cleanText(chainId, 80);
   const cleanTarget = cleanText(targetL1Address, 128);
   if (!cleanAccountId || !cleanHash) return null;
 
-  const matchesTarget = (entry) => !cleanTarget || entry.targetL1Address === cleanTarget;
+  const matchesBinding = (entry) =>
+    (!cleanChain || entry.chainId === cleanChain) &&
+    (!cleanTarget || entry.targetL1Address === cleanTarget);
 
   if (store) {
     for (const entry of resolveMemoryMap(store).values()) {
@@ -233,7 +240,7 @@ export async function findIdempotentCheckpoint(
         entry.accountId === cleanAccountId &&
         entry.provenanceHash === cleanHash &&
         IDEMPOTENT_STATUSES.has(entry.status) &&
-        matchesTarget(entry)
+        matchesBinding(entry)
       ) {
         return { ...entry };
       }
@@ -249,12 +256,13 @@ export async function findIdempotentCheckpoint(
           WHERE account_id = $1
             AND provenance_hash = $2
             AND status IN ('pinned', 'anchored', 'unpinned')
+            AND ($3::text = '' OR chain_id = $3)
+            AND ($4::text = '' OR target_l1_address = $4)
           ORDER BY created_at DESC
           LIMIT 1`,
-        [cleanAccountId, cleanHash]
+        [cleanAccountId, cleanHash, cleanChain, cleanTarget]
       );
-      const row = normalizeCheckpointRow(result?.rows?.[0] || null);
-      return row && matchesTarget(row) ? row : null;
+      return normalizeCheckpointRow(result?.rows?.[0] || null);
     } catch (error) {
       if (error?.code === "42P01") return null;
       throw error;
@@ -266,7 +274,7 @@ export async function findIdempotentCheckpoint(
       entry.accountId === cleanAccountId &&
       entry.provenanceHash === cleanHash &&
       IDEMPOTENT_STATUSES.has(entry.status) &&
-      matchesTarget(entry)
+      matchesBinding(entry)
     ) {
       return { ...entry };
     }
@@ -318,22 +326,6 @@ export async function saveCheckpoint(record, { db = null, store = null } = {}) {
            $15, $16, $17, $18, $19,
            $20, now()
          )
-         ON CONFLICT (port_id) DO UPDATE SET
-           status = EXCLUDED.status,
-           item_count = EXCLUDED.item_count,
-           ported_context_count = EXCLUDED.ported_context_count,
-           ported_task_count = EXCLUDED.ported_task_count,
-           ported_doc_count = EXCLUDED.ported_doc_count,
-           manifest_cid = EXCLUDED.manifest_cid,
-           chunk_cids_json = EXCLUDED.chunk_cids_json,
-           legacy_cids_json = EXCLUDED.legacy_cids_json,
-           unpinned_cids_json = EXCLUDED.unpinned_cids_json,
-           pointer_v5_memo_hex = EXCLUDED.pointer_v5_memo_hex,
-           provenance_hash = EXCLUDED.provenance_hash,
-           anchor_tx_hash = EXCLUDED.anchor_tx_hash,
-           error_code = EXCLUDED.error_code,
-           error_message = EXCLUDED.error_message,
-           updated_at = now()
          RETURNING *`,
         [
           normalized.portId,
@@ -361,7 +353,11 @@ export async function saveCheckpoint(record, { db = null, store = null } = {}) {
       return { checkpoint: normalizeCheckpointRow(result?.rows?.[0] || normalized), conflictRecovered: false };
     } catch (error) {
       if (error?.code === "23505" && normalized.provenanceHash) {
-        const winner = await findIdempotentCheckpoint(normalized.accountId, normalized.provenanceHash, { db });
+        const winner = await findIdempotentCheckpoint(normalized.accountId, normalized.provenanceHash, {
+          chainId: normalized.chainId,
+          targetL1Address: normalized.targetL1Address,
+          db,
+        });
         if (winner) return { checkpoint: winner, conflictRecovered: true };
       }
       throw error;
@@ -384,17 +380,177 @@ export async function saveCheckpoint(record, { db = null, store = null } = {}) {
   return { checkpoint: { ...normalized }, conflictRecovered: false };
 }
 
-export async function isLegacyCidReferencedByOtherAccount(
+// Atomic, monotonic pinned -> anchored transition: the first verified anchor hash
+// is immutable and can never regress an already 'unpinned' checkpoint.
+export async function transitionCheckpointToAnchored(
+  portId,
+  accountId,
+  anchorTxHash,
+  { db = null, store = null } = {}
+) {
+  const cleanPortId = cleanText(portId, 180);
+  const cleanAccountId = cleanText(accountId, 180);
+  const cleanHash = cleanText(anchorTxHash, 128).toLowerCase();
+
+  const handleAlreadyTransitioned = (current) => {
+    if (!current) {
+      throw httpError(404, "history_port_checkpoint_not_found", "History port checkpoint was not found.");
+    }
+    if (current.status === "anchored" || current.status === "unpinned") {
+      if (current.anchorTxHash && current.anchorTxHash !== cleanHash) {
+        throw httpError(
+          409,
+          "history_port_already_anchored",
+          "This checkpoint is already anchored with a different transaction hash."
+        );
+      }
+      return { checkpoint: current, transitioned: false };
+    }
+    throw httpError(
+      409,
+      "history_port_not_pinned",
+      `Checkpoint must be in 'pinned' state before anchoring (current state: '${current.status}').`
+    );
+  };
+
+  if (store) {
+    const map = resolveMemoryMap(store);
+    const current = map.get(cleanPortId);
+    if (!current || current.accountId !== cleanAccountId) return handleAlreadyTransitioned(null);
+    if (current.status !== "pinned") return handleAlreadyTransitioned({ ...current });
+    const updated = {
+      ...current,
+      status: "anchored",
+      anchorTxHash: cleanHash,
+      errorCode: "",
+      errorMessage: "",
+      updatedAt: new Date().toISOString(),
+    };
+    map.set(cleanPortId, updated);
+    return { checkpoint: { ...updated }, transitioned: true };
+  }
+
+  const queryFn = getQueryFn(db);
+  if (queryFn) {
+    const result = await queryFn(
+      `UPDATE account_history_port_checkpoints
+          SET status = 'anchored',
+              anchor_tx_hash = $3,
+              error_code = '',
+              error_message = '',
+              updated_at = now()
+        WHERE port_id = $1
+          AND account_id = $2
+          AND status = 'pinned'
+        RETURNING *`,
+      [cleanPortId, cleanAccountId, cleanHash]
+    );
+    if (result?.rows?.[0]) {
+      return { checkpoint: normalizeCheckpointRow(result.rows[0]), transitioned: true };
+    }
+    const current = await getCheckpointById(cleanPortId, { accountId: cleanAccountId, db });
+    return handleAlreadyTransitioned(current);
+  }
+
+  const current = runtimeCheckpoints.get(cleanPortId);
+  if (!current || current.accountId !== cleanAccountId) return handleAlreadyTransitioned(null);
+  if (current.status !== "pinned") return handleAlreadyTransitioned({ ...current });
+  const updated = {
+    ...current,
+    status: "anchored",
+    anchorTxHash: cleanHash,
+    errorCode: "",
+    errorMessage: "",
+    updatedAt: new Date().toISOString(),
+  };
+  runtimeCheckpoints.set(cleanPortId, updated);
+  return { checkpoint: { ...updated }, transitioned: true };
+}
+
+// Monotonic cleanup progress update: unions unpinned_cids_json and ONLY updates
+// rows currently in 'anchored' state so concurrent calls never lose progress or
+// regress a completed 'unpinned' checkpoint.
+export async function recordCheckpointUnpinProgress(
+  portId,
+  accountId,
+  { newlyUnpinnedCids = [], markCompleted = false, errorCode = "", errorMessage = "" } = {},
+  { db = null, store = null } = {}
+) {
+  const cleanPortId = cleanText(portId, 180);
+  const cleanAccountId = cleanText(accountId, 180);
+  const additions = [...new Set(normalizeStringArray(newlyUnpinnedCids))].sort();
+  const nextStatus = markCompleted ? "unpinned" : "anchored";
+
+  const applyMemory = (map) => {
+    const current = map.get(cleanPortId);
+    if (!current || current.accountId !== cleanAccountId) {
+      throw httpError(404, "history_port_checkpoint_not_found", "History port checkpoint was not found.");
+    }
+    if (current.status === "unpinned") return { ...current };
+    if (current.status !== "anchored") {
+      throw httpError(409, "history_port_unpin_requires_anchor", "Checkpoint must be anchored before recording cleanup.");
+    }
+    const merged = [...new Set([...(current.unpinnedCids || []), ...additions])].sort();
+    const updated = {
+      ...current,
+      status: nextStatus,
+      unpinnedCids: merged,
+      errorCode: cleanText(errorCode, 120),
+      errorMessage: cleanText(errorMessage, 500),
+      updatedAt: new Date().toISOString(),
+    };
+    map.set(cleanPortId, updated);
+    return { ...updated };
+  };
+
+  if (store) return applyMemory(resolveMemoryMap(store));
+
+  const queryFn = getQueryFn(db);
+  if (queryFn) {
+    const result = await queryFn(
+      `UPDATE account_history_port_checkpoints
+          SET status = CASE WHEN $4::boolean THEN 'unpinned' ELSE status END,
+              unpinned_cids_json = (
+                SELECT COALESCE(jsonb_agg(DISTINCT elem ORDER BY elem), '[]'::jsonb)
+                  FROM jsonb_array_elements_text(
+                    COALESCE(account_history_port_checkpoints.unpinned_cids_json, '[]'::jsonb) || $3::jsonb
+                  ) AS t(elem)
+              ),
+              error_code = $5,
+              error_message = $6,
+              updated_at = now()
+        WHERE port_id = $1
+          AND account_id = $2
+          AND status = 'anchored'
+        RETURNING *`,
+      [cleanPortId, cleanAccountId, JSON.stringify(additions), Boolean(markCompleted), cleanText(errorCode, 120), cleanText(errorMessage, 500)]
+    );
+    if (result?.rows?.[0]) return normalizeCheckpointRow(result.rows[0]);
+    const current = await getCheckpointById(cleanPortId, { accountId: cleanAccountId, db });
+    if (current?.status === "unpinned") return current;
+    throw httpError(409, "history_port_unpin_requires_anchor", "Checkpoint is no longer in anchored state.");
+  }
+
+  return applyMemory(runtimeCheckpoints);
+}
+
+// Structured cross-account reference lookup distinguishing confirmed shared refs
+// from lookup uncertainty so transient DB/config errors stay retryable and fail closed.
+export async function checkLegacyCidReference(
   cid,
   accountId,
   { db = null, store = null } = {}
 ) {
   const cleanCid = cleanText(cid, 240);
   const cleanAccountId = cleanText(accountId, 180);
-  if (!cleanCid || !cleanAccountId) return true; // Fail closed if inputs are malformed.
+  if (!cleanCid || !cleanAccountId) {
+    return { referenced: true, uncertain: true, reason: "invalid_reference_lookup_input" };
+  }
 
   if (store) {
-    if (store.sharedCidsByOtherAccounts?.has(cleanCid)) return true;
+    if (store.sharedCidsByOtherAccounts?.has(cleanCid)) {
+      return { referenced: true, uncertain: false, reason: "referenced_by_other_account" };
+    }
     for (const entry of resolveMemoryMap(store).values()) {
       if (entry.accountId !== cleanAccountId) {
         if (
@@ -402,45 +558,52 @@ export async function isLegacyCidReferencedByOtherAccount(
           entry.chunkCids.includes(cleanCid) ||
           entry.legacyCids.includes(cleanCid)
         ) {
-          return true;
+          return { referenced: true, uncertain: false, reason: "referenced_by_other_checkpoint" };
         }
       }
     }
-    return false;
+    return { referenced: false, uncertain: false, reason: "" };
   }
 
   const queryFn = getQueryFn(db);
   if (!queryFn) {
-    for (const entry of runtimeCheckpoints.values()) {
-      if (entry.accountId !== cleanAccountId) {
-        if (
-          entry.manifestCid === cleanCid ||
-          entry.chunkCids.includes(cleanCid) ||
-          entry.legacyCids.includes(cleanCid)
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
+    // Fail closed when no database or explicit test store backs the shared-reference check.
+    return { referenced: true, uncertain: true, reason: "database_required_for_shared_cid_check" };
   }
 
   const checks = [
     {
+      name: "context_history_pointers",
+      required: true,
       sql: "SELECT 1 FROM context_history_pointers WHERE cid = $1 AND account_id <> $2 LIMIT 1",
       params: [cleanCid, cleanAccountId],
     },
     {
+      name: "task_projections",
+      required: true,
       sql: `SELECT 1
-              FROM legacy_pftasks_context_revisions rev
-              JOIN account_linked_wallets w
-                ON w.wallet_address = rev.wallet_address
-               AND w.status = 'linked'
-             WHERE rev.cid = $1 AND w.account_id <> $2
+              FROM task_projections
+             WHERE (last_event_cid = $1 OR request_bundle_cid = $1 OR context_cid = $1)
+               AND (account_id IS NULL OR account_id = '' OR account_id <> $2)
              LIMIT 1`,
       params: [cleanCid, cleanAccountId],
     },
     {
+      name: "legacy_pftasks_context_revisions",
+      required: false,
+      sql: `SELECT 1
+              FROM legacy_pftasks_context_revisions rev
+              LEFT JOIN account_linked_wallets w
+                ON w.wallet_address = rev.wallet_address
+               AND w.status = 'linked'
+             WHERE rev.cid = $1
+               AND (w.account_id IS NULL OR w.account_id <> $2)
+             LIMIT 1`,
+      params: [cleanCid, cleanAccountId],
+    },
+    {
+      name: "account_history_port_checkpoints",
+      required: true,
       sql: `SELECT 1
               FROM account_history_port_checkpoints
              WHERE account_id <> $2
@@ -457,12 +620,26 @@ export async function isLegacyCidReferencedByOtherAccount(
   for (const check of checks) {
     try {
       const result = await queryFn(check.sql, check.params);
-      if (result?.rows?.length > 0) return true;
+      if (result?.rows?.length > 0) {
+        return { referenced: true, uncertain: false, reason: `referenced_in_${check.name}` };
+      }
     } catch (error) {
-      if (error?.code === "42P01") continue;
-      // Fail closed on unexpected database errors so we never unpin a potentially shared CID.
-      return true;
+      if (error?.code === "42P01" && !check.required) continue;
+      return {
+        referenced: true,
+        uncertain: true,
+        reason: `reference_lookup_failed:${check.name}`,
+      };
     }
   }
-  return false;
+  return { referenced: false, uncertain: false, reason: "" };
+}
+
+export async function isLegacyCidReferencedByOtherAccount(
+  cid,
+  accountId,
+  opts = {}
+) {
+  const result = await checkLegacyCidReference(cid, accountId, opts);
+  return result.referenced;
 }

@@ -3,10 +3,12 @@
 // X-Wing + XChaCha20-Poly1305 + cek_commitment `postfiat.message.v1` archive
 // (single raw CIDv1 block <= 1 MiB or multi-chunk Manifest <= 16 MiB),
 // emits a single `pf.ptr` v5 checkpoint memo, and safely unpins verified legacy
-// blobs only after confirmed L1 anchoring and cross-account reference checks.
+// blobs only after confirmed L1 anchoring, manifest availability verification,
+// and cross-account reference checks.
 
 import {
   fetchContextIpfsJson,
+  fetchRawCidv1Block,
   normalizeContextCid,
   pinRawCidv1Block,
   unpinIpfsCid,
@@ -34,19 +36,29 @@ import {
 } from "./history-port-collector.js";
 import {
   __resetHistoryPortCheckpointsForTests,
+  checkLegacyCidReference,
   createInMemoryHistoryPortStore,
   findIdempotentCheckpoint,
   getCheckpointById,
   getLatestCheckpointForAccount,
   isLegacyCidReferencedByOtherAccount,
   publicCheckpointSummary,
+  recordCheckpointUnpinProgress,
   saveCheckpoint,
+  transitionCheckpointToAnchored,
 } from "./history-port-store.js";
 import {
+  POINTER_MEMO_FORMAT_V5,
+  POINTER_MEMO_FORMAT_V5_HEX,
+  POINTER_MEMO_TYPE,
+  POINTER_MEMO_TYPE_HEX,
   XWING_PUBKEY_BYTES,
+  computeRecipientKeyId,
+  decodePointerV5,
   isHexString,
   isLowerHexString,
   isOptionDAddress,
+  verifyRawCidV1Bytes,
 } from "./message-protocol.js";
 import { localRpc } from "./read-rpc.js";
 import { relayRead } from "./release-config.js";
@@ -68,6 +80,9 @@ export {
   validateClientDocsInput,
 };
 
+const MAX_ACCOUNT_TX_VERIFY_PAGES = 10;
+const POSITIVE_ACCEPTANCE_CODES = new Set(["accepted", "filled", "confirmed", "ok", "tessuccess"]);
+
 function cleanText(value = "", max = 512) {
   return String(value ?? "").trim().slice(0, max);
 }
@@ -81,12 +96,60 @@ function httpError(status, code, message) {
   return Object.assign(new Error(message || code), { status, code });
 }
 
+function buildMemoSummaryFromHex(pointerV5MemoHex = "") {
+  const cleanHex = cleanText(pointerV5MemoHex, 600).toLowerCase();
+  if (!cleanHex) return null;
+  try {
+    const pointer = decodePointerV5(cleanHex);
+    return {
+      memo_type: POINTER_MEMO_TYPE_HEX,
+      memo_format: POINTER_MEMO_FORMAT_V5_HEX,
+      memo_data: cleanHex,
+      memo_type_text: POINTER_MEMO_TYPE,
+      memo_format_text: POINTER_MEMO_FORMAT_V5,
+      byteLength: cleanHex.length / 2,
+      pointer,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyManifestBlocksAvailableOnIpfs({
+  manifestCid = "",
+  chunkCids = [],
+  fetchBlockFn = fetchRawCidv1Block,
+  env = process.env,
+} = {}) {
+  const allCids = [
+    normalizeContextCid(manifestCid),
+    ...(Array.isArray(chunkCids) ? chunkCids.map((cid) => normalizeContextCid(cid)) : []),
+  ].filter(Boolean);
+  if (allCids.length === 0) return false;
+  for (const cid of allCids) {
+    try {
+      const fetched = await fetchBlockFn({ cid, env });
+      const bytes = Buffer.isBuffer(fetched) || fetched instanceof Uint8Array
+        ? Buffer.from(fetched)
+        : fetched?.ok && fetched.bytes
+          ? Buffer.from(fetched.bytes)
+          : null;
+      if (!bytes || !bytes.length) return false;
+      verifyRawCidV1Bytes(bytes, { expectedMultibaseCid: cid });
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function unpinVerifiedLegacyBlobs({
   accountId = "",
   checkpoint = null,
   unpinCidFn = unpinIpfsCid,
-  isCidReferencedByOtherAccountFn = isLegacyCidReferencedByOtherAccount,
+  isCidReferencedByOtherAccountFn = null,
   verifyManifestPinnedFn = null,
+  fetchBlockFn = fetchRawCidv1Block,
   db = null,
   store = null,
   env = process.env,
@@ -131,19 +194,22 @@ export async function unpinVerifiedLegacyBlobs({
       "Checkpoint manifest CID must be a verified CIDv1 raw block before unpinning legacy blobs."
     );
   }
-  if (typeof verifyManifestPinnedFn === "function") {
-    const confirmed = await verifyManifestPinnedFn({
-      manifestCid: checkpoint.manifestCid,
-      chunkCids: checkpoint.chunkCids || [],
-      env,
-    }).catch(() => false);
-    if (!confirmed) {
-      throw httpError(
-        409,
-        "history_port_manifest_not_confirmed_pinned",
-        "Refusing to unpin legacy blobs because the new v5 manifest is not confirmed pinned."
-      );
-    }
+
+  // Mandatory replacement verification: confirm root manifest + every chunk block are still pinned & intact.
+  const manifestVerifier = typeof verifyManifestPinnedFn === "function"
+    ? verifyManifestPinnedFn
+    : (opts) => verifyManifestBlocksAvailableOnIpfs({ ...opts, fetchBlockFn });
+  const confirmedPinned = await manifestVerifier({
+    manifestCid: checkpoint.manifestCid,
+    chunkCids: checkpoint.chunkCids || [],
+    env,
+  }).catch(() => false);
+  if (!confirmedPinned) {
+    throw httpError(
+      409,
+      "history_port_manifest_not_confirmed_pinned",
+      "Refusing to unpin legacy blobs because the new v5 manifest or one of its chunks is not confirmed pinned."
+    );
   }
 
   const protectedCids = new Set([
@@ -151,6 +217,7 @@ export async function unpinVerifiedLegacyBlobs({
     ...(checkpoint.chunkCids || []).map((cid) => normalizeContextCid(cid)),
   ]);
   const alreadyUnpinned = new Set((checkpoint.unpinnedCids || []).map((cid) => normalizeContextCid(cid)));
+  const newlyUnpinned = [];
   const audit = [];
   const skippedCids = [];
   const failedCids = [];
@@ -168,18 +235,39 @@ export async function unpinVerifiedLegacyBlobs({
       continue;
     }
 
-    let referencedElsewhere = true;
-    try {
-      referencedElsewhere = Boolean(
-        await isCidReferencedByOtherAccountFn(cid, cleanAccountId, { db, store })
-      );
-    } catch {
-      // Fail closed if cross-account reference lookup fails.
-      referencedElsewhere = true;
+    let refCheck;
+    if (typeof isCidReferencedByOtherAccountFn === "function") {
+      try {
+        const rawRef = await isCidReferencedByOtherAccountFn(cid, cleanAccountId, { db, store });
+        refCheck = typeof rawRef === "object" && rawRef !== null
+          ? {
+              referenced: Boolean(rawRef.referenced),
+              uncertain: Boolean(rawRef.uncertain),
+              reason: cleanText(rawRef.reason || "", 160),
+            }
+          : {
+              referenced: Boolean(rawRef),
+              uncertain: false,
+              reason: rawRef ? "referenced_by_other_account" : "",
+            };
+      } catch {
+        refCheck = { referenced: true, uncertain: true, reason: "reference_lookup_failed" };
+      }
+    } else {
+      refCheck = await checkLegacyCidReference(cid, cleanAccountId, { db, store });
     }
-    if (referencedElsewhere) {
-      skippedCids.push({ cid, reason: "referenced_by_other_account" });
-      audit.push({ cid, status: "skipped_shared", reason: "referenced_by_other_account" });
+
+    if (refCheck.uncertain) {
+      // Lookup uncertainty stays retryable (failedCids) so cleanup is never falsely marked completed.
+      const reason = refCheck.reason || "reference_lookup_uncertain";
+      failedCids.push({ cid, reason });
+      audit.push({ cid, status: "failed", reason });
+      continue;
+    }
+    if (refCheck.referenced) {
+      const reason = refCheck.reason || "referenced_by_other_account";
+      skippedCids.push({ cid, reason });
+      audit.push({ cid, status: "skipped_shared", reason });
       continue;
     }
 
@@ -187,6 +275,7 @@ export async function unpinVerifiedLegacyBlobs({
       const outcome = await unpinCidFn({ cid, env });
       if (outcome?.ok) {
         alreadyUnpinned.add(cid);
+        newlyUnpinned.push(cid);
         audit.push({
           cid,
           status: outcome.alreadyUnpinned ? "already_unpinned" : "unpinned",
@@ -194,7 +283,7 @@ export async function unpinVerifiedLegacyBlobs({
       } else {
         const reason = cleanText(outcome?.error || "unpin_failed", 160);
         failedCids.push({ cid, reason });
-        audit.push({ cid, status: "failed", reason });
+        audit.push({ cid, status: "failed", reason, partial: Boolean(outcome?.partial) });
       }
     } catch (error) {
       const reason = cleanText(error?.message || "unpin_failed", 160);
@@ -203,27 +292,26 @@ export async function unpinVerifiedLegacyBlobs({
     }
   }
 
-  const updatedUnpinned = [...alreadyUnpinned].sort();
-  const nextStatus = failedCids.length === 0 ? "unpinned" : "anchored";
-  const saved = await saveCheckpoint(
+  const markCompleted = failedCids.length === 0;
+  const updatedCheckpoint = await recordCheckpointUnpinProgress(
+    checkpoint.portId,
+    cleanAccountId,
     {
-      ...checkpoint,
-      status: nextStatus,
-      unpinnedCids: updatedUnpinned,
-      errorCode: failedCids.length > 0 ? "history_port_partial_unpin" : "",
-      errorMessage:
-        failedCids.length > 0
-          ? `${failedCids.length} legacy blob(s) could not be unpinned and can be retried.`
-          : "",
+      newlyUnpinnedCids: newlyUnpinned,
+      markCompleted,
+      errorCode: markCompleted ? "" : "history_port_partial_unpin",
+      errorMessage: markCompleted
+        ? ""
+        : `${failedCids.length} legacy blob(s) could not be verified/unpinned and can be retried.`,
     },
     { db, store }
   );
 
   return {
-    ok: failedCids.length === 0,
-    partial: failedCids.length > 0 && updatedUnpinned.length > 0,
-    checkpoint: saved.checkpoint,
-    unpinnedCids: updatedUnpinned,
+    ok: markCompleted,
+    partial: !markCompleted && updatedCheckpoint.unpinnedCids.length > 0,
+    checkpoint: updatedCheckpoint,
+    unpinnedCids: updatedCheckpoint.unpinnedCids,
     skippedCids,
     failedCids,
     audit,
@@ -234,63 +322,162 @@ function hasConfiguredL1ReadRpc(env = process.env) {
   return Boolean(cleanText(env?.L1_HISTORY_RPC_URL, 500) || relayRead(env, 10_000));
 }
 
-async function defaultVerifyAnchorTxOnL1({
+function isTxPositivelyAccepted(row = {}) {
+  if (row?.accepted === false || row?.meta?.accepted === false || row?.receipt?.accepted === false) {
+    return false;
+  }
+  if (row?.accepted === true || row?.meta?.accepted === true || row?.receipt?.accepted === true) {
+    return true;
+  }
+  const code = cleanText(
+    row?.receipt_code || row?.meta?.code || row?.receipt?.code || row?.status || "",
+    64
+  ).toLowerCase();
+  return POSITIVE_ACCEPTANCE_CODES.has(code);
+}
+
+function extractTxOriginAccount(row = {}) {
+  const op =
+    row?.unsigned?.operation && typeof row.unsigned.operation === "object"
+      ? { ...row.unsigned, ...row.unsigned.operation }
+      : row?.unsigned || row?.tx || row?.transaction || row?.order || {};
+  return cleanText(
+    row?.from ||
+      row?.source ||
+      row?.sender ||
+      row?.owner ||
+      row?.account ||
+      op?.from ||
+      op?.source ||
+      op?.sender ||
+      op?.owner ||
+      op?.account ||
+      "",
+    128
+  );
+}
+
+function extractTxMemos(row = {}) {
+  const candidates = [
+    row?.memos,
+    row?.Memos,
+    row?.order?.memos,
+    row?.certificate?.order?.memos,
+    row?.tx?.memos,
+    row?.tx?.Memos,
+    row?.transaction?.memos,
+    row?.transaction?.Memos,
+    row?.unsigned?.memos,
+    row?.unsigned?.operation?.memos,
+  ];
+  for (const list of candidates) {
+    if (Array.isArray(list) && list.length > 0) return list;
+  }
+  return [];
+}
+
+function matchesAnchorTxRow(row, { targetHash, expectedAccount, expectedMemoHex, expectedChainId }) {
+  const candidates = [
+    row?.tx_id,
+    row?.txId,
+    row?.order_hash,
+    row?.orderHash,
+    row?.hash,
+    row?.tx?.hash,
+    row?.transaction?.hash,
+    row?.decision?.Confirmed?.order_digest,
+  ].map((value) => cleanText(value, 128).toLowerCase());
+  if (!candidates.includes(targetHash)) return { matched: false };
+
+  if (!isTxPositivelyAccepted(row)) {
+    return { matched: true, ok: false, reason: "anchor_tx_not_confirmed_accepted" };
+  }
+  const rowChain = cleanText(row?.chain_id || row?.chainId || row?.unsigned?.chain_id || "", 80);
+  if (expectedChainId && rowChain && rowChain !== expectedChainId) {
+    return { matched: true, ok: false, reason: "anchor_tx_chain_id_mismatch" };
+  }
+  const origin = extractTxOriginAccount(row);
+  if (expectedAccount && (!origin || origin !== expectedAccount)) {
+    return { matched: true, ok: false, reason: "anchor_tx_sender_mismatch" };
+  }
+  const memos = extractTxMemos(row);
+  if (memos.length === 0) {
+    return { matched: true, ok: false, reason: "anchor_tx_memo_missing" };
+  }
+  const targetMemoHex = cleanText(expectedMemoHex, 600).toLowerCase();
+  const memoMatches = memos.some((entry) => {
+    const m = entry?.Memo || entry;
+    const data = cleanText(m?.memo_data || m?.MemoData || m?.memoData || "", 600).toLowerCase();
+    if (data !== targetMemoHex) return false;
+    const mType = cleanText(m?.memo_type || m?.MemoType || m?.memoType || "", 64).toLowerCase();
+    const mFormat = cleanText(m?.memo_format || m?.MemoFormat || m?.memoFormat || "", 64).toLowerCase();
+    if (mType && mType !== POINTER_MEMO_TYPE_HEX && mType !== POINTER_MEMO_TYPE) return false;
+    if (mFormat && mFormat !== POINTER_MEMO_FORMAT_V5_HEX && mFormat !== POINTER_MEMO_FORMAT_V5) return false;
+    return true;
+  });
+  if (!memoMatches) {
+    return { matched: true, ok: false, reason: "anchor_tx_memo_mismatch" };
+  }
+  return { matched: true, ok: true, verifiedOnChain: true };
+}
+
+export async function defaultVerifyAnchorTxOnL1({
   anchorTxHash,
   expectedAccount,
   expectedMemoHex,
+  chainId = "",
   env = process.env,
+  rpcFn = null,
 }) {
-  const rpc = localRpc(env, 15_000);
-  const page = await rpc("account_tx", { account: expectedAccount, limit: 100 });
-  const rows = Array.isArray(page?.transactions)
-    ? page.transactions
-    : Array.isArray(page?.items)
-      ? page.items
-      : Array.isArray(page)
-        ? page
-        : [];
-  const target = anchorTxHash.toLowerCase();
-  const matched = rows.find((row) => {
-    const candidates = [
-      row?.tx_id,
-      row?.txId,
-      row?.order_hash,
-      row?.orderHash,
-      row?.hash,
-      row?.tx?.hash,
-      row?.transaction?.hash,
-      row?.decision?.Confirmed?.order_digest,
-    ].map((value) => cleanText(value, 128).toLowerCase());
-    return candidates.includes(target);
-  });
-  if (!matched) {
-    return { ok: false, reason: "anchor_tx_not_found_on_l1" };
-  }
-  const rejected =
-    matched?.accepted === false ||
-    matched?.meta?.accepted === false ||
-    matched?.receipt?.accepted === false;
-  if (rejected) {
-    return { ok: false, reason: "anchor_tx_rejected_on_l1" };
-  }
-  const memos =
-    matched?.memos ||
-    matched?.tx?.memos ||
-    matched?.order?.memos ||
-    matched?.unsigned?.memos ||
-    [];
-  if (expectedMemoHex && Array.isArray(memos) && memos.length > 0) {
-    const targetHex = expectedMemoHex.toLowerCase();
-    const memoMatches = memos.some((entry) => {
-      const m = entry?.Memo || entry;
-      const data = cleanText(m?.memo_data || m?.MemoData || m?.memoData || "", 600).toLowerCase();
-      return data === targetHex;
-    });
-    if (!memoMatches) {
-      return { ok: false, reason: "anchor_tx_memo_mismatch" };
+  const rpc = typeof rpcFn === "function" ? rpcFn : localRpc(env, 15_000);
+  const targetHash = cleanText(anchorTxHash, 128).toLowerCase();
+  const criteria = {
+    targetHash,
+    expectedAccount: cleanText(expectedAccount, 128),
+    expectedMemoHex: cleanText(expectedMemoHex, 600).toLowerCase(),
+    expectedChainId: cleanText(chainId, 80),
+  };
+
+  // Try direct transaction lookup first if the RPC supports it.
+  try {
+    const direct = await rpc("tx", { tx_id: targetHash, hash: targetHash });
+    if (direct && typeof direct === "object") {
+      const check = matchesAnchorTxRow(direct, criteria);
+      if (check.matched) return check;
     }
+  } catch {
+    // Fall back to paginated account_tx scan if direct tx lookup is unsupported.
   }
-  return { ok: true, verifiedOnChain: true };
+
+  let cursor = undefined;
+  const seenCursors = new Set();
+  for (let pageIndex = 0; pageIndex < MAX_ACCOUNT_TX_VERIFY_PAGES; pageIndex += 1) {
+    const params = { account: criteria.expectedAccount, limit: 100 };
+    if (cursor !== undefined) {
+      params.cursor = cursor;
+      params.marker = cursor;
+    }
+    const page = await rpc("account_tx", params);
+    const rows = Array.isArray(page?.transactions)
+      ? page.transactions
+      : Array.isArray(page?.items)
+        ? page.items
+        : Array.isArray(page)
+          ? page
+          : [];
+    for (const row of rows) {
+      const check = matchesAnchorTxRow(row, criteria);
+      if (check.matched) return check;
+    }
+    const nextCursor = page?.next_cursor ?? page?.cursor ?? page?.marker ?? null;
+    if (nextCursor === null || nextCursor === undefined || nextCursor === "") break;
+    const cursorKey = JSON.stringify(nextCursor);
+    if (seenCursors.has(cursorKey)) break;
+    seenCursors.add(cursorKey);
+    cursor = nextCursor;
+  }
+
+  return { ok: false, reason: "anchor_tx_not_found_on_l1" };
 }
 
 export async function getAccountHistoryPortStatus(
@@ -320,11 +507,17 @@ export async function getAccountHistoryPortStatus(
     l1Wallet.xwingPubkeyHex.length === XWING_PUBKEY_BYTES * 2 &&
     isHexString(l1Wallet.xwingPubkeyHex)
   );
+  const recipientXWingKeyIdHex = xwingKeyReady
+    ? computeRecipientKeyId(Buffer.from(l1Wallet.xwingPubkeyHex, "hex")).toString("hex")
+    : "";
 
   const collected = await collectAccountLegacyHistory(cleanAccountId, {
     db,
     store,
     env,
+    chainId,
+    targetL1Address: l1WalletLinked ? l1Wallet.l1Address : "",
+    recipientXWingKeyIdHex,
     fetchLegacyBlobs: false,
     getLinkedWalletFn,
     getContextHistoryFn,
@@ -342,6 +535,7 @@ export async function getAccountHistoryPortStatus(
     l1Address: l1WalletLinked ? l1Wallet.l1Address : null,
     xwingKeyReady,
     sourceWallet: collected.sourceWallet || null,
+    inventoryTruncated: Boolean(collected.inventoryTruncated),
     legacy: {
       contextCount: collected.counts.context,
       taskCount: collected.counts.task,
@@ -403,22 +597,29 @@ export async function runAccountHistoryPort(
     );
   }
 
-  const collected = await collectAccountLegacyHistory(cleanAccountId, {
+  const recipientXWingKeyIdHex = computeRecipientKeyId(
+    Buffer.from(l1Wallet.xwingPubkeyHex, "hex")
+  ).toString("hex");
+
+  // 1. Collect lightweight inventory first (zero legacy IPFS fetches) to check strict idempotency
+  //    BEFORE attempting to hydrate any already-unpinned legacy blobs.
+  const inventory = await collectAccountLegacyHistory(cleanAccountId, {
     db,
     store,
     env,
     clientDocs,
-    fetchLegacyBlobs,
+    chainId,
+    targetL1Address: l1Wallet.l1Address,
+    recipientXWingKeyIdHex,
+    fetchLegacyBlobs: false,
     getLinkedWalletFn,
     getContextHistoryFn,
     getContextDocumentFn,
     listLegacyContextRowsFn,
     listLegacyTasksFn,
-    fetchIpfsJsonFn,
-    decryptTasknodePayloadFn,
   });
 
-  if (collected.items.length === 0) {
+  if (inventory.items.length === 0) {
     throw httpError(
       409,
       "history_port_nothing_to_port",
@@ -426,7 +627,8 @@ export async function runAccountHistoryPort(
     );
   }
 
-  const existing = await findIdempotentCheckpoint(cleanAccountId, collected.provenanceHash, {
+  const existing = await findIdempotentCheckpoint(cleanAccountId, inventory.provenanceHash, {
+    chainId,
     targetL1Address: l1Wallet.l1Address,
     db,
     store,
@@ -439,10 +641,32 @@ export async function runAccountHistoryPort(
       manifestCid: existing.manifestCid,
       chunkCids: existing.chunkCids,
       pointerV5MemoHex: existing.pointerV5MemoHex,
+      memo: buildMemoSummaryFromHex(existing.pointerV5MemoHex),
       checkpoint: publicCheckpointSummary(existing),
-      counts: collected.counts,
+      counts: inventory.counts,
     };
   }
+
+  // 2. Hydrate server-owned legacy v4 blobs only when building a new checkpoint.
+  const collected = fetchLegacyBlobs
+    ? await collectAccountLegacyHistory(cleanAccountId, {
+        db,
+        store,
+        env,
+        clientDocs,
+        chainId,
+        targetL1Address: l1Wallet.l1Address,
+        recipientXWingKeyIdHex,
+        fetchLegacyBlobs: true,
+        getLinkedWalletFn,
+        getContextHistoryFn,
+        getContextDocumentFn,
+        listLegacyContextRowsFn,
+        listLegacyTasksFn,
+        fetchIpfsJsonFn,
+        decryptTasknodePayloadFn,
+      })
+    : inventory;
 
   const built = await buildAndPinHistoryArchive({
     accountId: cleanAccountId,
@@ -463,6 +687,9 @@ export async function runAccountHistoryPort(
     chunkSizeBytes,
   });
 
+  // Only server-owned v4 CIDs whose full content was verified hydrated into the replacement archive
+  // are persisted as deletion-eligible (`legacy_cids_json`). Metadata-only, unreachable, capped, and
+  // client-supplied doc CIDs are NEVER eligible for provider unpinning.
   const saved = await saveCheckpoint(
     {
       accountId: cleanAccountId,
@@ -476,7 +703,7 @@ export async function runAccountHistoryPort(
       portedDocCount: collected.counts.doc,
       manifestCid: built.manifestCid,
       chunkCids: built.chunkCids,
-      legacyCids: collected.legacyCids,
+      legacyCids: collected.unpinEligibleCids,
       unpinnedCids: [],
       pointerV5MemoHex: built.pointerV5MemoHex,
       provenanceHash: collected.provenanceHash,
@@ -487,17 +714,23 @@ export async function runAccountHistoryPort(
     { db, store }
   );
 
+  // On concurrent insert conflict recovery, derive EVERY response field from the winning checkpoint.
+  const winning = saved.checkpoint;
+  const responseMemo = saved.conflictRecovered
+    ? buildMemoSummaryFromHex(winning.pointerV5MemoHex)
+    : built.memo;
+
   return {
     ok: true,
     idempotent: saved.conflictRecovered,
-    mode: built.mode,
-    chainId,
-    manifestCid: saved.checkpoint.manifestCid,
-    chunkCids: saved.checkpoint.chunkCids,
-    pointerV5MemoHex: saved.checkpoint.pointerV5MemoHex,
-    memo: built.memo,
+    mode: winning.chunkCids.length > 0 ? "manifest" : "single",
+    chainId: winning.chainId,
+    manifestCid: winning.manifestCid,
+    chunkCids: winning.chunkCids,
+    pointerV5MemoHex: winning.pointerV5MemoHex,
+    memo: responseMemo,
     recipientPolicy: built.recipientPolicy,
-    checkpoint: publicCheckpointSummary(saved.checkpoint),
+    checkpoint: publicCheckpointSummary(winning),
     counts: collected.counts,
   };
 }
@@ -513,8 +746,9 @@ export async function confirmHistoryPortAnchor(
     env = process.env,
     verifyAnchorTxFn = null,
     unpinCidFn = unpinIpfsCid,
-    isCidReferencedByOtherAccountFn = isLegacyCidReferencedByOtherAccount,
+    isCidReferencedByOtherAccountFn = null,
     verifyManifestPinnedFn = null,
+    fetchBlockFn = fetchRawCidv1Block,
   } = {}
 ) {
   const cleanAccountId = cleanText(accountId, 180);
@@ -558,40 +792,42 @@ export async function confirmHistoryPortAnchor(
         `Checkpoint must be in 'pinned' state before anchoring (current state: '${checkpoint.status}').`
       );
     }
+    // Fail closed: require on-chain L1 anchor verification (via configured L1 read RPC or injected verifier).
     const verifier = typeof verifyAnchorTxFn === "function"
       ? verifyAnchorTxFn
       : hasConfiguredL1ReadRpc(env)
         ? defaultVerifyAnchorTxOnL1
         : null;
-    if (verifier) {
-      const verified = await verifier({
-        anchorTxHash: cleanTxHash,
-        expectedAccount: checkpoint.targetL1Address,
-        expectedMemoHex: checkpoint.pointerV5MemoHex,
-        chainId: checkpoint.chainId,
-        env,
-      });
-      if (!verified?.ok) {
-        throw httpError(
-          409,
-          "history_port_anchor_verification_failed",
-          `Could not verify anchor transaction on ${checkpoint.chainId}: ${verified?.reason || "unverified"}.`
-        );
-      }
-      anchorVerifiedOnChain = true;
+    if (!verifier) {
+      throw httpError(
+        409,
+        "history_port_anchor_verification_unavailable",
+        `L1 read RPC is not configured to verify anchor transactions on ${checkpoint.chainId}.`
+      );
     }
+    const verified = await verifier({
+      anchorTxHash: cleanTxHash,
+      expectedAccount: checkpoint.targetL1Address,
+      expectedMemoHex: checkpoint.pointerV5MemoHex,
+      chainId: checkpoint.chainId,
+      env,
+    });
+    if (!verified?.ok) {
+      throw httpError(
+        409,
+        "history_port_anchor_verification_failed",
+        `Could not verify anchor transaction on ${checkpoint.chainId}: ${verified?.reason || "unverified"}.`
+      );
+    }
+    anchorVerifiedOnChain = true;
 
-    const saved = await saveCheckpoint(
-      {
-        ...checkpoint,
-        status: "anchored",
-        anchorTxHash: cleanTxHash,
-        errorCode: "",
-        errorMessage: "",
-      },
+    const transitioned = await transitionCheckpointToAnchored(
+      checkpoint.portId,
+      cleanAccountId,
+      cleanTxHash,
       { db, store }
     );
-    anchoredCheckpoint = saved.checkpoint;
+    anchoredCheckpoint = transitioned.checkpoint;
   }
 
   let unpinResult = null;
@@ -602,6 +838,7 @@ export async function confirmHistoryPortAnchor(
       unpinCidFn,
       isCidReferencedByOtherAccountFn,
       verifyManifestPinnedFn,
+      fetchBlockFn,
       db,
       store,
       env,
@@ -627,3 +864,5 @@ export async function confirmHistoryPortAnchor(
       : {}),
   };
 }
+
+export { isLegacyCidReferencedByOtherAccount };

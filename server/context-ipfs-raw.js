@@ -375,7 +375,7 @@ async function unpinCidFromFirstParty({ normalizedCid, timeoutMs, config, fetchI
     }
     const detail = String(result?.Message || result?.message || text || "").toLowerCase();
     if (!response.ok) {
-      if (response.status === 404 || detail.includes("not pinned")) {
+      if (detail.includes("not pinned")) {
         return { ok: true, provider: "first_party_ipfs", cid: normalizedCid, alreadyUnpinned: true };
       }
       return {
@@ -414,7 +414,11 @@ async function unpinCidFromPinata({ normalizedCid, timeoutMs, headers, fetchImpl
     const text = await response.text().catch(() => "");
     const lower = text.toLowerCase();
     if (!response.ok) {
-      if (response.status === 404 || lower.includes("not found") || lower.includes("not pinned")) {
+      if (
+        response.status === 404 ||
+        lower.includes("current_user_has_not_pinned_cid") ||
+        lower.includes("not pinned")
+      ) {
         return { ok: true, provider: "pinata", cid: normalizedCid, alreadyUnpinned: true };
       }
       return {

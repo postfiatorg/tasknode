@@ -12,15 +12,19 @@ import { getLinkedWallet } from "../repositories/account-wallets.js";
 import { getContextDocument, getContextHistory } from "../repositories/context.js";
 import { listLegacyContextRows, listLegacyTasks } from "../repositories/legacy-pftasks-history.js";
 import { decryptTasknodeServicePayload, tasknodeServiceIdentityFromEnv } from "../task-payloads.js";
-import { cidMultibaseToBin } from "./message-protocol.js";
+import { MAX_MANIFEST_PLAINTEXT_BYTES, cidMultibaseToBin } from "./message-protocol.js";
 
 export const HISTORY_ARCHIVE_SCHEMA = "pf.history.archive.v1";
 export const HISTORY_ARCHIVE_VERSION = 1;
 export const MAX_HISTORY_CLIENT_DOCS = 200;
 export const MAX_HISTORY_CLIENT_DOC_BYTES = 2 * 1024 * 1024;
-export const MAX_HISTORY_CLIENT_DOCS_TOTAL_BYTES = 8 * 1024 * 1024;
+// Keep combined client document content <= 6 MiB so JSON framing fits inside the 8 MiB HTTP body limit.
+export const MAX_HISTORY_CLIENT_DOCS_TOTAL_BYTES = 6 * 1024 * 1024;
 
 const MAX_LEGACY_BLOB_HYDRATIONS = 100;
+const TASK_PROJECTION_QUERY_LIMIT = 500;
+const LEGACY_CONTEXT_QUERY_LIMIT = 250;
+const RUNNING_ARCHIVE_BUDGET_BYTES = MAX_MANIFEST_PLAINTEXT_BYTES - 256 * 1024;
 
 function cleanText(value = "", max = 512) {
   return String(value ?? "").trim().slice(0, max);
@@ -144,16 +148,22 @@ export function validateClientDocsInput(clientDocs = []) {
         title,
         docType,
         body: content,
-        source: "client_decrypted_doc",
+        source: "client_doc",
       },
     });
   }
   return normalized;
 }
 
+// Deterministic provenance hash bound to stable source identities AND the target
+// L1 chain/address/X-Wing key fingerprint so relinking or key rotation creates a
+// fresh encrypted archive while retrying after legacy unpin remains strictly idempotent.
 export function computeHistoryProvenanceHash({
   accountId = "",
   sourceWallet = "",
+  chainId = "",
+  targetL1Address = "",
+  recipientXWingKeyIdHex = "",
   legacyCids = [],
   items = [],
 } = {}) {
@@ -161,20 +171,31 @@ export function computeHistoryProvenanceHash({
   const canonicalItems = items
     .map((item, index) => normalizeArchiveItem(item, index))
     .sort(compareArchiveItems)
-    .map((item) => ({
-      kind: item.kind,
-      id: item.id,
-      timestamp: item.timestamp,
-      priorCidV4: item.priorCidV4,
-      priorTxHash: item.priorTxHash,
-      contentSha256: sha256Hex(canonicalJson(item.content)),
-    }));
+    .map((item) => {
+      // Hash only stable source identity fields (never volatile IPFS hydration status/errors),
+      // plus content digest for local native docs / clientDocs that have no priorCidV4.
+      const stableContentDigest =
+        item.kind === "doc" || !item.priorCidV4
+          ? sha256Hex(canonicalJson(item.content))
+          : "";
+      return {
+        kind: item.kind,
+        id: item.id,
+        timestamp: item.timestamp,
+        priorCidV4: item.priorCidV4,
+        priorTxHash: item.priorTxHash,
+        ...(stableContentDigest ? { stableContentDigest } : {}),
+      };
+    });
   return sha256Hex(
     canonicalJson({
       schema: HISTORY_ARCHIVE_SCHEMA,
       version: HISTORY_ARCHIVE_VERSION,
       accountId: cleanText(accountId, 180),
       sourceWallet: cleanText(sourceWallet, 180),
+      ...(chainId ? { chainId: cleanText(chainId, 80) } : {}),
+      ...(targetL1Address ? { targetL1Address: cleanText(targetL1Address, 128) } : {}),
+      ...(recipientXWingKeyIdHex ? { recipientXWingKeyIdHex: cleanText(recipientXWingKeyIdHex, 64).toLowerCase() } : {}),
       legacyCids: sortedCids,
       items: canonicalItems,
     })
@@ -183,10 +204,11 @@ export function computeHistoryProvenanceHash({
 
 async function listAccountTaskProjectionRows(accountId, walletAddress, { db = null, store = null } = {}) {
   if (store?.taskProjectionsByAccount instanceof Map) {
-    return store.taskProjectionsByAccount.get(accountId) || [];
+    const rows = store.taskProjectionsByAccount.get(accountId) || [];
+    return { rows, truncated: false };
   }
   const queryFn = typeof db?.query === "function" ? db.query.bind(db) : (databaseEnabled() ? query : null);
-  if (!queryFn || !walletAddress) return [];
+  if (!queryFn || !walletAddress) return { rows: [], truncated: false };
   try {
     const result = await queryFn(
       `SELECT task_id, title, status, task_class, reward_pft, request_bundle_cid, context_cid,
@@ -195,13 +217,18 @@ async function listAccountTaskProjectionRows(accountId, walletAddress, { db = nu
         WHERE subject_wallet = $1
           AND ($2::text = '' OR account_id = $2)
         ORDER BY updated_at DESC, task_id DESC
-        LIMIT 500`,
-      [walletAddress, accountId]
+        LIMIT $3`,
+      [walletAddress, accountId, TASK_PROJECTION_QUERY_LIMIT + 1]
     );
-    return result?.rows || [];
+    const allRows = result?.rows || [];
+    const truncated = allRows.length > TASK_PROJECTION_QUERY_LIMIT;
+    return {
+      rows: truncated ? allRows.slice(0, TASK_PROJECTION_QUERY_LIMIT) : allRows,
+      truncated,
+    };
   } catch (error) {
-    if (error?.code === "42P01" || error?.code === "42703") return [];
-    return [];
+    if (error?.code === "42P01") return { rows: [], truncated: false };
+    throw httpError(503, "history_port_inventory_unavailable", "Could not read task projections for history port.");
   }
 }
 
@@ -213,10 +240,7 @@ async function hydrateLegacyV4Blob({
   serviceDecryptionReady,
 }) {
   if (!cid || !isLegacyV4Cid(cid)) {
-    return { status: "skipped_not_v4", decrypted: null };
-  }
-  if (!serviceDecryptionReady && decryptTasknodePayloadFn === decryptTasknodeServicePayload) {
-    return { status: "metadata_only_no_service_key", decrypted: null };
+    return { status: "skipped_not_v4", decrypted: null, contentVerifiedArchived: false };
   }
   try {
     const fetched = await fetchIpfsJsonFn({ cid, env, timeoutMs: 8_000 });
@@ -225,28 +249,34 @@ async function hydrateLegacyV4Blob({
         status: "metadata_only_unreachable",
         error: cleanText(fetched?.error || "ipfs_fetch_failed", 120),
         decrypted: null,
+        contentVerifiedArchived: false,
       };
     }
     const blob = fetched.payload;
     if (blob && typeof blob === "object" && blob.enc === "ENC_X25519_XCHACHA20P1305") {
+      if (!serviceDecryptionReady && decryptTasknodePayloadFn === decryptTasknodeServicePayload) {
+        return { status: "metadata_only_no_service_key", decrypted: null, contentVerifiedArchived: false };
+      }
       try {
         const decrypted = await decryptTasknodePayloadFn({ blob, env });
-        return { status: "decrypted", decrypted };
+        return { status: "decrypted", decrypted, contentVerifiedArchived: true };
       } catch (err) {
         const reason = cleanText(err?.message || "decrypt_failed", 120);
         return {
           status: reason.includes("recipient_missing") ? "metadata_only_user_encrypted" : "metadata_only_decrypt_failed",
           error: reason,
           decrypted: null,
+          contentVerifiedArchived: false,
         };
       }
     }
-    return { status: "plaintext_v4", decrypted: blob };
+    return { status: "plaintext_v4", decrypted: blob, contentVerifiedArchived: true };
   } catch (error) {
     return {
       status: "metadata_only_unreachable",
       error: cleanText(error?.message || "ipfs_fetch_failed", 120),
       decrypted: null,
+      contentVerifiedArchived: false,
     };
   }
 }
@@ -259,6 +289,9 @@ export async function collectAccountLegacyHistory(
     env = process.env,
     clientDocs = [],
     walletAddress = "",
+    chainId = "",
+    targetL1Address = "",
+    recipientXWingKeyIdHex = "",
     fetchLegacyBlobs = true,
     getLinkedWalletFn = getLinkedWallet,
     getContextHistoryFn = getContextHistory,
@@ -282,7 +315,7 @@ export async function collectAccountLegacyHistory(
     sourceWallet = cleanText(typeof entry === "string" ? entry : entry?.address || "", 180);
   }
   if (!sourceWallet && typeof getLinkedWalletFn === "function") {
-    const linked = await getLinkedWalletFn({ accountId: cleanAccountId }).catch(() => null);
+    const linked = await getLinkedWalletFn({ accountId: cleanAccountId });
     if (linked?.status === "linked" && linked.address) {
       sourceWallet = cleanText(linked.address, 180);
     }
@@ -295,31 +328,48 @@ export async function collectAccountLegacyHistory(
     contextHistory = await getContextHistoryFn({
       accountId: cleanAccountId,
       walletAddress: sourceWallet,
-    }).catch(() => null);
+    });
   }
 
   let legacyContextRows = [];
+  let inventoryTruncated = false;
   if (store?.legacyContextRowsByAccount instanceof Map) {
     legacyContextRows = store.legacyContextRowsByAccount.get(cleanAccountId) || [];
   } else if (sourceWallet && (db || databaseEnabled()) && typeof listLegacyContextRowsFn === "function") {
-    legacyContextRows = await listLegacyContextRowsFn({
-      accountId: cleanAccountId,
-      walletAddress: sourceWallet,
-      limit: 250,
-    }).catch(() => []);
+    try {
+      legacyContextRows = await listLegacyContextRowsFn({
+        accountId: cleanAccountId,
+        walletAddress: sourceWallet,
+        limit: LEGACY_CONTEXT_QUERY_LIMIT,
+      });
+      if (legacyContextRows.length >= LEGACY_CONTEXT_QUERY_LIMIT) inventoryTruncated = true;
+    } catch (error) {
+      if (error?.code !== "42P01") {
+        throw httpError(503, "history_port_inventory_unavailable", "Could not read legacy context revisions.");
+      }
+    }
   }
 
   let legacyTasks = [];
   if (store?.legacyTasksByAccount instanceof Map) {
     legacyTasks = store.legacyTasksByAccount.get(cleanAccountId) || [];
   } else if (sourceWallet && (db || databaseEnabled()) && typeof listLegacyTasksFn === "function") {
-    legacyTasks = await listLegacyTasksFn({
-      accountId: cleanAccountId,
-      walletAddress: sourceWallet,
-    }).catch(() => []);
+    try {
+      legacyTasks = await listLegacyTasksFn({
+        accountId: cleanAccountId,
+        walletAddress: sourceWallet,
+      });
+      if (legacyTasks.length >= 500) inventoryTruncated = true;
+    } catch (error) {
+      if (error?.code !== "42P01") {
+        throw httpError(503, "history_port_inventory_unavailable", "Could not read legacy tasks.");
+      }
+    }
   }
 
-  const taskProjections = await listAccountTaskProjectionRows(cleanAccountId, sourceWallet, { db, store });
+  const taskProjResult = await listAccountTaskProjectionRows(cleanAccountId, sourceWallet, { db, store });
+  const taskProjections = taskProjResult.rows;
+  if (taskProjResult.truncated) inventoryTruncated = true;
 
   const serviceIdentity = fetchLegacyBlobs
     ? await tasknodeServiceIdentityFromEnv(env).catch(() => null)
@@ -328,19 +378,28 @@ export async function collectAccountLegacyHistory(
 
   const items = [];
   const seenKeys = new Set();
-  const legacyCidSet = new Set();
+  // observedLegacyCidSet: server-owned v4 CIDs seen across account inventory (never client-supplied!).
+  const observedLegacyCidSet = new Set();
+  // unpinEligibleCidSet: ONLY server-owned v4 CIDs whose full content was actually hydrated into the archive.
+  const unpinEligibleCidSet = new Set();
   const hydrationCache = new Map();
   let hydrationAttempts = 0;
   let skippedHydrationCount = 0;
+  let runningArchiveBytes = 0;
 
-  async function maybeHydrateCid(cid) {
+  async function maybeHydrateServerOwnedCid(cid) {
     const normalized = normalizeContextCid(cid);
-    if (!normalized || !isLegacyV4Cid(normalized)) return { status: "none", decrypted: null };
-    legacyCidSet.add(normalized);
-    if (!fetchLegacyBlobs) return { status: "deferred", decrypted: null };
+    if (!normalized || !isLegacyV4Cid(normalized)) {
+      return { status: "none", decrypted: null, contentVerifiedArchived: false };
+    }
+    observedLegacyCidSet.add(normalized);
+    if (!fetchLegacyBlobs) {
+      return { status: "deferred", decrypted: null, contentVerifiedArchived: false };
+    }
     if (hydrationCache.has(normalized)) return hydrationCache.get(normalized);
     if (hydrationAttempts >= MAX_LEGACY_BLOB_HYDRATIONS) {
-      return { status: "metadata_only_cap_reached", decrypted: null };
+      skippedHydrationCount += 1;
+      return { status: "metadata_only_cap_reached", decrypted: null, contentVerifiedArchived: false };
     }
     hydrationAttempts += 1;
     const outcome = await hydrateLegacyV4Blob({
@@ -350,18 +409,45 @@ export async function collectAccountLegacyHistory(
       decryptTasknodePayloadFn,
       serviceDecryptionReady,
     });
-    if (outcome.status.startsWith("metadata_only_")) skippedHydrationCount += 1;
+    if (outcome.contentVerifiedArchived && outcome.decrypted !== null) {
+      const payloadBytes = Buffer.byteLength(canonicalJson(outcome.decrypted), "utf8");
+      if (runningArchiveBytes + payloadBytes > RUNNING_ARCHIVE_BUDGET_BYTES) {
+        const capped = {
+          status: "metadata_only_size_budget_exceeded",
+          decrypted: null,
+          contentVerifiedArchived: false,
+        };
+        skippedHydrationCount += 1;
+        hydrationCache.set(normalized, capped);
+        return capped;
+      }
+      runningArchiveBytes += payloadBytes;
+      unpinEligibleCidSet.add(normalized);
+    } else if (outcome.status.startsWith("metadata_only_")) {
+      skippedHydrationCount += 1;
+    }
     hydrationCache.set(normalized, outcome);
     return outcome;
   }
 
-  function addItem(rawItem) {
+  function addItem(rawItem, { serverOwned = true } = {}) {
     const item = normalizeArchiveItem(rawItem, items.length);
-    const dedupeKey = `${item.kind}:${item.priorCidV4 || item.priorTxHash || item.id}`;
+    // Deduplicate by stable event/revision identity so distinct events reusing one CID are preserved.
+    const dedupeKey = `${item.kind}:${item.id}:${item.priorTxHash || ""}:${item.priorCidV4 || ""}`;
     if (seenKeys.has(dedupeKey)) return;
     seenKeys.add(dedupeKey);
-    if (item.priorCidV4 && isLegacyV4Cid(item.priorCidV4)) {
-      legacyCidSet.add(item.priorCidV4);
+    const itemBytes = Buffer.byteLength(canonicalJson(item), "utf8");
+    if (runningArchiveBytes + itemBytes > MAX_MANIFEST_PLAINTEXT_BYTES) {
+      throw httpError(
+        413,
+        "history_archive_exceeds_16mib",
+        "Account history archive exceeds the 16 MiB Manifest size limit."
+      );
+    }
+    runningArchiveBytes += itemBytes;
+    // Client-supplied doc CIDs NEVER enter observedLegacyCidSet or unpinEligibleCidSet!
+    if (serverOwned && item.priorCidV4 && isLegacyV4Cid(item.priorCidV4)) {
+      observedLegacyCidSet.add(item.priorCidV4);
     }
     items.push(item);
   }
@@ -370,7 +456,7 @@ export async function collectAccountLegacyHistory(
   for (let i = 0; i < contextUpdates.length; i += 1) {
     const ptr = contextUpdates[i];
     const cid = normalizeContextCid(ptr?.cid || "");
-    const hydration = await maybeHydrateCid(cid);
+    const hydration = await maybeHydrateServerOwnedCid(cid);
     addItem({
       kind: "context",
       id: cleanText(ptr?.contextId || ptr?.txHash || cid || `context_ptr_${i + 1}`, 180),
@@ -393,7 +479,7 @@ export async function collectAccountLegacyHistory(
   for (let i = 0; i < legacyContextRows.length; i += 1) {
     const row = legacyContextRows[i];
     const cid = normalizeContextCid(row?.cid || "");
-    const hydration = await maybeHydrateCid(cid);
+    const hydration = await maybeHydrateServerOwnedCid(cid);
     addItem({
       kind: "context",
       id: cleanText(row?.id || row?.context_id || cid || `legacy_ctx_${i + 1}`, 180),
@@ -412,7 +498,7 @@ export async function collectAccountLegacyHistory(
   }
 
   if (!store && typeof getContextDocumentFn === "function") {
-    const currentDoc = await getContextDocumentFn({ accountId: cleanAccountId }).catch(() => null);
+    const currentDoc = await getContextDocumentFn({ accountId: cleanAccountId });
     if (currentDoc && Number(currentDoc.revision || 0) > 0 && currentDoc.body) {
       addItem({
         kind: "context",
@@ -434,7 +520,7 @@ export async function collectAccountLegacyHistory(
   for (let i = 0; i < taskEvents.length; i += 1) {
     const ev = taskEvents[i];
     const cid = normalizeContextCid(ev?.cid || "");
-    const hydration = await maybeHydrateCid(cid);
+    const hydration = await maybeHydrateServerOwnedCid(cid);
     addItem({
       kind: "task",
       id: cleanText(ev?.eventId || ev?.taskId || ev?.txHash || cid || `task_event_${i + 1}`, 180),
@@ -457,12 +543,14 @@ export async function collectAccountLegacyHistory(
 
   for (let i = 0; i < taskProjections.length; i += 1) {
     const row = taskProjections[i];
-    const cids = [row?.last_event_cid, row?.request_bundle_cid, row?.context_cid]
-      .map((entry) => normalizeContextCid(entry || ""))
-      .filter((entry) => entry && isLegacyV4Cid(entry));
+    const cids = [...new Set(
+      [row?.last_event_cid, row?.request_bundle_cid, row?.context_cid]
+        .map((entry) => normalizeContextCid(entry || ""))
+        .filter((entry) => entry && isLegacyV4Cid(entry))
+    )];
     const primaryCid = cids[0] || "";
-    for (const extraCid of cids) legacyCidSet.add(extraCid);
-    const hydration = await maybeHydrateCid(primaryCid);
+    for (const extraCid of cids) observedLegacyCidSet.add(extraCid);
+    const hydration = await maybeHydrateServerOwnedCid(primaryCid);
     addItem({
       kind: "task",
       id: cleanText(row?.task_id || `task_proj_${i + 1}`, 180),
@@ -503,12 +591,14 @@ export async function collectAccountLegacyHistory(
     });
   }
 
+  // Client-supplied documents are archived strictly as user-only docs and NEVER added to deletion sets.
   for (const doc of validatedClientDocs) {
-    addItem(doc);
+    addItem(doc, { serverOwned: false });
   }
 
   items.sort(compareArchiveItems);
-  const legacyCids = [...legacyCidSet].sort();
+  const observedLegacyCids = [...observedLegacyCidSet].sort();
+  const unpinEligibleCids = [...unpinEligibleCidSet].sort();
   const contextCount = items.filter((item) => item.kind === "context").length;
   const taskCount = items.filter((item) => item.kind === "task").length;
   const docCount = items.filter((item) => item.kind === "doc").length;
@@ -516,7 +606,10 @@ export async function collectAccountLegacyHistory(
   const provenanceHash = computeHistoryProvenanceHash({
     accountId: cleanAccountId,
     sourceWallet,
-    legacyCids,
+    chainId,
+    targetL1Address,
+    recipientXWingKeyIdHex,
+    legacyCids: observedLegacyCids,
     items,
   });
 
@@ -524,13 +617,16 @@ export async function collectAccountLegacyHistory(
     accountId: cleanAccountId,
     sourceWallet,
     items,
-    legacyCids,
+    legacyCids: observedLegacyCids,
+    unpinEligibleCids,
+    inventoryTruncated,
     counts: {
       total: items.length,
       context: contextCount,
       task: taskCount,
       doc: docCount,
-      legacyCidCount: legacyCids.length,
+      legacyCidCount: observedLegacyCids.length,
+      unpinEligibleCidCount: unpinEligibleCids.length,
       skippedHydrationCount,
     },
     provenanceHash,

@@ -567,26 +567,30 @@ test("idempotency, fail-closed unpin gates, and shared-CID protection work end t
     xwingPubkeyHex: ids.userXWing.publicKey.toString("hex"),
   });
 
-  // 1. First run pins archive and creates checkpoint.
+  // 1. First run hydrates server-owned v4 blobs, pins archive, and creates checkpoint.
   const firstRun = await runAccountHistoryPort("acct_life", {
     store,
     pinBlockFn: ipfs.pinBlockFn,
     serviceSigner: ids.serviceSigner,
     getLinkedL1WalletFn,
-    fetchLegacyBlobs: false,
+    fetchLegacyBlobs: true,
+    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: { body: `content:${cid}` } }),
   });
   assert.equal(firstRun.ok, true);
   assert.equal(firstRun.idempotent, false);
   assert.equal(firstRun.checkpoint.status, "pinned");
   assert.equal(ipfs.pinCalls, 1);
 
-  // 2. Second run with identical history returns existing checkpoint with ZERO duplicate pins!
+  // 2. Second run with identical history returns existing checkpoint with ZERO duplicate pins (even if legacy blobs are now offline!).
   const secondRun = await runAccountHistoryPort("acct_life", {
     store,
     pinBlockFn: ipfs.pinBlockFn,
     serviceSigner: ids.serviceSigner,
     getLinkedL1WalletFn,
-    fetchLegacyBlobs: false,
+    fetchLegacyBlobs: true,
+    fetchIpfsJsonFn: async () => {
+      throw new Error("should_not_fetch_legacy_ipfs_on_idempotent_retry");
+    },
   });
   assert.equal(secondRun.ok, true);
   assert.equal(secondRun.idempotent, true);
@@ -697,8 +701,10 @@ test("API routes enforce auth, method checks, cross-account expectedAccountId gu
   const historyPortDeps = {
     store,
     pinBlockFn: ipfs.pinBlockFn,
+    fetchBlockFn: ipfs.fetchBlockFn,
     serviceSigner: ids.serviceSigner,
-    fetchLegacyBlobs: false,
+    fetchLegacyBlobs: true,
+    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: { body: `route:${cid}` } }),
     getLinkedL1WalletFn: async ({ accountId }) =>
       accountId === "acct_route"
         ? {

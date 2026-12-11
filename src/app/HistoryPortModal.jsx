@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
 import { transactionExplorerHref } from "../pftl-explorer.js";
 import "./history-port-modal.css";
@@ -36,26 +36,46 @@ export default function HistoryPortModal({
   const [copiedField, setCopiedField] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const reqSeqRef = useRef(0);
+  const lastPortIdRef = useRef("");
+
+  const syncCheckpointUiState = useCallback((nextCheckpoint) => {
+    const nextPortId = nextCheckpoint?.portId || "";
+    if (nextPortId !== lastPortIdRef.current) {
+      lastPortIdRef.current = nextPortId;
+      setAnchorTxInput(nextCheckpoint?.anchorTxHash || "");
+      setUnpinOptIn(false);
+    } else if (nextCheckpoint?.anchorTxHash) {
+      setAnchorTxInput(nextCheckpoint.anchorTxHash);
+    }
+  }, []);
 
   const loadStatus = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError("");
     try {
       const next = await apiJson("/api/account/history-port/status");
+      if (reqSeqRef.current !== seq) return;
       setStatus(next);
-      if (next?.checkpoint?.anchorTxHash) {
-        setAnchorTxInput(next.checkpoint.anchorTxHash);
-      }
+      syncCheckpointUiState(next?.checkpoint || null);
     } catch (err) {
+      if (reqSeqRef.current !== seq) return;
       setError(err?.message || "Could not load legacy history inventory.");
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === seq) setLoading(false);
     }
-  }, []);
+  }, [syncCheckpointUiState]);
 
   useEffect(() => {
+    lastPortIdRef.current = "";
+    setStatus(null);
+    setAnchorTxInput("");
+    setUnpinOptIn(false);
+    setNotice("");
+    setError("");
     loadStatus();
-  }, [loadStatus]);
+  }, [accountId, chainId, loadStatus]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -89,6 +109,7 @@ export default function HistoryPortModal({
         ...(prev || {}),
         checkpoint: result.checkpoint,
       }));
+      syncCheckpointUiState(result.checkpoint);
       setNotice(
         result.idempotent
           ? "Loaded existing X-Wing checkpoint for this history snapshot."
@@ -123,6 +144,7 @@ export default function HistoryPortModal({
         ...(prev || {}),
         checkpoint: result.checkpoint,
       }));
+      syncCheckpointUiState(result.checkpoint);
       setNotice("Post Fiat L1 anchor transaction confirmed. You may now optionally unpin old v4 IPFS blobs.");
     } catch (err) {
       setError(err?.message || "Could not confirm L1 anchor transaction.");
@@ -152,11 +174,14 @@ export default function HistoryPortModal({
         checkpoint: result.checkpoint,
       }));
       const count = result?.unpin?.unpinnedCount ?? result?.checkpoint?.unpinnedCount ?? 0;
-      setNotice(
-        result?.unpin?.partial
-          ? `Unpinned ${count} legacy v4 blob(s); some blobs can be retried later.`
-          : `Unpinned ${count} verified legacy v4 blob(s).`
-      );
+      const failedCount = result?.unpin?.failedCount ?? 0;
+      if (result?.unpin?.ok === false) {
+        setError(
+          `Cleanup incomplete: ${failedCount} legacy v4 blob(s) could not be verified or unpinned (${count} unpinned). Retry once providers recover.`
+        );
+      } else {
+        setNotice(`Unpinned ${count} verified legacy v4 blob(s).`);
+      }
     } catch (err) {
       setError(err?.message || "Could not unpin legacy v4 blobs.");
     } finally {

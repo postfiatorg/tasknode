@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Archive, Radio, Wallet, X } from "lucide-react";
 import "./network-mode.css";
 
@@ -55,6 +55,9 @@ export function NetworkModeBanner({
   onOpenWallet,
 }) {
   const [portOpen, setPortOpen] = useState(false);
+  useEffect(() => {
+    setPortOpen(false);
+  }, [accountId, chainId]);
   if (!isL1) return null;
   return (
     <>
@@ -88,6 +91,7 @@ export function NetworkModeBanner({
       {portOpen && (
         <Suspense fallback={null}>
           <HistoryPortModal
+            key={`${accountId}:${chainId}`}
             accountId={accountId}
             chainId={chainId}
             l1ExplorerUrl={l1ExplorerUrl}
