@@ -5,15 +5,18 @@ import { getTaskDetail } from "./repositories/tasks.js";
 import { resolveTasknodeEncryptionKey } from "./context-publish.js";
 import { signTaskTransition } from "./task-transition-signatures.js";
 import {
-  DEFAULT_FASTPAY_CHAIN_ID,
-  assertVerifiedFastPayReceipt,
-  isFastPayPayoutsEnabled,
-  isL1Address,
-  isL1OnlyMode,
+  isOptionDAddress,
   signFastPayRewardTransition,
 } from "./l1/fastpay-payout.js";
-import { resolveFastPayRecipient } from "./l1/fastpay-config.js";
-import { isAccountOnL1Network } from "./l1/account-network-mode.js";
+import { NETWORK_MODES } from "./l1/account-network-mode.js";
+import {
+  executeTaskRewardFastPayPayout,
+  isTaskOnL1Lane,
+  resolveTaskRewardPayoutLane,
+  tryReconcileSubmitUnknownFastPayReward,
+} from "./l1/fastpay-reward-lane.js";
+
+export { isTaskOnL1Lane };
 import {
   agentDecisionsEnabled,
   boardForTask,
@@ -416,10 +419,10 @@ export async function processVerificationResponse(row, {
     markWorkerPublishedFn = markWorkerPublished,
     syncTaskWalletsFn = syncTaskWallets,
     publishAuthorityPointerFn = publishAuthorityPointer,
+    submitL1AnchorFn = null,
     agentDecisionsEnabledFn = agentDecisionsEnabled,
     getLinkedL1WalletFn = undefined,
     findLinkedL1WalletOwnerFn = undefined,
-    getAccountNetworkModeFn = undefined,
   } = deps;
   const workerName = "reward_scoring";
   if (String(row.task_id).startsWith("task_reinstate_")) return { ok: true, skipped: true, reason: "unpaid_reinstatement" };
@@ -436,40 +439,38 @@ export async function processVerificationResponse(row, {
     logger.info?.("task_reward_scoring_parked_blacklisted", { taskId: row.task_id, reasonCode: blacklisted.reason_code || "" });
     return { ok: true, taskId: row.task_id, skipped: true, reason: "account_blacklisted_parked" };
   }
-  const l1Only = isL1OnlyMode(env);
-  const accountOnL1 = await isAccountOnL1Network(row.account_id, { env, getAccountNetworkModeFn });
-  const effectiveL1 = l1Only || accountOnL1;
-  const fastpayEnabled = isFastPayPayoutsEnabled(env);
-  const fastpayRecipient = (fastpayEnabled || effectiveL1)
-    ? await resolveFastPayRecipient({
-        row,
-        accountId: row.account_id,
-        walletAddress: row.subject_wallet,
-        chainId: fastpayDriver?.chainId || DEFAULT_FASTPAY_CHAIN_ID,
-        env,
-        ...(getLinkedL1WalletFn ? { getLinkedL1WalletFn } : {}),
-        ...(findLinkedL1WalletOwnerFn ? { findLinkedL1WalletOwnerFn } : {}),
-      })
-    : { recipientAccount: "", recipientPubkeyHex: "", recipientXWingPublicKey: null, serviceXWingPublicKey: null };
-  const useFastPay = Boolean(
-    (fastpayEnabled || effectiveL1) &&
-    fastpayDriver &&
-    isL1Address(fastpayRecipient.recipientAccount)
-  );
-  if (effectiveL1 && !useFastPay) {
-    const code = !fastpayDriver
-      ? (l1Only ? "fastpay_driver_required_in_l1_only_mode" : "fastpay_driver_required_for_l1_account")
-      : "fastpay_l1_recipient_wallet_required";
-    const err = Object.assign(new Error(code), {
-      code,
-      status: 409,
-      submissionAttempted: false,
-      actionRequired: !fastpayDriver
-        ? "Configure the Option D FastPay payout driver before settling L1 rewards."
-        : "Link an Option D postfiat-testnet-1 wallet in the Wallet tab before receiving L1 task rewards.",
+  // Reconcile any persisted FastPay `submit_unknown` reward BEFORE resolving current recipient keys
+  // so a subsequent wallet relink can never strand an already-paid reward.
+  const preExistingPaymentGuard = rewardPaymentGuard(row.metadata_json);
+  if (
+    isTaskOnL1Lane(row)
+    && fastpayDriver
+    && rewardPaymentGuardStatus(preExistingPaymentGuard) === "submit_unknown"
+  ) {
+    const reconciled = await tryReconcileSubmitUnknownFastPayReward({
+      row,
+      workerName,
+      existingPaymentGuard: preExistingPaymentGuard,
+      fastpayDriver,
+      acquireReviewPublicationLockFn,
+      releaseReviewPublicationLockFn,
+      publicationLockPublishedRefFn: publicationLockPublishedRef,
+      updateRewardPaymentGuardFn,
+      markRewardPaymentSubmittedFn,
+      directWriteReviewTransitionFn,
+      markReviewPublicationPublishedFn,
+      markWorkerPublishedFn,
+      logger,
     });
-    throw err;
+    if (reconciled) return reconciled;
   }
+  const { taskIsL1, useFastPay, fastpayRecipient } = await resolveTaskRewardPayoutLane({
+    row,
+    fastpayDriver,
+    env,
+    getLinkedL1WalletFn,
+    findLinkedL1WalletOwnerFn,
+  });
   let tasknodeKey = null;
   let authorityWallet = null;
   let rewardWallet = null;
@@ -801,63 +802,43 @@ export async function processVerificationResponse(row, {
 
     publicationAttempted = true;
     if (useFastPay) {
-      const fastpayReceipt = await fastpayDriver.executePayout({
-        payoutId: row.task_id,
-        taskId: row.task_id,
-        recipientAccount: fastpayRecipient.recipientAccount,
-        recipientPubkeyHex: fastpayRecipient.recipientPubkeyHex,
-        recipientXWingPublicKey: fastpayRecipient.recipientXWingPublicKey,
-        serviceXWingPublicKey: fastpayRecipient.serviceXWingPublicKey || null,
-        amountAtoms: rewardAmountDrops,
+      reward = await executeTaskRewardFastPayPayout({
+        row,
+        fastpayDriver,
+        fastpayRecipient,
+        rewardAmountDrops,
         summary: score.reason || "Task Node reward payout",
-        allowPerAccountOptIn: accountOnL1,
-        onPrepared: ({ orderHash, lockId, cid }) => updateRewardPaymentGuardFn({
-          taskId: row.task_id,
-          patch: {
-            lane: "fastpay",
-            order_hash: orderHash,
-            fastpay_lock_id: lockId,
-            cid: cid || "",
-            recipient_account: fastpayRecipient.recipientAccount,
-            amount_atoms: rewardAmountDrops,
-          },
-        }),
+        taskIsL1,
+        updateRewardPaymentGuardFn,
       });
-      // Paid only on a verified certificate (or a validated fallback); anything else is submit_unknown.
-      assertVerifiedFastPayReceipt(fastpayReceipt);
-      await updateRewardPaymentGuardFn({
-        taskId: row.task_id,
-        patch: {
-          lane: fastpayReceipt.lane,
-          order_hash: fastpayReceipt.orderHash,
-          certificate_digest: fastpayReceipt.certificateDigest || "",
-          pointer_version: fastpayReceipt.pointerVersion || "v5",
-          explorer_badge: fastpayReceipt.badge || "Task reward",
-        },
-      });
-      reward = {
-        cid: fastpayReceipt.cid,
-        txHash: fastpayReceipt.lane === "consensus_pft" ? fastpayReceipt.txHash : fastpayReceipt.orderHash,
-        orderHash: fastpayReceipt.orderHash,
-        certificateDigest: fastpayReceipt.certificateDigest || "",
-        lane: fastpayReceipt.lane,
-        pointerVersion: fastpayReceipt.pointerVersion || "v5",
-        badge: fastpayReceipt.badge || "Task reward",
-        ledgerIndex: fastpayReceipt.blockHeight || 0,
-        engineResult: fastpayReceipt.lane === "fastpay" ? "fastpay_certified" : "consensus_validated",
-      };
     } else {
-      reward = await publishAuthorityPointerFn({
-        payload: rewardPayload,
-        contentKind: "REWARD",
-        destination: row.subject_wallet,
-        kind: "REWARD",
-        signerWallet: rewardWallet,
-        tasknodeKey,
-        accountId: row.account_id,
-        amountDrops: rewardAmountDrops,
-        onPrepared: (transactionReceipt) => updateRewardPaymentGuardFn({ taskId: row.task_id, patch: { transaction_receipt: transactionReceipt } }),
-      });
+      if (isOptionDAddress(row.subject_wallet) || taskIsL1) {
+        const err = new Error("fastpay_driver_required_for_l1_account");
+        err.code = "fastpay_driver_required_for_l1_account";
+        err.submissionAttempted = false;
+        throw err;
+      }
+      reward = await publishAuthorityPointerFn(
+        {
+          payload: rewardPayload,
+          contentKind: "REWARD",
+          destination: row.subject_wallet,
+          kind: "REWARD",
+          signerWallet: rewardWallet,
+          tasknodeKey,
+          accountId: row.account_id,
+          amountDrops: rewardAmountDrops,
+          networkMode: NETWORK_MODES.LEGACY,
+          onPrepared: (transactionReceipt) => updateRewardPaymentGuardFn({ taskId: row.task_id, patch: { transaction_receipt: transactionReceipt } }),
+        },
+        submitL1AnchorFn ? { submitL1AnchorFn } : undefined
+      );
+    }
+    if (!safeText(reward?.txHash, 240)) {
+      const err = new Error("task_reward_empty_tx_hash");
+      err.code = "task_reward_empty_tx_hash";
+      err.submissionAttempted = true;
+      throw err;
     }
     await markRewardPaymentSubmittedFn({ taskId: row.task_id, reward });
     const recordedReward = await directWriteReviewTransitionFn({

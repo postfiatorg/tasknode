@@ -26,10 +26,10 @@ import {
 import {
   isFastPayAirdropRow,
   issueDailyAirdropViaFastPay,
-  reconcileDailyAirdropViaFastPay,
   resolveDailyAirdropFastPayDriver,
   shouldUseDailyAirdropFastPay,
 } from "./l1/fastpay-daily-airdrop.js";
+import { reconcileDailyAirdropViaFastPayDriver } from "./l1/fastpay-reward-lane.js";
 import { isAccountOnL1Network } from "./l1/account-network-mode.js";
 import { getLinkedL1Wallet } from "./repositories/account-wallets.js";
 
@@ -737,7 +737,7 @@ async function dailyAirdropReconcileSyncWatermarks({
 
 export async function reconcileDailyAirdropIssuance(
   { runId = "", issuanceId = "", allowDemote = false, forceDemoteStaleSync = false, fetchImpl = fetch, env = process.env } = {},
-  { syncWallets = dailyAirdropReconcileSyncWatermarks, queryFastPayOrder = null, verifyFastPayCertificate = undefined } = {}
+  { syncWallets = dailyAirdropReconcileSyncWatermarks, queryFastPayOrder = null, verifyFastPayCertificate = undefined, fastpayDriver = undefined } = {}
 ) {
   const runFilter = safeText(runId, 120);
   const issueFilter = safeText(issuanceId, 120);
@@ -759,12 +759,13 @@ export async function reconcileDailyAirdropIssuance(
   // Classify pending airdrop rows from the persisted issuance record (never the
   // account's current toggle) so switching networks never strands an in-flight payout.
   if (isFastPayAirdropRow(row, env)) {
-    return reconcileDailyAirdropViaFastPay({
+    return reconcileDailyAirdropViaFastPayDriver({
       row,
       status,
       env,
+      fastpayDriver,
       queryFastPayOrder,
-      ...(verifyFastPayCertificate ? { verifyFastPayCertificate } : {}),
+      verifyFastPayCertificate,
       markIssuanceSubmitted,
       updateReconciliationJson: (id, reconciliation) => query(
         "UPDATE profile_daily_airdrop_issuances SET reconciliation_json = $2::jsonb, reconciled_at = now(), updated_at = now() WHERE id = $1",
