@@ -6,6 +6,7 @@ import { C, useStylesheet } from "./profile-view-shared.jsx";
 import "./profile.css";
 
 export function ProfileView({
+  isL1 = false,
   accountId = "",
   linkedWalletAddress = "",
   onProfileIdentityChange,
@@ -127,6 +128,8 @@ export function ProfileView({
         <div className="tn-fadeIn" key={view}>
           {view === "private" ? (
             <PrivateProfile
+              key={accountId}
+              isL1={isL1}
               accountId={accountId}
               linkedWalletAddress={linkedWalletAddress}
               onProfileIdentityChange={onProfileIdentityChange}

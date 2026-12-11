@@ -14,7 +14,7 @@ import {
   identityApprovalBadges,
 } from "./profile-view-shared.jsx";
 
-export function NetworkBadgesPanel({ session = null } = {}) {
+export function NetworkBadgesPanel({ session = null, onViewBadges = null } = {}) {
   const [xRefreshState, setXRefreshState] = useState({ pending: false, message: "" });
   const [githubRefreshState, setGithubRefreshState] = useState({ pending: false, message: "" });
   const [qaProviderRefreshState, setQaProviderRefreshState] = useState({
@@ -420,6 +420,27 @@ export function NetworkBadgesPanel({ session = null } = {}) {
     badgeActionState[badge.id]?.message || "",
   ].filter(Boolean);
 
+  if (onViewBadges) {
+    return (
+      <section className="pf-section profile-roles">
+        <h2>Network roles</h2>
+        <dl>
+          {identityApprovalBadges.map(badge => (
+            <div key={badge.id}>
+              <dt>{badge.label}</dt>
+              <dd>{durableBadgeFor(badge.id) ? "Active" : statusFor(badge).label}</dd>
+            </div>
+          ))}
+          <div>
+            <dt>Validator</dt>
+            <dd>{session?.validator?.bindings?.length ? "Linked" : <a href="#settings/validator">Link validator</a>}</dd>
+          </div>
+        </dl>
+        <button type="button" className="pf-text-button" onClick={onViewBadges}>View all badges</button>
+      </section>
+    );
+  }
+
   return (
     <section className="pf-section">
       <div className="pf-section-head">
@@ -523,6 +544,7 @@ export function NetworkBadgesPanel({ session = null } = {}) {
 }
 
 export function PrivateProfile({
+  isL1 = false,
   accountId = "",
   linkedWalletAddress = "",
   onProfileIdentityChange,
@@ -534,6 +556,8 @@ export function PrivateProfile({
   walletSecret = null,
   walletVault = {},
 } = {}) {
+  const [section, setSection] = useState("Overview");
+  const hidden = name => isL1 && section !== name;
   const [profileNfts, setProfileNfts] = useState([]);
   const [selectingNftId, setSelectingNftId] = useState("");
   const [nftSelectionError, setNftSelectionError] = useState("");
@@ -642,48 +666,71 @@ export function PrivateProfile({
   return (
     <div>
       <ProfileHero
+        showStats={!hidden("Overview")}
         alignment={airdropState.alignment}
         avatarNft={latestAvatarNft(profileNfts)}
         rewardHistory={rewardHistoryState.history}
         rewardRange={rewardRange}
         session={session}
-      />
-      <ValidatorProfileBanner session={session} />
-      <TodaysBriefing
-        airdrop={airdropState.latest}
-        error={airdropState.error}
-        loading={airdropState.loading}
-        pftlExplorerUrl={pftlExplorerUrl}
-      />
-      <PFTTimeseries
-        error={rewardHistoryState.error}
-        history={rewardHistoryState.history}
-        loading={rewardHistoryState.loading}
-        onRangeChange={setRewardRange}
-        range={rewardRange}
-      />
-      <NetworkBadgesPanel session={session} />
-      <ProfileStudio
-        key={accountId}
-        accountId={accountId}
-        linkedWalletAddress={linkedWalletAddress}
-        nfts={profileNfts}
-        onNftsChange={handleNftsChange}
-        onProfileAvatarChange={onProfileAvatarChange}
-        onViewGallery={scrollToNftGallery}
-        onWalletUnlock={onWalletUnlock}
-        walletSecret={walletSecret}
-        walletVault={walletVault}
-      />
-      {nftSelectionError && <p className="pf-note is-error">{nftSelectionError}</p>}
-      <NFTGallery
-        minted={profileNfts}
-        onMigrateAll={setMigratingNfts}
-        onMigrateNft={(nft) => setMigratingNfts([nft])}
-        onSetProfilePicture={setProfilePicture}
-        pftlExplorerUrl={pftlExplorerUrl}
-        selectingNftId={selectingNftId}
-      />
+      >
+        {isL1 && <nav className="profile-sections" aria-label="Profile sections">
+          {["Overview", "Badges", "Connections", "Portraits", "Edit profile"].map(name => (
+            <button type="button" key={name} aria-pressed={section === name} onClick={() => setSection(name)}>
+              {name}
+            </button>
+          ))}
+        </nav>}
+      </ProfileHero>
+      <div className={isL1 && section === "Overview" ? "profile-overview" : undefined}>
+        <div hidden={hidden("Overview")} className="profile-briefing">
+          <ValidatorProfileBanner session={session} />
+          <TodaysBriefing
+            airdrop={airdropState.latest}
+            error={airdropState.error}
+            loading={airdropState.loading}
+            pftlExplorerUrl={pftlExplorerUrl}
+          />
+        </div>
+        <div hidden={hidden("Overview")}>
+          <PFTTimeseries
+            dailyBars={isL1}
+            error={rewardHistoryState.error}
+            history={rewardHistoryState.history}
+            loading={rewardHistoryState.loading}
+            onRangeChange={setRewardRange}
+            range={rewardRange}
+          />
+        </div>
+        <div hidden={hidden("Badges") && hidden("Overview")}>
+          <NetworkBadgesPanel
+            session={session}
+            onViewBadges={isL1 && section === "Overview" ? () => setSection("Badges") : null}
+          />
+        </div>
+      </div>
+      <div hidden={hidden("Portraits")}>
+        <ProfileStudio
+          key={accountId}
+          accountId={accountId}
+          linkedWalletAddress={linkedWalletAddress}
+          nfts={profileNfts}
+          onNftsChange={handleNftsChange}
+          onProfileAvatarChange={onProfileAvatarChange}
+          onViewGallery={scrollToNftGallery}
+          onWalletUnlock={onWalletUnlock}
+          walletSecret={walletSecret}
+          walletVault={walletVault}
+        />
+        {nftSelectionError && <p className="pf-note is-error">{nftSelectionError}</p>}
+        <NFTGallery
+          minted={profileNfts}
+          onMigrateAll={setMigratingNfts}
+          onMigrateNft={(nft) => setMigratingNfts([nft])}
+          onSetProfilePicture={setProfilePicture}
+          pftlExplorerUrl={pftlExplorerUrl}
+          selectingNftId={selectingNftId}
+        />
+      </div>
       {migratingNfts.length > 0 && (
         <NftMigrationDialog
           accountId={accountId}
@@ -696,11 +743,15 @@ export function PrivateProfile({
           walletSecret={walletSecret}
         />
       )}
-      <ProfileIdentityCard
-        onProfileIdentityChange={onProfileIdentityChange}
-        session={session}
-      />
-      <ConnectionsCard accountId={accountId} pftlExplorerUrl={pftlExplorerUrl} profilePublic={profilePublic} />
+      <div hidden={hidden("Edit profile")}>
+        <ProfileIdentityCard
+          onProfileIdentityChange={onProfileIdentityChange}
+          session={session}
+        />
+      </div>
+      <div hidden={hidden("Connections")}>
+        <ConnectionsCard accountId={accountId} pftlExplorerUrl={pftlExplorerUrl} profilePublic={profilePublic} />
+      </div>
     </div>
   );
 }

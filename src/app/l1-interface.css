@@ -1,0 +1,194 @@
+/* The account network controls this surface. Keep theme roles for dark mode. */
+.app-shell[data-l1] {
+  --action: #b43d21;
+  --action-tint: #f9eae3;
+  --page-width: 1080px;
+  --gutter: clamp(18px, 4vw, 64px);
+  color: var(--tn-text);
+}
+:root:not([data-theme="dark"]) .app-shell[data-l1] {
+  --tn-bg: #fcfcfa;
+  --tn-sidebar: #f4f3ef;
+  --tn-text: #1b2221;
+  --tn-text-muted: #5b625f;
+  --tn-border: #e3e5df;
+}
+:root[data-theme="dark"] .app-shell[data-l1] {
+  --action: #ff997e;
+  --action-tint: #42291f;
+}
+.app-shell[data-l1], .app-shell[data-l1] * {
+  font-family: Arial, sans-serif !important;
+  font-style: normal !important;
+}
+.app-shell[data-l1] :focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.app-shell[data-l1] .workspace { background: var(--tn-bg); }
+.app-shell[data-l1] .sidebar { min-height: 0; background: var(--tn-sidebar); border: 0; }
+.app-shell[data-l1] .nav-list { min-height: 0; gap: 0; }
+.app-shell[data-l1]:not(.sidebar-collapsed) .nav-list > button,
+.app-shell[data-l1]:not(.sidebar-collapsed) .sidebar-menu-anchor > button {
+  height: 34px;
+  border-radius: 0;
+  padding-left: 16px;
+  color: var(--tn-text);
+}
+.app-shell[data-l1]:not(.sidebar-collapsed) .nav-list > button > svg,
+.app-shell[data-l1]:not(.sidebar-collapsed) .sidebar-menu-anchor > button > svg { display: none; }
+.app-shell[data-l1] .nav-list > button.active {
+  background: transparent;
+  color: var(--action);
+  box-shadow: inset 3px 0 var(--action);
+  font-weight: bold;
+}
+.app-shell[data-l1] .balance-pill {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.app-shell[data-l1] .network-mode-banner {
+  flex: none;
+  padding: 12px 0;
+  width: min(var(--page-width), 100% - 2 * var(--gutter));
+  margin: 0 auto;
+  border: 0;
+  border-bottom: 1px solid var(--tn-border);
+  border-radius: 0;
+  color: var(--tn-text-muted);
+  background: transparent;
+}
+.app-shell[data-l1] .network-mode-banner button {
+  color: var(--action);
+  border: 0;
+  padding: 5px 0 5px 10px;
+  background: transparent;
+}
+.app-shell[data-l1] .network-mode-banner button:hover { text-decoration: underline; }
+.app-shell[data-l1] .network-mode-banner svg { display: none; }
+.app-shell[data-l1] :is(.tasks-copy-surface, .pf-page, .directory-shell, .l1w) {
+  width: min(var(--page-width), 100% - 2 * var(--gutter));
+  max-width: none;
+  margin-inline: auto;
+  padding: 36px 0 96px;
+  font-variant-numeric: tabular-nums;
+}
+.app-shell[data-l1] :is(.tasks-copy-header, .directory-header, .pf-hero, .l1-head) h1 {
+  font-size: clamp(32px, 3.3vw, 46px);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -.035em;
+  color: var(--tn-text);
+}
+.app-shell[data-l1] :is(.profile-sections, .tasks-copy-tabs, .l1-tabs-main) {
+  display: flex;
+  gap: clamp(16px, 2vw, 30px);
+  overflow-x: auto;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--tn-border);
+  scrollbar-width: thin;
+  padding: 0;
+}
+.app-shell[data-l1] :is(.profile-sections, .tasks-copy-tabs, .l1-tabs-main) button {
+  background: transparent;
+  min-height: 44px;
+  color: var(--tn-text-muted);
+  font-size: 14px;
+  font-weight: 400;
+  cursor: pointer;
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  flex-shrink: 0;
+}
+.app-shell[data-l1] :is(.profile-sections, .tasks-copy-tabs, .l1-tabs-main) button[aria-pressed=true] {
+  color: var(--action);
+  font-weight: bold;
+  border-bottom-color: currentColor;
+}
+.app-shell[data-l1] :is(.profile-sections, .tasks-copy-tabs, .l1-tabs-main) button:focus-visible { outline-offset: -2px; }
+.app-shell[data-l1] :is(.task-request-button, .pf-button, .pf-visibility, .pf-tabs, .pf-tabs button) { border-radius: 5px; }
+.app-shell[data-l1] .tasks-copy-tabs button::after { display: none; }
+.app-shell[data-l1] .tasks-copy-tabs button span { color: inherit; border: none; background: none; padding: 0; min-width: 0; font-size: 13px; }
+.app-shell[data-l1] .task-entry { padding: 18px 0; background: none; align-items: center; }
+.app-shell[data-l1] .task-entry-signal { display: none; }
+.app-shell[data-l1] .task-entry .task-title { font-size: 17px; line-height: 1.35; }
+.app-shell[data-l1] .task-entry .task-meta { margin-top: 4px; font-size: 13px; }
+.app-shell[data-l1] .task-entry:hover { background: var(--tn-surface-hover); }
+.app-shell[data-l1] .pf-hero-portrait { width: 96px; height: 96px; border-radius: 50%; overflow: hidden; }
+.app-shell[data-l1] .pf-hero-portrait-empty { color: var(--tn-text); background: var(--tn-surface-hover); }
+.app-shell[data-l1] .pf-stats { margin-top: 22px; border-block: 1px solid var(--tn-border); }
+.app-shell[data-l1] .pf-stat { border: none; padding-left: 0; }
+.app-shell[data-l1] .pf-stat dd { font-size: clamp(22px, 2.3vw, 32px); }
+.app-shell[data-l1] .pf-stat dt { color: var(--tn-text-muted); font-size: 12px; text-transform: uppercase; }
+.app-shell[data-l1] :is(.pf-section, .pf-airdrop, .pf-badge, .pf-feedback, .pf-studio) {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  border-inline: 0;
+  padding-inline: 0;
+}
+.app-shell[data-l1] .pf-text-button { color: var(--action); }
+@media (min-width: 761px) {
+  .app-shell[data-l1]:not(.sidebar-collapsed) { grid-template-columns: 224px minmax(0, 1fr); }
+  .app-shell[data-l1]:not(.view-chat) .topbar:not(:has(.validator-header-avatar)) { display: none; }
+}
+@media (max-height: 800px) {
+  .app-shell[data-l1] .sidebar { overflow-y: auto; }
+  .app-shell[data-l1] .nav-list { min-height: max-content; }
+  .app-shell[data-l1] .recents { flex: 1 0 90px; }
+}
+@media (max-width: 760px) {
+  .app-shell[data-l1] .network-mode-banner { padding: 6px 0; gap: 2px 12px; font-size: 12px; }
+  .app-shell[data-l1] .network-mode-banner button { padding: 6px 0; font-size: 12px; }
+  .app-shell[data-l1] :is(.tasks-copy-surface, .pf-page, .directory-shell, .l1w) { padding-top: 20px; }
+  .app-shell[data-l1] .pf-hero-portrait { width: 64px; height: 64px; }
+  .app-shell[data-l1] .task-entry { gap: 8px; }
+}
+.app-shell[data-l1] .task-entry-list { background: transparent; border: 0; border-radius: 0; }
+.app-shell[data-l1] .task-entry .task-reward strong { display: inline; font-size: 16px; }
+.app-shell[data-l1] .task-entry .task-reward span { display: inline; margin-left: 4px; font-size: 12px; letter-spacing: 0; }
+.app-shell[data-l1] .task-meta > .task-dot:has(+ span:empty), .app-shell[data-l1] .task-meta > span:empty:not(.task-dot) { display: none; }
+.app-shell[data-l1] .task-entry .task-reward { min-width: auto; }
+.app-shell[data-l1] .l1-tabs-main button::after { display: none; }
+.app-shell[data-l1] .l1-head .l1-network { display: none; }
+.app-shell[data-l1] .l1-tabs-main, .app-shell[data-l1] .profile-sections { flex-wrap: wrap; row-gap: 0; }
+@media (max-width: 760px) {
+  .app-shell[data-l1] .network-mode-banner > span { flex-basis: 100%; }
+  .app-shell[data-l1] :is(.profile-sections, .l1-tabs-main, .tasks-copy-tabs) { column-gap: 14px; }
+  .app-shell[data-l1] :is(.profile-sections, .l1-tabs-main, .tasks-copy-tabs) button { font-size: 13px; min-height: 40px; }
+}
+
+/* Keep supporting workspaces and dialogs on the same surface. */
+.app-shell[data-l1] :is(.hive-route, .hgov-route, .hive-brain-page, .task-modal, .ctx-card, .collab-page) {
+  background: var(--tn-bg);
+  color: var(--tn-text);
+}
+.app-shell[data-l1] :is(.hive-header, .hgov-header, .hive-brain-head, .collab-page-header) h1 {
+  font-size: clamp(32px, 3.3vw, 46px);
+  color: var(--tn-text);
+  letter-spacing: -.035em;
+  font-weight: 700;
+}
+.app-shell[data-l1] :is(.hive-card, .hive-project-card, .hive-project-next-task, .hgov-card, .hgov-list-item, .hive-brain-card, .hive-brain-panel, .team-card, .team-stats > div, .ctx-card, .task-evidence-card) {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-top: 1px solid var(--tn-border);
+  border-radius: 0;
+  padding-inline: 0;
+}
+.app-shell[data-l1] .hive-project-grid { column-gap: 36px; }
+.app-shell[data-l1] .hive-project-next-task { background: transparent; border: 0; }
+.app-shell[data-l1] .hive-project-card:hover { background: var(--tn-surface-hover); }
+.app-shell[data-l1] .settings-modal { border-radius: 8px; background: var(--tn-surface); }
+.app-shell[data-l1] :is(.settings-modal, .task-modal, .hive-shell, .ctx-card, .collab-page) button { border-radius: 5px; }
+.app-shell[data-l1] .task-modal-tabs button[aria-selected=true] { color: var(--action); border-color: currentColor; }
+.app-shell[data-l1] .settings-rail button.active { color: var(--action); background: var(--action-tint); }
+.app-shell[data-l1] .settings-page, .app-shell[data-l1] .task-modal-body { font-size: 14px; }
+@media (max-width: 560px) {
+  .app-shell[data-l1] .hgc-page { grid-template-rows: auto minmax(0, 1fr); }
+  .app-shell[data-l1] .hgc-header { flex-wrap: wrap; }
+  .app-shell[data-l1] .hgc-header > div:last-child { flex-wrap: wrap; max-width: 100%; }
+  .app-shell[data-l1] .hgc-header select { max-width: 100%; }
+}

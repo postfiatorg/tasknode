@@ -10,7 +10,7 @@ import {
   fmtPft,
 } from "./profile-view-shared.jsx";
 
-export function RewardsChart({ data = [] }) {
+export function RewardsChart({ dailyBars = false, data = [] }) {
   const [hover, setHover] = useState(null);
   const ref = useRef(null);
   const points = Array.isArray(data) ? data : [];
@@ -25,6 +25,35 @@ export function RewardsChart({ data = [] }) {
         paddingTop: 24,
       }}>
         No rewarded task payments are available for this range yet.
+      </div>
+    );
+  }
+
+  if (dailyBars) {
+    const peak = Math.max(1, ...points.map(day => Number(day.total || 0)));
+    const dayLabel = day => new Date(day.date + "T00:00:00Z").toLocaleDateString("en-US", {
+      month: "short", day: "numeric", timeZone: "UTC",
+    });
+    return (
+      <div className="profile-earnings">
+        <span>{fmtPft(peak)} PFT</span>
+        <div className="profile-bars" role="img" aria-label="Daily PFT earned. See daily amounts below.">
+          {points.map(day => <span key={day.date}
+            style={{ height: Number(day.total || 0) / peak * 100 + "%" }}
+            title={dayLabel(day) + " · " + fmtPft(day.total) + " PFT"} />)}
+        </div>
+        <div className="profile-dates">
+          <span>{dayLabel(points[0])}</span>
+          <span>{dayLabel(points[points.length - 1])}</span>
+        </div>
+        <details>
+          <summary>Daily amounts</summary>
+          <dl>
+            {points.map(day => <div key={day.date}>
+              <dt>{dayLabel(day)}</dt><dd>{fmtPft(day.total)} PFT</dd>
+            </div>)}
+          </dl>
+        </details>
       </div>
     );
   }

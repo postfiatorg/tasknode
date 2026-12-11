@@ -1,6 +1,6 @@
 import { ValidatorAvatar, ValidatorMenuLink } from "../features/research/ValidatorStatus.jsx";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, BookOpen, Bot, ChartLine, ChevronRight, CreditCard, ExternalLink, FileText, LifeBuoy, ListTodo, Lock, LogOut, MoreHorizontal, Network, PanelLeft, Pencil, Search, Settings as SettingsIcon, ShieldBan, Share, SquarePen, Store, Unlock, User as UserIcon, Wallet, Wand2, X } from "lucide-react";
+import { Activity, BookOpen, Bot, ChartLine, ChevronRight, ExternalLink, FileText, LifeBuoy, ListTodo, Lock, LogOut, MoreHorizontal, Network, PanelLeft, Pencil, Search, Settings as SettingsIcon, ShieldBan, Share, SquarePen, Store, Unlock, User as UserIcon, Wallet, Wand2, X } from "lucide-react";
 import { fetchRuntimeConfig, requestJson } from "../api";
 import { ChatSearchModal } from "../features/chat/ChatSearchModal";
 import { createChatDeletionState } from "../features/chat/chat-deletion-state.js";
@@ -13,7 +13,7 @@ import { useHiveGroupStatus } from "../features/hive/use-hive-group-status.js";
 import { extractHydratedContext } from "../features/context/context-view-state.js";
 import { publishContextToPft } from "../features/context/context-publish";
 import { IdentityHandleDialog } from "../features/identity/IdentityControls.jsx";
-import { PostFiatLogo, SidebarButton, ToolMenuRow } from "../features/shell/ShellControls";
+import { PostFiatLogo, SidebarBalance, SidebarButton, ToolMenuRow } from "../features/shell/ShellControls";
 import { TaskDetailModal } from "../features/tasks/TaskDetailModal.jsx";
 import { TasksView } from "../features/tasks/TasksView.jsx";
 import { appendTaskActionReceipt, loadTaskActionReceipts, saveTaskActionReceipts } from "../features/tasks/task-action-receipts.js";
@@ -198,14 +198,15 @@ export function App() {
   const activeExplorerUrl = networkMode.isL1 ? `${(runtimeConfig?.l1ExplorerUrl || "https://explorer.postfiat.org").replace(/\/+$/, "")}/l1/${encodeURIComponent(networkMode.l1ChainId)}` : (runtimeConfig?.pftlExplorerUrl || "");
   const linkedWallet = signedIn && appState?.wallet?.pftWallet?.status === "linked" ? appState.wallet.pftWallet : null;
   const linkedWalletAddress = linkedWallet?.address || "";
-  const directOffchainTaskLifecycle = taskLifecycleDirectOffchain(runtimeConfig);
+  // Task state follows the account network. The legacy wallet remains independent.
+  const taskAddress = networkMode.isL1 ? networkMode.l1Address || "" : linkedWalletAddress;
   const memberProfileAccountId = view === "profile" ? memberProfileAccountIdFromLocation(locationHash) : "";
   const taskVisibleState = useMemo(() => reconcileTaskVisibleState({
     accountId: walletAccountId,
-    linkedWalletAddress,
+    linkedWalletAddress: taskAddress,
     receipts: taskActionReceipts,
     tasks: appState?.tasks || EMPTY_TASKS,
-  }), [appState?.tasks, linkedWalletAddress, taskActionReceipts, walletAccountId]);
+  }), [appState?.tasks, taskAddress, taskActionReceipts, walletAccountId]);
   const visibleTasks = taskVisibleState.tasks;
   const selectedTaskId = selectedTask?.taskId || selectedTask?.fullId || selectedTask?.id || "";
   const selectedVisibleTask = selectedTaskId ? findTaskById(visibleTasks, selectedTaskId) : null;
@@ -251,7 +252,7 @@ export function App() {
     setTaskActionReceipts((current) => {
       const pruned = reconcileTaskVisibleState({
         accountId: walletAccountId,
-        linkedWalletAddress,
+        linkedWalletAddress: taskAddress,
         receipts: current,
         tasks: appState.tasks,
       }).prunedReceipts;
@@ -263,7 +264,7 @@ export function App() {
       );
       return pruned;
     });
-  }, [appState?.tasks, linkedWalletAddress, walletAccountId]);
+  }, [appState?.tasks, taskAddress, walletAccountId]);
   useEffect(() => {
     setIdentityPromptDismissed(false);
   }, [session?.accountId]);
@@ -750,11 +751,11 @@ export function App() {
         ...current,
         tasks: mergeTaskStateWithActionReceipts(current.tasks, [receipt], {
           accountId: receipt.accountId || walletAccountId,
-          walletAddress: receipt.walletAddress || linkedWalletAddress,
+          walletAddress: receipt.walletAddress || taskAddress,
         }),
       };
     });
-  }, [linkedWalletAddress, taskActionReceipts, walletAccountId]);
+  }, [taskAddress, taskActionReceipts, walletAccountId]);
   const { addAccount, closeAccountLogin, logOut, logOutAllAccounts, removeRetainedAccount, switchAccount } = createAccountSwitcherActions({
     addingAccount,
     loadRetainedAccounts,
@@ -856,8 +857,23 @@ export function App() {
   const collaborationExtensions = appExtensionRegistry.menu("more", "collaboration", extensionContext);
   const insightExtensions = appExtensionRegistry.menu("more", "insight", extensionContext);
   const activeExtension = appExtensionRegistry.forView(view);
+  const switchToLegacy = async () => {
+    const changed = await networkMode.setMode("legacy");
+    if (changed && viewFromLocation() === "l1-wallet") navigateToView("wallet", { replace: true });
+  };
+  const networkTabs = signedIn && networkMode.available && (
+    <Suspense fallback={null}><NetworkModeSwitch network={networkMode} onLegacy={switchToLegacy} /></Suspense>
+  );
+  const taskWalletProps = {
+    linkedWalletAddress: taskAddress,
+    directOffchainTaskLifecycle: networkMode.isL1 || taskLifecycleDirectOffchain(runtimeConfig),
+    onWalletUnlock: networkMode.isL1 ? openWalletSummary : openWalletVaultControl,
+    walletSecret: networkMode.isL1 ? null : walletSecretRef.current,
+    walletUnlockPending: !networkMode.isL1 && walletUnlockOpen,
+    walletVault: networkMode.isL1 ? EMPTY_WALLET_VAULT_STATUS : walletVaultStatus,
+  };
   return (
-    <main className={`app-shell view-${view} ${sidebarOpen ? "" : "sidebar-collapsed"}`}>
+    <main data-l1={networkMode.isL1 || undefined} className={`app-shell view-${view} ${sidebarOpen ? "" : "sidebar-collapsed"}`}>
       {sidebarOpen && (
         <button
           aria-label="Close navigation"
@@ -967,6 +983,14 @@ export function App() {
             onClick={() => { navigateToView(extension.id); if (extension.requiresAuth && !signedIn) setLoginOpen(true); }}
             sidebarOpen={sidebarOpen}
           />)}
+          {networkMode.isL1 && <>
+            <SidebarButton active={view === "directory"} icon={ChartLine} label="Leaderboard"
+              onClick={() => navigateToView("directory")} sidebarOpen={sidebarOpen} />
+            <SidebarButton active={view === "profile"} icon={UserIcon} label="Profile"
+              onClick={() => navigateToView("profile")} sidebarOpen={sidebarOpen} />
+            <SidebarButton active={settingsOpen} icon={SettingsIcon} label="Settings"
+              onClick={() => { setSettingsOpen(true); if (isMobileViewport()) setSidebarOpen(false); }} sidebarOpen={sidebarOpen} />
+          </>}
           <div className="sidebar-menu-anchor" ref={moreRef}>
             <SidebarButton
               active={moreMenuOpen || MORE_EXTENSION_VIEWS.has(view)}
@@ -1079,27 +1103,14 @@ export function App() {
           </section>
         )}
         <div className="sidebar-footer">
-          {signedIn && sidebarOpen && networkMode.available && <Suspense fallback={null}><NetworkModeSwitch available forcedL1Only={networkMode.forcedL1Only} isL1={networkMode.isL1} l1ChainId={networkMode.l1ChainId} saving={networkMode.saving} error={networkMode.error} onToggle={networkMode.toggleMode} sidebarOpen /></Suspense>}
+          {sidebarOpen && networkTabs}
           {sidebarOpen && (
-            <button className="balance-pill" onClick={openWalletSummary} type="button">
-              <span className="balance-stack">
-                <span className="balance-row">
-                  <Wallet size={14} strokeWidth={1.75} />
-                  <strong>{pftBalance}</strong>
-                  <span>PFT</span>
-                </span>
-                <span className="balance-row">
-                  <CreditCard size={14} strokeWidth={1.75} />
-                  <strong>{chatCredit}</strong>
-                  <span>chat</span>
-                </span>
-                <span className={`balance-vault-state is-${vaultDisplay.tone}`} title={vaultDisplay.detail}>
-                  {vaultDisplay.tone === "unlocked" ? <Unlock size={11} strokeWidth={2} /> : <Lock size={11} strokeWidth={2} />}
-                  <span>{vaultDisplay.label}</span>
-                </span>
-              </span>
-              <ChevronRight size={14} strokeWidth={1.75} />
-            </button>
+            <SidebarBalance
+              chatCredit={chatCredit}
+              pftBalance={pftBalance}
+              vaultDisplay={networkMode.isL1 ? null : vaultDisplay}
+              onClick={networkMode.isL1 ? () => { setSettingsPage("billing"); setSettingsOpen(true); } : openWalletSummary}
+            />
           )}
           {sidebarOpen && (
             <div className="profile-anchor" ref={profileRef}>
@@ -1157,7 +1168,8 @@ export function App() {
                       selectedAccountId={session?.accountId || ""}
                     />
                   )}
-                  {signedIn && linkedWalletAddress && (
+                  {signedIn && networkMode.isL1 && <ToolMenuRow icon={Wallet} label="Wallet" onClick={openWalletSummary} />}
+                  {signedIn && !networkMode.isL1 && linkedWalletAddress && (
                     <ToolMenuRow
                       icon={vaultDisplay.tone === "unlocked" ? Unlock : Lock}
                       label="Wallet"
@@ -1265,7 +1277,7 @@ export function App() {
           )}
         </header>
         {chatDeleteBanner}
-        {networkMode.isL1 && <Suspense fallback={null}><NetworkModeBanner accountId={session?.accountId || ""} isL1 forcedL1Only={networkMode.forcedL1Only} chainId={networkMode.chainId} l1WalletLinked={networkMode.l1WalletLinked} l1ExplorerUrl={runtimeConfig?.l1ExplorerUrl || ""} saving={networkMode.saving} error={networkMode.error} onSwitchToLegacy={() => networkMode.setMode("legacy")} onOpenWallet={() => navigateToView("wallet")} /></Suspense>}
+        {networkMode.isL1 && <Suspense fallback={null}><NetworkModeBanner accountId={session?.accountId || ""} isL1 chainId={networkMode.chainId} l1WalletLinked={networkMode.l1WalletLinked} l1ExplorerUrl={runtimeConfig?.l1ExplorerUrl || ""} saving={networkMode.saving} onOpenWallet={() => navigateToView("wallet")} /></Suspense>}
         {signedIn && !accountTransitioning && <ReinstatementCard key={session.accountId} view={view} navigate={navigateToView} onResolved={refreshAppState} />}
         {loadError && <StatusBanner tone="error">{loadError}</StatusBanner>}
         {appStateLoading && <StatusBanner>Loading product state</StatusBanner>}
@@ -1284,31 +1296,22 @@ export function App() {
               chat={appState?.chat}
               contextRefinePending={contextRefinePending}
               contextRewritePending={contextRewritePending}
-              directOffchainTaskLifecycle={directOffchainTaskLifecycle}
-              linkedWalletAddress={linkedWalletAddress}
+              {...taskWalletProps}
               onActiveChatChange={setActiveChat}
               onChatSettled={refreshAppState}
               onContextRefineHandled={() => setContextRefinePending(false)}
               onContextRewriteHandled={() => setContextRewritePending(false)}
-              onWalletUnlock={openWalletVaultControl}
               usage={appState?.usage}
-              walletSecret={walletSecretRef.current}
-              walletUnlockPending={walletUnlockOpen}
-              walletVault={walletVaultStatus}
             />
           )}
           {view === "tasks" && (
             <TasksView
+              isL1={networkMode.isL1}
               accountId={walletAccountId}
-              directOffchainTaskLifecycle={directOffchainTaskLifecycle}
-              linkedWalletAddress={linkedWalletAddress}
+              {...taskWalletProps}
               onRequestSettled={refreshAppState}
               onSelectTask={openTaskDetail}
-              onWalletUnlock={openWalletVaultControl}
               tasks={visibleTasks}
-              walletSecret={walletSecretRef.current}
-              walletUnlockPending={walletUnlockOpen}
-              walletVault={walletVaultStatus}
             />
           )}
           {view === "hive" && (
@@ -1318,7 +1321,7 @@ export function App() {
           )}
           {view === "directory" && (
             <Suspense fallback={<StatusBanner>Loading directory</StatusBanner>}>
-              <DirectoryView />
+              <DirectoryView isL1={networkMode.isL1} />
             </Suspense>
           )}
           {view === "blacklist" && <Suspense fallback={<StatusBanner>Loading blacklist</StatusBanner>}><BlacklistView key={session?.accountId} accountId={session?.accountId} /></Suspense>}
@@ -1326,6 +1329,8 @@ export function App() {
           {view === "wallet" && (
             <Suspense fallback={<StatusBanner>Loading wallet</StatusBanner>}>
               <PrimaryWalletView
+                key={walletAccountId + networkMode.mode}
+                forcedL1Only={networkMode.forcedL1Only}
                 l1Enabled={networkMode.isL1}
                 l1AccountId={signedIn && !accountTransitioning ? walletAccountId : ""}
                 isAccountCurrent={() => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId}
@@ -1363,6 +1368,7 @@ export function App() {
           {view === "profile" && !memberProfileAccountId && (
             <Suspense fallback={<StatusBanner>Loading profile</StatusBanner>}>
               <ProfilePage
+                isL1={networkMode.isL1}
                 accountId={walletAccountId}
                 linkedWalletAddress={linkedWalletAddress}
                 onProfileAvatarChange={setProfileAvatarNft}
@@ -1401,6 +1407,7 @@ export function App() {
           )}
         </RouteErrorBoundary>
         )}
+        {!sidebarOpen && networkTabs}
       </section>
       {accountTransitioning && <div className="account-transition-overlay" role="status">Switching accounts securely…</div>}
       <RouteErrorBoundary resetKey={`${loginOpen}-${settingsOpen}`}>
@@ -1431,16 +1438,11 @@ export function App() {
         <TaskDetailModal
           accountId={walletAccountId}
           escapeDisabled={walletUnlockOpen}
-          linkedWalletAddress={linkedWalletAddress}
+          {...taskWalletProps}
           onClose={closeTaskDetail}
           onTaskActionReceipt={recordTaskActionReceipt}
           onTaskChanged={refreshAppState}
-          onWalletUnlock={openWalletVaultControl}
           task={selectedTaskForModal}
-          directOffchainTaskLifecycle={directOffchainTaskLifecycle}
-          walletSecret={walletSecretRef.current}
-          walletUnlockPending={walletUnlockOpen}
-          walletVault={walletVaultStatus}
           pftlExplorerUrl={activeExplorerUrl}
         />
       )}

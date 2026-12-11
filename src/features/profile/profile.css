@@ -810,3 +810,36 @@
 .pf-studio-frame .profile-image-expand {
   height: 100%;
 }
+
+.profile-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(260px, 1fr);
+  gap: 0 6%;
+}
+.profile-briefing { order: 1; grid-column: 1 / -1; }
+.profile-roles h2 { margin: 0; font-size: 22px; }
+.profile-roles dl, .profile-earnings dl { font-size: 14px; }
+.profile-roles dl div, .profile-earnings dl div, .profile-dates {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 10px;
+}
+.profile-roles dl div, .profile-earnings dl div { border-top: 1px solid var(--tn-border); }
+.profile-roles dd, .profile-earnings dd { margin: 0; text-align: right; color: var(--tn-text-muted); }
+.profile-roles a, .profile-earnings summary { color: var(--action); cursor: pointer; }
+.profile-earnings { font-size: 13px; color: var(--tn-text-muted); }
+.profile-earnings dl { max-height: 300px; overflow: auto; }
+.profile-bars {
+  height: 150px;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  margin-top: 8px;
+  border-block: 1px solid var(--tn-border);
+}
+.profile-bars span { flex: 1; background: var(--action); }
+.profile-bars span:hover { background: var(--tn-text); }
+@media (max-width: 980px) {
+  .profile-overview { grid-template-columns: minmax(0, 1fr); }
+}

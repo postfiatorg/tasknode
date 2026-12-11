@@ -2,7 +2,7 @@ import { readTaskRequestDraft, saveTaskRequestDraft, clearTaskRequestDraft } fro
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, Check, X } from "lucide-react";
 import { newClientConversationId, newClientCorrelationId } from "../chat/chat-turns";
-import { publishTaskRequest, taskRequestCanonicalText } from "./task-request-actions.js";
+import { publishTaskRequest, taskRequestCanonicalText, taskRequestRecorded } from "./task-request-actions.js";
 import { evaluateTaskRequestUnlockPolicy, TASK_REQUEST_UNLOCK_STATES } from "./task-request-unlock-policy.js";
 import "./task-request.css";
 
@@ -109,8 +109,7 @@ export function TaskRequestModal({
       await clearTaskRequestDraft(accountId, requestId);
       if (currentAccount.current !== accountId) return;
       pendingDraft.current = null;
-      const directRecorded = result?.offchainLifecycle?.writeSource === "direct_write" ||
-        String(result?.txHash || "").startsWith("offchain:");
+      const directRecorded = taskRequestRecorded(result);
       setStatus({
         error: "",
         pending: false,
@@ -201,7 +200,7 @@ export function TaskRequestModal({
                 }}
                 onBlur={() => setFocused(false)}
                 onFocus={() => setFocused(true)}
-                placeholder="Example: Give me a 2-4 hour engineering task that advances the PFTL task engine and has concrete verification evidence."
+                placeholder="Describe the work, how much time you have and how you can verify it."
                 rows={5}
                 value={detailText}
               />

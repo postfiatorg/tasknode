@@ -1,3 +1,28 @@
+import { ChevronRight, CreditCard, Lock, Unlock, Wallet } from "lucide-react";
+
+export function SidebarBalance({ chatCredit, pftBalance, vaultDisplay, onClick }) {
+  return (
+    <button className="balance-pill" onClick={onClick} type="button">
+      <span className="balance-stack">
+        {vaultDisplay && <span className="balance-row">
+          <Wallet size={14} strokeWidth={1.75} />
+          <strong>{pftBalance}</strong>
+          <span>PFT</span>
+        </span>}
+        <span className="balance-row">
+          <CreditCard size={14} strokeWidth={1.75} />
+          <strong>{chatCredit}</strong>
+          <span>chat</span>
+        </span>
+        {vaultDisplay && <span className={`balance-vault-state is-${vaultDisplay.tone}`} title={vaultDisplay.detail}>
+          {vaultDisplay.tone === "unlocked" ? <Unlock size={11} strokeWidth={2} /> : <Lock size={11} strokeWidth={2} />}
+          <span>{vaultDisplay.label}</span>
+        </span>}
+      </span>
+      <ChevronRight size={14} strokeWidth={1.75} />
+    </button>
+  );
+}
 
 export function SidebarButton({ active, badge, icon: Icon, label, onClick, sidebarOpen, tooltip, trailing }) {
   return (

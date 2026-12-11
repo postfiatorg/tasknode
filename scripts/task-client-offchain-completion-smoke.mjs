@@ -207,4 +207,30 @@ assert.equal(actionResult.txHash, "offchain:evt_accept");
 assert.equal(calls.some((call) => call.body.phase === "prepare"), false);
 assert.equal(calls.some((call) => call.body.signedTxBlob), false);
 
+const l1Address = "pf" + "12".repeat(32);
+const l1Config = {
+  networkMode: "l1_testnet_1", protocol: "pf.msg.v1", chainId: "postfiat-testnet-1", l1Address,
+  offchainLifecycle: { enabled: true, dualWrite: false, writeSource: "l1_pq_direct_write" },
+};
+const submitted = [];
+globalThis.fetch = async (path, options) => {
+  const body = readBody(options);
+  if (body.phase === "config") return jsonResponse({ ok: true, ...l1Config });
+  assert.equal(body.phase, "submit");
+  submitted.push({ path, body });
+  return jsonResponse({ ok: true, offchainLifecycle: l1Config.offchainLifecycle });
+};
+const l1Task = { accountId, linkedWalletAddress: l1Address, task: { taskId: "l1_example" } };
+await publishTaskLifecycleAction({ ...l1Task, taskAction: "accept" });
+await publishTaskEvidenceSubmission({ ...l1Task, value: "Sample evidence." });
+assert.deepEqual(submitted.map(call => call.path), ["/api/tasks/action", "/api/tasks/submission"]);
+for (const { body } of submitted) {
+  assert.equal(body.offchainPayload.protocol, l1Config.protocol);
+  assert.equal(body.offchainPayload.chain, l1Config.chainId);
+  assert.equal(body.offchainPayload.actor_wallet, l1Address);
+  assert.equal(body.offchainPayload.subject_wallet, l1Address);
+  assert.equal(body.signedTxBlob, undefined);
+}
+await assert.rejects(() => publishTaskRequest({ accountId, linkedWalletAddress: wallet }), /wallet or network changed/);
+assert.equal(submitted.length, 2);
 console.log("task client offchain completion smoke ok");
