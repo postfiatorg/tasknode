@@ -68,6 +68,7 @@ export function createGovernanceSessionEngine({
   pinJson = defaultPinJson,
   collectSnapshot = null,
   verifyAnchorTx = null,
+  allowUnverifiedAnchorForTests = false,
   generateAgenda = null,
   enforceSystemAgenda = false,
   now = () => Date.now(),
@@ -511,14 +512,58 @@ export function createGovernanceSessionEngine({
       const minutesPtr = encodeGovernancePointerV5({ cid: pinnedSignedMinutes.cid, sessionId: existing.session_id });
 
       let resolvedBlockHeight = blockHeight;
-      if (txHash && verifyAnchorTx) {
-        const verified = await verifyAnchorTx({
-          txHash,
-          expectedMemos: [packetPtr.memo_hex, transcriptPtr.memo_hex, minutesPtr.memo_hex],
-          expectedSigner: approval.signer_account,
-        });
-        if (verified?.blockHeight) resolvedBlockHeight = verified.blockHeight;
+      let matchedMemoSet = null;
+      if (txHash) {
+        if (!verifyAnchorTx) {
+          if (!allowUnverifiedAnchorForTests) {
+            throw engineError(
+              "GOVERNANCE_ANCHOR_VERIFIER_REQUIRED",
+              "On-chain anchor verifier is required to confirm a governance anchor transaction.",
+              503
+            );
+          }
+        } else {
+          const verified = await verifyAnchorTx({
+            txHash,
+            expectedMemos: [packetPtr.memo_hex, transcriptPtr.memo_hex, minutesPtr.memo_hex],
+            expectedSigner: approval.signer_account,
+            expectedChainId: existing.chain_id,
+          });
+          if (!verified || verified.ok !== true || verified.verified !== true) {
+            throw engineError(
+              "GOVERNANCE_ANCHOR_VERIFICATION_FAILED",
+              `Transaction "${txHash}" was not affirmatively verified on chain.`,
+              422
+            );
+          }
+          if (verified.txHash && String(verified.txHash).trim().toLowerCase() !== String(txHash).trim().toLowerCase()) {
+            throw engineError(
+              "GOVERNANCE_ANCHOR_TX_MISMATCH",
+              `Verifier returned txHash "${verified.txHash}" instead of "${txHash}".`,
+              422
+            );
+          }
+          if (!Array.isArray(verified.matchedMemos) || verified.matchedMemos.length === 0) {
+            throw engineError(
+              "GOVERNANCE_ANCHOR_MEMO_MISMATCH",
+              `Transaction "${txHash}" did not match any pf.ptr v5 governance anchor memo.`,
+              422
+            );
+          }
+          resolvedBlockHeight = verified.blockHeight ?? null;
+          matchedMemoSet = new Set(verified.matchedMemos.map((hex) => String(hex || "").trim().toLowerCase()).filter(Boolean));
+          if (matchedMemoSet.size === 0) {
+            throw engineError(
+              "GOVERNANCE_ANCHOR_MEMO_MISMATCH",
+              `Transaction "${txHash}" did not match any pf.ptr v5 governance anchor memo.`,
+              422
+            );
+          }
+        }
       }
+
+      const isMemoConfirmed = (memoHex) =>
+        Boolean(txHash) && (verifyAnchorTx ? Boolean(matchedMemoSet?.has(String(memoHex || "").trim().toLowerCase())) : allowUnverifiedAnchorForTests);
 
       const anchorSpecs = [
         {
@@ -527,10 +572,10 @@ export function createGovernanceSessionEngine({
           sha256: existing.packet_sha256,
           cid: existing.packet_cid,
           memo_hex: packetPtr.memo_hex,
-          tx_hash: txHash,
-          block_height: resolvedBlockHeight,
+          tx_hash: isMemoConfirmed(packetPtr.memo_hex) ? txHash : "",
+          block_height: isMemoConfirmed(packetPtr.memo_hex) ? resolvedBlockHeight : null,
           pinner_confirmations: effectivePinnerConfirmations,
-          status: txHash ? "confirmed" : "pending",
+          status: isMemoConfirmed(packetPtr.memo_hex) ? "confirmed" : "pending",
         },
         {
           session_id: existing.session_id,
@@ -538,10 +583,10 @@ export function createGovernanceSessionEngine({
           sha256: existing.transcript_root_sha256,
           cid: existing.transcript_cid,
           memo_hex: transcriptPtr.memo_hex,
-          tx_hash: txHash,
-          block_height: resolvedBlockHeight,
+          tx_hash: isMemoConfirmed(transcriptPtr.memo_hex) ? txHash : "",
+          block_height: isMemoConfirmed(transcriptPtr.memo_hex) ? resolvedBlockHeight : null,
           pinner_confirmations: effectivePinnerConfirmations,
-          status: txHash ? "confirmed" : "pending",
+          status: isMemoConfirmed(transcriptPtr.memo_hex) ? "confirmed" : "pending",
         },
         {
           session_id: existing.session_id,
@@ -549,10 +594,10 @@ export function createGovernanceSessionEngine({
           sha256: minutesSha256,
           cid: pinnedSignedMinutes.cid,
           memo_hex: minutesPtr.memo_hex,
-          tx_hash: txHash,
-          block_height: resolvedBlockHeight,
+          tx_hash: isMemoConfirmed(minutesPtr.memo_hex) ? txHash : "",
+          block_height: isMemoConfirmed(minutesPtr.memo_hex) ? resolvedBlockHeight : null,
           pinner_confirmations: effectivePinnerConfirmations,
-          status: txHash ? "confirmed" : "pending",
+          status: isMemoConfirmed(minutesPtr.memo_hex) ? "confirmed" : "pending",
         },
       ];
       const storedAnchors = [];
@@ -593,21 +638,84 @@ export function createGovernanceSessionEngine({
         ? await repo.listAnchors(sessionId)
         : (existing.anchors_json || []);
       let resolvedHeight = blockHeight;
-      if (verifyAnchorTx) {
+      let matchedMemoSet = null;
+      if (!verifyAnchorTx) {
+        if (!allowUnverifiedAnchorForTests) {
+          throw engineError(
+            "GOVERNANCE_ANCHOR_VERIFIER_REQUIRED",
+            "On-chain anchor verifier is required to confirm a governance anchor transaction.",
+            503
+          );
+        }
+      } else {
         const expectedMemos = anchors.map((item) => item.memo_hex).filter(Boolean);
         const expectedSigner = existing.packet_json?.authority?.authorized_accounts?.[0] || "";
-        const verified = await verifyAnchorTx({ txHash: cleanTx, expectedMemos, expectedSigner });
-        if (verified?.blockHeight) resolvedHeight = verified.blockHeight;
+        const verified = await verifyAnchorTx({
+          txHash: cleanTx,
+          expectedMemos,
+          expectedSigner,
+          expectedChainId: existing.chain_id,
+        });
+        if (!verified || verified.ok !== true || verified.verified !== true) {
+          throw engineError(
+            "GOVERNANCE_ANCHOR_VERIFICATION_FAILED",
+            `Transaction "${cleanTx}" was not affirmatively verified on chain.`,
+            422
+          );
+        }
+        if (verified.txHash && String(verified.txHash).trim().toLowerCase() !== cleanTx.toLowerCase()) {
+          throw engineError(
+            "GOVERNANCE_ANCHOR_TX_MISMATCH",
+            `Verifier returned txHash "${verified.txHash}" instead of "${cleanTx}".`,
+            422
+          );
+        }
+        if (!Array.isArray(verified.matchedMemos) || verified.matchedMemos.length === 0) {
+          throw engineError(
+            "GOVERNANCE_ANCHOR_MEMO_MISMATCH",
+            `Transaction "${cleanTx}" did not match any pf.ptr v5 governance anchor memo.`,
+            422
+          );
+        }
+        resolvedHeight = verified.blockHeight ?? null;
+        matchedMemoSet = new Set(verified.matchedMemos.map((hex) => String(hex || "").trim().toLowerCase()).filter(Boolean));
+        if (matchedMemoSet.size === 0) {
+          throw engineError(
+            "GOVERNANCE_ANCHOR_MEMO_MISMATCH",
+            `Transaction "${cleanTx}" did not match any pf.ptr v5 governance anchor memo.`,
+            422
+          );
+        }
       }
       const updatedAnchors = [];
+      let matchedAny = 0;
       for (const anchor of anchors) {
-        updatedAnchors.push(
-          await repo.upsertAnchor({
-            ...anchor,
-            tx_hash: cleanTx,
-            block_height: resolvedHeight ?? anchor.block_height ?? null,
-            status: "confirmed",
-          })
+        const anchorMemo = String(anchor.memo_hex || "").trim().toLowerCase();
+        const matchesThisTx = verifyAnchorTx ? Boolean(anchorMemo && matchedMemoSet?.has(anchorMemo)) : allowUnverifiedAnchorForTests;
+        if (matchesThisTx) {
+          matchedAny += 1;
+          // Preserve first verified confirmation; never overwrite an already-confirmed anchor's tx_hash/height!
+          if (anchor.status === "confirmed" && anchor.tx_hash) {
+            updatedAnchors.push(anchor);
+          } else {
+            updatedAnchors.push(
+              await repo.upsertAnchor({
+                ...anchor,
+                tx_hash: cleanTx,
+                block_height: resolvedHeight ?? anchor.block_height ?? null,
+                status: "confirmed",
+              })
+            );
+          }
+        } else {
+          updatedAnchors.push(anchor);
+        }
+      }
+      if (verifyAnchorTx && matchedAny === 0) {
+        throw engineError(
+          "GOVERNANCE_ANCHOR_MEMO_MISMATCH",
+          `Transaction "${cleanTx}" did not match any governance anchor for this session.`,
+          422
         );
       }
       const session = await repo.saveSession({ ...existing, anchors_json: updatedAnchors });

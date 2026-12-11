@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { discoverMigrationNames } from "../db/migrate.js";
 import { handleAccountRoute } from "../account-routes.js";
-import { unpinIpfsCid } from "../context-ipfs.js";
+import { computeDagPbCidV0, unpinIpfsCid } from "../context-ipfs.js";
 import { encryptTasknodePayload, tasknodeServiceIdentityFromEnv } from "../task-payloads.js";
 import {
   __resetHistoryPortCheckpointsForTests,
@@ -134,13 +134,21 @@ test("collectAccountLegacyHistory gathers context/task/clientDocs, decrypts read
   assert.ok(serviceIdentity?.publicKeyBase64);
 
   const encryptedTaskBlob = await encryptTasknodePayload({
-    plaintext: JSON.stringify({ schema: "pf.task.update.v1", task_id: "task_1", summary: "Shipped L1 cutover" }),
+    plaintext: JSON.stringify({
+      schema: "pf.task.update.v1",
+      task_id: "task_1",
+      wallet_address: "rLegacyUserWallet1111111111111111",
+      summary: "Shipped L1 cutover",
+    }),
     recipientPublicKeys: [serviceIdentity.publicKeyBase64],
   });
+  const encryptedTaskBytes = Buffer.from(JSON.stringify(encryptedTaskBlob), "utf8");
+  const legacyCtxPayload = { title: "Context v1", body: "Alpha focus" };
+  const legacyCtxBytes = Buffer.from(JSON.stringify(legacyCtxPayload), "utf8");
 
-  const cidReadable = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
+  const cidReadable = computeDagPbCidV0(encryptedTaskBytes);
   const cidUnreachable = "QmT5NvUtoM5nWFfrQdVrFtvGfKFmG7AHE8P34isapyhCxX";
-  const cidLegacyCtx = "QmRAQB6YaCyidP37UdDnjFY5vQuiBrcqdyoW1CuDgwxkD4";
+  const cidLegacyCtx = computeDagPbCidV0(legacyCtxBytes);
 
   const store = createInMemoryHistoryPortStore({
     linkedWalletsByAccount: { acct_collect: { address: "rLegacyUserWallet1111111111111111" } },
@@ -192,8 +200,8 @@ test("collectAccountLegacyHistory gathers context/task/clientDocs, decrypts read
       },
     ],
     fetchIpfsJsonFn: async ({ cid }) => {
-      if (cid === cidReadable) return { ok: true, cid, payload: encryptedTaskBlob };
-      if (cid === cidLegacyCtx) return { ok: true, cid, payload: { title: "Context v1", body: "Alpha focus" } };
+      if (cid === cidReadable) return { ok: true, cid, payload: encryptedTaskBlob, rawBytes: encryptedTaskBytes, cidVerified: true };
+      if (cid === cidLegacyCtx) return { ok: true, cid, payload: legacyCtxPayload, rawBytes: legacyCtxBytes, cidVerified: true };
       return { ok: false, error: "gateway_timeout" };
     },
   });
@@ -227,8 +235,8 @@ test("collectAccountLegacyHistory gathers context/task/clientDocs, decrypts read
       },
     ],
     fetchIpfsJsonFn: async ({ cid }) => {
-      if (cid === cidReadable) return { ok: true, cid, payload: encryptedTaskBlob };
-      if (cid === cidLegacyCtx) return { ok: true, cid, payload: { title: "Context v1", body: "Alpha focus" } };
+      if (cid === cidReadable) return { ok: true, cid, payload: encryptedTaskBlob, rawBytes: encryptedTaskBytes, cidVerified: true };
+      if (cid === cidLegacyCtx) return { ok: true, cid, payload: legacyCtxPayload, rawBytes: legacyCtxBytes, cidVerified: true };
       return { ok: false, error: "gateway_timeout" };
     },
   });
@@ -543,8 +551,12 @@ test("idempotency, fail-closed unpin gates, and shared-CID protection work end t
   __resetHistoryPortCheckpointsForTests();
   const ids = createTestIdentities("lifecycle");
   const ipfs = createMemoryRawIpfs();
-  const ownCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
-  const sharedCid = "QmT5NvUtoM5nWFfrQdVrFtvGfKFmG7AHE8P34isapyhCxX";
+  const ownPayload = { body: "content:own" };
+  const ownBytes = Buffer.from(JSON.stringify(ownPayload), "utf8");
+  const ownCid = computeDagPbCidV0(ownBytes);
+  const sharedPayload = { body: "content:shared" };
+  const sharedBytes = Buffer.from(JSON.stringify(sharedPayload), "utf8");
+  const sharedCid = computeDagPbCidV0(sharedBytes);
 
   const store = createInMemoryHistoryPortStore({
     linkedWalletsByAccount: { acct_life: { address: "rLegacyLife11111111111111111111" } },
@@ -574,7 +586,11 @@ test("idempotency, fail-closed unpin gates, and shared-CID protection work end t
     serviceSigner: ids.serviceSigner,
     getLinkedL1WalletFn,
     fetchLegacyBlobs: true,
-    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: { body: `content:${cid}` } }),
+    fetchIpfsJsonFn: async ({ cid }) => {
+      if (cid === ownCid) return { ok: true, cid, payload: ownPayload, rawBytes: ownBytes, cidVerified: true };
+      if (cid === sharedCid) return { ok: true, cid, payload: sharedPayload, rawBytes: sharedBytes, cidVerified: true };
+      return { ok: false, error: "not_found" };
+    },
   });
   assert.equal(firstRun.ok, true);
   assert.equal(firstRun.idempotent, false);
@@ -687,7 +703,9 @@ test("fail-closed: unlinked Option D wallet returns 409 and invalid anchor tx ha
 test("API routes enforce auth, method checks, cross-account expectedAccountId guard, and full status/run/confirm flow", async () => {
   const ids = createTestIdentities("routes");
   const ipfs = createMemoryRawIpfs();
-  const legacyCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
+  const routePayload = { body: "route:content" };
+  const routeBytes = Buffer.from(JSON.stringify(routePayload), "utf8");
+  const legacyCid = computeDagPbCidV0(routeBytes);
   const store = createInMemoryHistoryPortStore({
     linkedWalletsByAccount: { acct_route: { address: "rLegacyRoute111111111111111111" } },
     contextHistoryByAccount: {
@@ -704,7 +722,7 @@ test("API routes enforce auth, method checks, cross-account expectedAccountId gu
     fetchBlockFn: ipfs.fetchBlockFn,
     serviceSigner: ids.serviceSigner,
     fetchLegacyBlobs: true,
-    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: { body: `route:${cid}` } }),
+    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: routePayload, rawBytes: routeBytes, cidVerified: true }),
     getLinkedL1WalletFn: async ({ accountId }) =>
       accountId === "acct_route"
         ? {

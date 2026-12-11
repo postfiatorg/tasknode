@@ -70,6 +70,7 @@ function createFixtureHarness() {
 
   const engine = createGovernanceSessionEngine({
     store,
+    allowUnverifiedAnchorForTests: true,
     now: () => clockMs,
     listMembers: async () => [
       { pubkey: founder.pubkey, handle: founder.handle, accountId: founder.accountId },
@@ -722,10 +723,11 @@ test("Live snapshot collector pins all sources to one block height and anchor ve
   });
   const verifyOk = createGovernanceAnchorVerifier({
     rpc: async () => ({
+      tx_id: "tx_anchor_1",
       accepted: true,
       sender: "pftl1founder",
       block_height: 2036,
-      memos: [{ memo_data: ptr.memo_hex }],
+      memos: [{ memo_type: "70662e707472", memo_format: "7635", memo_data: ptr.memo_hex }],
     }),
   });
   const ok = await verifyOk({ txHash: "tx_anchor_1", expectedMemos: [ptr.memo_hex], expectedSigner: "pftl1founder" });
@@ -734,10 +736,11 @@ test("Live snapshot collector pins all sources to one block height and anchor ve
 
   const verifyWrongMemo = createGovernanceAnchorVerifier({
     rpc: async () => ({
+      tx_id: "tx_bad",
       accepted: true,
       sender: "pftl1founder",
       block_height: 2036,
-      memos: [{ memo_data: "deadbeef" }],
+      memos: [{ memo_type: "70662e707472", memo_format: "7635", memo_data: "deadbeef" }],
     }),
   });
   await assert.rejects(
@@ -798,6 +801,7 @@ test("Session #1 Evidence Packet has zero founder steering fields and system det
   const h = createFixtureHarness();
   const guardedEngine = createGovernanceSessionEngine({
     store,
+    allowUnverifiedAnchorForTests: true,
     createChannel: async ({ id, title, description, channelKind, sessionId, postingPolicy, status }) => ({
       id,
       title,

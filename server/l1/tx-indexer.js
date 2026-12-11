@@ -6,6 +6,10 @@ import { localRpc } from "./read-rpc.js";
 import {
   CONTENT_KIND,
   POINTER_FLAG,
+  POINTER_MEMO_FORMAT_V5,
+  POINTER_MEMO_FORMAT_V5_HEX,
+  POINTER_MEMO_TYPE,
+  POINTER_MEMO_TYPE_HEX,
   decodeAnyPointerMemo,
   isL1Address,
 } from "./message-protocol.js";
@@ -14,6 +18,9 @@ export const DEFAULT_L1_INDEXER_CHAIN_ID = "postfiat-testnet-1";
 const DEFAULT_PAGE_LIMIT = 100;
 const MAX_PAGE_LIMIT = 200;
 const DEFAULT_MAX_PAGES = 20;
+
+export const L1_POSITIVE_ACCEPTANCE_CODES = Object.freeze(new Set(["accepted", "filled", "confirmed", "ok", "tessuccess"]));
+export const L1_NEGATIVE_ACCEPTANCE_CODES = Object.freeze(new Set(["rejected", "failed", "invalid", "reverted", "error"]));
 
 const TASK_CONTENT_KINDS = new Set([
   CONTENT_KIND.TASK,
@@ -84,14 +91,397 @@ function extractTxMemos(row = {}) {
   return [];
 }
 
-function extractTxAcceptance(row = {}) {
-  if (typeof row.accepted === "boolean") return row.accepted;
-  if (typeof row.meta?.accepted === "boolean") return row.meta.accepted;
-  if (typeof row.receipt?.accepted === "boolean") return row.receipt.accepted;
-  const code = cleanText(row.receipt_code || row.meta?.code || row.receipt?.code || "", 64).toLowerCase();
-  if (["accepted", "filled", "confirmed", "ok", "tessuccess"].includes(code)) return true;
-  if (["rejected", "failed", "invalid", "reverted"].includes(code)) return false;
+function extractTxAcceptance(row = {}, { strictFinalityReport = false } = {}) {
+  if (row?.confirmed === false) return false;
+  if (row?.accepted === false || row?.meta?.accepted === false || row?.receipt?.accepted === false) return false;
+  const code = cleanText(row?.receipt_code || row?.meta?.code || row?.receipt?.code || row?.status || "", 64).toLowerCase();
+  if (code && L1_NEGATIVE_ACCEPTANCE_CODES.has(code)) return false;
+  if (strictFinalityReport) {
+    if (row?.confirmed !== true) return false;
+    return row?.receipt?.accepted === true;
+  }
+  if (row?.accepted === true || row?.meta?.accepted === true || row?.receipt?.accepted === true) {
+    return true;
+  }
+  if (code && L1_POSITIVE_ACCEPTANCE_CODES.has(code)) return true;
   return null;
+}
+
+export function isL1TxPositivelyAccepted(row = {}, reportMeta = null) {
+  if (reportMeta) {
+    if (reportMeta.reportConfirmed === false || reportMeta.reportAccepted === false) return false;
+    if (reportMeta.isFinalityReport && reportMeta.reportAccepted !== true) return false;
+  }
+  const rowAcc = extractTxAcceptance(row);
+  if (rowAcc === false) return false;
+  if (rowAcc === true) return true;
+  return reportMeta?.reportAccepted === true;
+}
+
+export function extractL1TxReportRows(txReport) {
+  if (!txReport || typeof txReport !== "object" || Array.isArray(txReport)) {
+    return {
+      isFinalityReport: false,
+      reportConfirmed: null,
+      reportAccepted: null,
+      reportChainId: "",
+      reportBlockHeight: null,
+      reportTxId: "",
+      reportReceiptCode: "",
+      rows: [],
+    };
+  }
+  const hasTransactionRowsField = Array.isArray(txReport.transaction_rows);
+  const looksLikeFinalityReport =
+    hasTransactionRowsField ||
+    typeof txReport.confirmed === "boolean" ||
+    Boolean(txReport.proof_id) ||
+    Boolean(txReport.receipt && typeof txReport.receipt === "object") ||
+    typeof txReport.block_log_verified === "boolean";
+
+  const reportConfirmed = typeof txReport.confirmed === "boolean" ? txReport.confirmed : null;
+  const reportAccepted = extractTxAcceptance(txReport, { strictFinalityReport: looksLikeFinalityReport });
+  const reportChainId = cleanText(txReport.chain_id || txReport.chainId || "", 80);
+  const rawHeight = Number(
+    txReport.block?.header?.height ?? txReport.block_height ?? txReport.height ?? txReport.receipt?.block_height ?? 0
+  );
+  const reportBlockHeight = Number.isFinite(rawHeight) && rawHeight > 0 ? Math.trunc(rawHeight) : null;
+  const reportTxId = cleanText(txReport.tx_id || txReport.txId || txReport.hash || "", 128).toLowerCase();
+  const reportReceiptCode = cleanText(txReport.receipt?.code || txReport.receipt_code || "", 64);
+
+  const decorateRow = (row) => {
+    const r = row && typeof row === "object" ? row : {};
+    const rawTxId = cleanText(r.tx_id || r.txId || r.hash || "", 128).toLowerCase();
+    const rowHeight = Number(r.block_height ?? r.height ?? 0);
+    return {
+      ...r,
+      _raw_tx_id: rawTxId,
+      tx_id: cleanText(r.tx_id || r.txId || r.hash || reportTxId, 128),
+      chain_id: cleanText(r.chain_id || r.chainId || reportChainId, 80),
+      block_height: Number.isFinite(rowHeight) && rowHeight > 0 ? Math.trunc(rowHeight) : (reportBlockHeight ?? 0),
+      accepted: r.accepted !== undefined ? r.accepted : (reportAccepted === null ? undefined : reportAccepted),
+      receipt_code: cleanText(r.receipt_code || reportReceiptCode, 64),
+    };
+  };
+
+  if (hasTransactionRowsField) {
+    return {
+      isFinalityReport: true,
+      reportConfirmed,
+      reportAccepted,
+      reportChainId,
+      reportBlockHeight,
+      reportTxId,
+      reportReceiptCode,
+      rows: txReport.transaction_rows.map(decorateRow),
+    };
+  }
+
+  const hasFlatDetails = Boolean(
+    txReport.from ||
+      txReport.sender ||
+      txReport.sender_account ||
+      txReport.owner_account ||
+      txReport.owner ||
+      txReport.source ||
+      txReport.memos ||
+      txReport.Memos ||
+      txReport.order ||
+      txReport.transaction ||
+      txReport.unsigned ||
+      txReport.tx
+  );
+  if (looksLikeFinalityReport && !hasFlatDetails) {
+    return {
+      isFinalityReport: true,
+      reportConfirmed,
+      reportAccepted,
+      reportChainId,
+      reportBlockHeight,
+      reportTxId,
+      reportReceiptCode,
+      rows: [],
+    };
+  }
+
+  return {
+    isFinalityReport: looksLikeFinalityReport,
+    reportConfirmed,
+    reportAccepted,
+    reportChainId,
+    reportBlockHeight,
+    reportTxId,
+    reportReceiptCode,
+    rows: [decorateRow(txReport)],
+  };
+}
+
+export async function queryL1VerifiedTransaction({
+  rpc,
+  txHash = "",
+  expectedAccount = "",
+  expectedChainId = "",
+  matchRowFn,
+  maxAccountTxPages = 10,
+} = {}) {
+  const targetHash = cleanText(txHash, 128).toLowerCase();
+  const cleanAccount = cleanText(expectedAccount, 128);
+  const cleanChainId = cleanText(expectedChainId, 80);
+  if (typeof rpc !== "function" || !targetHash || typeof matchRowFn !== "function") {
+    return { ok: false, reason: "l1_tx_verification_invalid_input" };
+  }
+
+  const evaluateRows = (rows, reportMeta = null) => {
+    let bestFailure = null;
+    for (const row of rows) {
+      const check = matchRowFn(row, reportMeta);
+      if (!check?.matched) continue;
+      if (check.ok) return check;
+      if (!bestFailure || bestFailure.reason === "anchor_tx_memo_missing") {
+        bestFailure = check;
+      }
+    }
+    return bestFailure;
+  };
+
+  let incompleteDirectResult = null;
+  let verifiedDirectHeight = null;
+  let directRpcError = null;
+  try {
+    const direct = await rpc("tx", { tx_id: targetHash });
+    if (direct && typeof direct === "object") {
+      const parsed = extractL1TxReportRows(direct);
+      if (parsed.reportTxId && parsed.reportTxId !== targetHash) {
+        return { matched: true, ok: false, reason: "anchor_tx_hash_mismatch" };
+      }
+      if (parsed.isFinalityReport) {
+        if (cleanChainId && (!parsed.reportChainId || parsed.reportChainId !== cleanChainId)) {
+          return { matched: true, ok: false, reason: "anchor_tx_chain_id_mismatch" };
+        }
+        if (parsed.reportConfirmed !== true || parsed.reportAccepted !== true) {
+          return { matched: true, ok: false, reason: "anchor_tx_not_confirmed_accepted" };
+        }
+        verifiedDirectHeight = parsed.reportBlockHeight;
+      } else {
+        if (cleanChainId && parsed.reportChainId && parsed.reportChainId !== cleanChainId) {
+          return { matched: true, ok: false, reason: "anchor_tx_chain_id_mismatch" };
+        }
+        if (parsed.reportConfirmed === false || parsed.reportAccepted === false) {
+          return { matched: true, ok: false, reason: "anchor_tx_not_confirmed_accepted" };
+        }
+      }
+      if (parsed.rows.length > 0) {
+        const check = evaluateRows(parsed.rows, parsed);
+        if (check?.matched) {
+          if (check.ok || check.reason !== "anchor_tx_memo_missing") return check;
+          incompleteDirectResult = check;
+        }
+      } else if (parsed.isFinalityReport) {
+        incompleteDirectResult = { matched: true, ok: false, reason: "anchor_tx_memo_missing" };
+      }
+    }
+  } catch (error) {
+    directRpcError = error;
+  }
+
+  if (!cleanAccount) {
+    return incompleteDirectResult || {
+      ok: false,
+      reason: directRpcError ? "l1_rpc_unavailable" : "anchor_tx_not_found_on_l1",
+      rpcError: directRpcError ? cleanText(directRpcError?.message || directRpcError, 200) : undefined,
+    };
+  }
+
+  let cursor = undefined;
+  let toHeight = verifiedDirectHeight || undefined;
+  let fromHeight = verifiedDirectHeight || undefined;
+  const seenCursors = new Set();
+  const seenToHeights = new Set();
+  let accountTxRpcError = null;
+  let scanIncomplete = false;
+
+  for (let pageIndex = 0; pageIndex < maxAccountTxPages; pageIndex += 1) {
+    const params = { address: cleanAccount, limit: 100 };
+    if (fromHeight !== undefined) params.from_height = fromHeight;
+    if (toHeight !== undefined) params.to_height = toHeight;
+    if (cursor !== undefined) {
+      params.cursor = cursor;
+      params.marker = cursor;
+    }
+    let page;
+    try {
+      page = await rpc("account_tx", params);
+    } catch (error) {
+      accountTxRpcError = error;
+      break;
+    }
+    const pageChainId = cleanText(page?.chain_id || page?.chainId || "", 80);
+    const isAccountTxReport = Boolean(page && typeof page === "object" && !Array.isArray(page) && ("rows" in page || "chain_id" in page));
+    if (cleanChainId && (isAccountTxReport ? (pageChainId && pageChainId !== cleanChainId) : false)) {
+      return { matched: true, ok: false, reason: "anchor_tx_chain_id_mismatch" };
+    }
+    const rows = Array.isArray(page?.rows)
+      ? page.rows
+      : Array.isArray(page?.transactions)
+        ? page.transactions
+        : Array.isArray(page?.items)
+          ? page.items
+          : Array.isArray(page)
+            ? page
+            : [];
+    const decorated = rows
+      .filter((r) => {
+        if (!verifiedDirectHeight) return true;
+        const h = Number(r?.block_height ?? r?.height ?? 0);
+        return Number.isFinite(h) && Math.trunc(h) === verifiedDirectHeight;
+      })
+      .map((r) => (r && typeof r === "object" && pageChainId && !r.chain_id ? { ...r, chain_id: pageChainId } : r));
+    const check = evaluateRows(decorated, null);
+    if (check?.matched) return check;
+
+    if (fromHeight !== undefined) {
+      if (page?.truncated === true) scanIncomplete = true;
+      break;
+    }
+
+    const nextCursor = page?.next_cursor ?? page?.cursor ?? page?.marker ?? null;
+    if (nextCursor !== null && nextCursor !== undefined && nextCursor !== "") {
+      const cursorKey = JSON.stringify(nextCursor);
+      if (seenCursors.has(cursorKey)) {
+        scanIncomplete = true;
+        break;
+      }
+      seenCursors.add(cursorKey);
+      cursor = nextCursor;
+      if (pageIndex === maxAccountTxPages - 1) scanIncomplete = true;
+      continue;
+    }
+    if (page?.truncated === true) {
+      if (rows.length === 0) {
+        scanIncomplete = true;
+        break;
+      }
+      const heights = rows
+        .map((r) => Number(r?.block_height ?? r?.height ?? 0))
+        .filter((h) => Number.isFinite(h) && h > 0);
+      if (heights.length === 0) {
+        scanIncomplete = true;
+        break;
+      }
+      const minHeight = Math.min(...heights);
+      const maxHeight = Math.max(...heights);
+      // Mixed-height truncated page: re-query at minHeight first so we never drop partial boundary-block rows!
+      if (minHeight === maxHeight && rows.length >= 100) {
+        scanIncomplete = true;
+        break;
+      }
+      const nextToHeight = minHeight < maxHeight && !seenToHeights.has(Math.trunc(minHeight))
+        ? Math.trunc(minHeight)
+        : Math.trunc(minHeight) - 1;
+      if (nextToHeight < 1 || seenToHeights.has(nextToHeight)) {
+        scanIncomplete = true;
+        break;
+      }
+      seenToHeights.add(nextToHeight);
+      toHeight = nextToHeight;
+      if (pageIndex === maxAccountTxPages - 1) scanIncomplete = true;
+      continue;
+    }
+    break;
+  }
+
+  if (incompleteDirectResult) return incompleteDirectResult;
+  if (accountTxRpcError) {
+    return {
+      ok: false,
+      reason: "l1_rpc_unavailable",
+      rpcError: cleanText(accountTxRpcError?.message || directRpcError?.message || "rpc_failed", 200),
+    };
+  }
+  if (scanIncomplete) {
+    return { ok: false, reason: "l1_account_tx_scan_incomplete" };
+  }
+  return { ok: false, reason: "anchor_tx_not_found_on_l1" };
+}
+
+export async function verifyL1PointerTxOnChain({
+  rpc,
+  txHash = "",
+  expectedAccount = "",
+  expectedChainId = "",
+  expectedMemoHex = "",
+  expectedCid = "",
+  expectedKind = null,
+  maxAccountTxPages = 10,
+} = {}) {
+  const targetHash = cleanText(txHash, 128).toLowerCase();
+  const cleanAccount = cleanText(expectedAccount, 128);
+  const cleanChainId = cleanText(expectedChainId, 80);
+  const targetMemoHex = cleanText(expectedMemoHex, 600).toLowerCase();
+  const targetCid = cleanText(expectedCid, 240);
+
+  if (!targetHash || !cleanAccount || (!targetMemoHex && !targetCid)) {
+    return { ok: false, reason: "l1_tx_verification_unconstrained" };
+  }
+
+  return queryL1VerifiedTransaction({
+    rpc,
+    txHash: targetHash,
+    expectedAccount: cleanAccount,
+    expectedChainId: cleanChainId,
+    maxAccountTxPages,
+    matchRowFn: (row, reportMeta) => {
+      const candidates = [
+        row?.tx_id, row?.txId, row?.order_hash, row?.orderHash, row?.hash,
+        row?.tx?.hash, row?.transaction?.hash, row?.decision?.Confirmed?.order_digest,
+      ].map((v) => cleanText(v, 128).toLowerCase());
+      if (!candidates.includes(targetHash)) return { matched: false };
+      if (!isL1TxPositivelyAccepted(row, reportMeta)) {
+        return { matched: true, ok: false, reason: "anchor_tx_not_confirmed_accepted" };
+      }
+      const rowChain = cleanText(row?.chain_id || row?.chainId || row?.unsigned?.chain_id || reportMeta?.reportChainId || "", 80);
+      if (cleanChainId && rowChain && rowChain !== cleanChainId) {
+        return { matched: true, ok: false, reason: "anchor_tx_chain_id_mismatch" };
+      }
+      const { from, to } = extractAddressPair(row);
+      const origin = from || cleanText(row?.sender || row?.sender_account || "", 128);
+      if (cleanAccount && (!origin || origin !== cleanAccount)) {
+        return { matched: true, ok: false, reason: "anchor_tx_sender_mismatch" };
+      }
+      const memos = extractTxMemos(row);
+      if (memos.length === 0) return { matched: true, ok: false, reason: "anchor_tx_memo_missing" };
+      for (let i = 0; i < memos.length; i += 1) {
+        const m = memos[i]?.Memo || memos[i];
+        const mType = cleanText(m?.memo_type || m?.MemoType || m?.memoType || "", 64).toLowerCase();
+        const mFormat = cleanText(m?.memo_format || m?.MemoFormat || m?.memoFormat || "", 64).toLowerCase();
+        const validType = mType === POINTER_MEMO_TYPE_HEX || mType === POINTER_MEMO_TYPE;
+        const validFormat = mFormat === POINTER_MEMO_FORMAT_V5_HEX || mFormat === POINTER_MEMO_FORMAT_V5;
+        if (!validType || !validFormat) continue;
+        if (targetMemoHex) {
+          const data = cleanText(m?.memo_data || m?.MemoData || m?.memoData || "", 600).toLowerCase();
+          if (data !== targetMemoHex) continue;
+        }
+        let pointer = null;
+        if (targetCid || expectedKind !== null) {
+          try { pointer = decodeAnyPointerMemo(memos[i]); } catch { pointer = null; }
+          if (!pointer || pointer.version !== "v5") continue;
+          if (targetCid && pointer.cid !== targetCid) continue;
+          if (expectedKind !== null && Number(pointer.kind) !== Number(expectedKind)) continue;
+        }
+        const rawHeight = Number(row?.block_height ?? row?.height ?? reportMeta?.reportBlockHeight ?? 0);
+        return {
+          matched: true,
+          ok: true,
+          verifiedOnChain: true,
+          blockHeight: Number.isFinite(rawHeight) && rawHeight > 0 ? Math.trunc(rawHeight) : null,
+          destination: to || null,
+          memoIndex: i,
+          pointer,
+        };
+      }
+      return { matched: true, ok: false, reason: "anchor_tx_memo_mismatch" };
+    },
+  });
 }
 
 function extractTxId(row = {}) {
@@ -192,7 +582,7 @@ export function extractPointersFromAccountTxRow(
     if (onlyV5 && pointer.version !== "v5") continue;
 
     records.push({
-      recordKey: `${chainId}:${txId}:${memoIndex}`,
+      recordKey: `${chainId}:${txId}:${memoIndex}:${from}:${to}`,
       chainId,
       account: cleanText(account, 128),
       txId,
@@ -238,9 +628,11 @@ function mergeIdempotentRecord(existing, incoming) {
   const merged = {
     ...existing,
     ...incoming,
-    accepted: existing.accepted === true || incoming.accepted === true
-      ? true
-      : incoming.accepted ?? existing.accepted,
+    accepted: incoming.accepted === false
+      ? false
+      : existing.accepted === true || incoming.accepted === true
+        ? true
+        : incoming.accepted ?? existing.accepted,
     blockHeight: Math.max(existing.blockHeight || 0, incoming.blockHeight || 0),
     timestampIso: incoming.timestampIso || existing.timestampIso || null,
     receiptCode: incoming.receiptCode || existing.receiptCode || "",
@@ -368,7 +760,7 @@ export function createInMemoryPointerStore() {
 
 function normalizeAccountTxPage(result) {
   if (Array.isArray(result)) {
-    return { rows: result, nextCursor: null, hasMore: false };
+    return { rows: result, nextCursor: null, truncated: false, hasMore: false };
   }
   const rows = Array.isArray(result?.rows)
     ? result.rows
@@ -384,8 +776,9 @@ function normalizeAccountTxPage(result) {
     result?.marker ??
     result?.cursor ??
     null;
-  const hasMore = Boolean(nextCursor) || result?.has_more === true || result?.hasMore === true;
-  return { rows, nextCursor: nextCursor === "" ? null : nextCursor, hasMore };
+  const truncated = result?.truncated === true;
+  const hasMore = Boolean(nextCursor) || truncated || result?.has_more === true || result?.hasMore === true;
+  return { rows, nextCursor: nextCursor === "" ? null : nextCursor, truncated, hasMore };
 }
 
 function serializeCursor(cursor) {
@@ -422,24 +815,31 @@ export function createL1PointerIndexer({
     const boundedLimit = Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.trunc(toFiniteNumber(limit, DEFAULT_PAGE_LIMIT))));
     const boundedPages = Math.max(1, Math.min(200, Math.trunc(toFiniteNumber(maxPageOverride, DEFAULT_MAX_PAGES))));
 
-    let activeCursor = cursor === undefined ? await store.getCursor(cleanAddress, chainId) : cursor;
+    const savedCursor = cursor === undefined ? await store.getCursor(cleanAddress, chainId) : cursor;
+    let activeCursor = savedCursor && typeof savedCursor === "object" && "to_height" in savedCursor ? null : savedCursor;
+    let activeToHeight = savedCursor && typeof savedCursor === "object" && Number.isInteger(savedCursor.to_height)
+      ? savedCursor.to_height
+      : undefined;
     let pagesFetched = 0;
     let transactionsScanned = 0;
     let pointersExtracted = 0;
     let hasMore = false;
+    let incomplete = false;
     const totals = { inserted: 0, updated: 0, unchanged: 0, total: 0 };
     const seenCursors = new Set();
+    const seenToHeights = new Set(activeToHeight !== undefined ? [activeToHeight] : []);
 
     while (pagesFetched < boundedPages) {
       const params = {
         address: cleanAddress,
         limit: boundedLimit,
+        ...(activeToHeight !== undefined ? { to_height: activeToHeight } : {}),
         ...(activeCursor !== null && activeCursor !== undefined && activeCursor !== ""
           ? { cursor: activeCursor, marker: activeCursor }
           : {}),
       };
       const rawPage = await callRpc("account_tx", params);
-      const { rows, nextCursor, hasMore: pageHasMore } = normalizeAccountTxPage(rawPage);
+      const { rows, nextCursor, truncated, hasMore: pageHasMore } = normalizeAccountTxPage(rawPage);
       pagesFetched += 1;
       transactionsScanned += rows.length;
 
@@ -463,18 +863,53 @@ export function createL1PointerIndexer({
 
       const nextKey = serializeCursor(nextCursor);
       const activeKey = serializeCursor(activeCursor);
-      if (!nextKey || nextKey === activeKey || seenCursors.has(nextKey) || rows.length === 0) {
-        if (nextKey && nextKey !== activeKey && !seenCursors.has(nextKey)) {
-          activeCursor = nextCursor;
-          await store.setCursor(cleanAddress, chainId, activeCursor);
+      if (nextKey) {
+        if (nextKey === activeKey || seenCursors.has(nextKey) || rows.length === 0) {
+          hasMore = false;
+          break;
         }
-        hasMore = false;
+        seenCursors.add(activeKey);
+        activeCursor = nextCursor;
+        await store.setCursor(cleanAddress, chainId, activeCursor);
+        hasMore = pageHasMore || Boolean(nextCursor);
+        continue;
+      }
+      if (truncated) {
+        if (rows.length === 0) {
+          hasMore = true;
+          incomplete = true;
+          break;
+        }
+        const heights = rows
+          .map((r) => Number(r?.block_height ?? r?.height ?? 0))
+          .filter((h) => Number.isFinite(h) && h > 0);
+        const minHeight = heights.length ? Math.min(...heights) : 0;
+        const maxHeight = heights.length ? Math.max(...heights) : 0;
+        if (!minHeight || (minHeight === maxHeight && rows.length >= boundedLimit)) {
+          hasMore = true;
+          incomplete = true;
+          break;
+        }
+        const nextToHeight = minHeight < maxHeight && !seenToHeights.has(Math.trunc(minHeight))
+          ? Math.trunc(minHeight)
+          : Math.trunc(minHeight) - 1;
+        if (nextToHeight >= 1 && !seenToHeights.has(nextToHeight)) {
+          seenToHeights.add(nextToHeight);
+          activeToHeight = nextToHeight;
+          await store.setCursor(cleanAddress, chainId, { to_height: activeToHeight });
+          hasMore = true;
+          continue;
+        }
+        hasMore = true;
+        incomplete = true;
         break;
       }
-      seenCursors.add(activeKey);
-      activeCursor = nextCursor;
-      await store.setCursor(cleanAddress, chainId, activeCursor);
-      hasMore = pageHasMore || Boolean(nextCursor);
+      if (activeToHeight !== undefined) {
+        await store.setCursor(cleanAddress, chainId, null);
+        activeToHeight = undefined;
+      }
+      hasMore = false;
+      break;
     }
 
     const allStored = await store.list(cleanAddress, chainId);
@@ -488,8 +923,9 @@ export function createL1PointerIndexer({
       transactionsScanned,
       pointersExtracted,
       upsertSummary: totals,
-      cursor: activeCursor ?? null,
+      cursor: activeCursor ?? (activeToHeight !== undefined ? { to_height: activeToHeight } : null),
       hasMore,
+      incomplete,
       projection,
     };
   }

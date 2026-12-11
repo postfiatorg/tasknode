@@ -5,7 +5,7 @@ process.env.TASKNODE_IPFS_GATEWAYS = "https://fast.example/ipfs/, https://second
 process.env.IPFS_GATEWAY_FALLBACKS = "https://fallback.example/ipfs/";
 process.env.IPFS_GATEWAY_URL = "https://legacy.example/ipfs/";
 
-const { contextIpfsGatewayList, fetchContextIpfsJson, pinIpfsFile } = await import("../server/context-ipfs.js");
+const { computeDagPbCidV0, contextIpfsGatewayList, fetchContextIpfsJson, pinIpfsFile } = await import("../server/context-ipfs.js");
 
 const gateways = contextIpfsGatewayList(process.env);
 
@@ -22,15 +22,17 @@ assert.ok(gateways.includes("https://dweb.link/ipfs/"));
 assert.ok(gateways.indexOf("https://pft-ipfs-testnet-clean.fly.dev/ipfs/") < gateways.indexOf("https://gateway.pinata.cloud/ipfs/"));
 assert.ok(gateways.indexOf("https://legacy.example/ipfs/") > gateways.indexOf("https://dweb.link/ipfs/"));
 
+const sampleBody = JSON.stringify({ ok: true, source: "available" });
+const sampleCid = computeDagPbCidV0(Buffer.from(sampleBody, "utf8"));
 const fetched = await fetchContextIpfsJson({
-  cid: "Qm11111111111111111111111111111111111111111111",
+  cid: sampleCid,
   timeoutMs: 5000,
   env: {
     TASKNODE_IPFS_GATEWAYS: "https://slow.example/ipfs/,https://available.example/ipfs/",
   },
   fetchImpl: async (url, options = {}) => {
     if (String(url).startsWith("https://available.example/ipfs/")) {
-      return new Response(JSON.stringify({ ok: true, source: "available" }), {
+      return new Response(sampleBody, {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -46,8 +48,18 @@ const fetched = await fetchContextIpfsJson({
   },
 });
 assert.equal(fetched.ok, true);
+assert.equal(fetched.cidVerified, true);
 assert.equal(fetched.gateway, "https://available.example/ipfs/");
 assert.equal(fetched.payload.source, "available");
+
+const emptyResp = await fetchContextIpfsJson({
+  cid: sampleCid,
+  timeoutMs: 1000,
+  env: { TASKNODE_IPFS_GATEWAYS: "https://empty.example/ipfs/" },
+  fetchImpl: async () => new Response("", { status: 200 }),
+});
+assert.equal(emptyResp.ok, false);
+assert.equal(emptyResp.error, "ipfs_empty_body");
 
 const pinnedCid = "Qm11111111111111111111111111111111111111111111";
 const pinCalls = [];

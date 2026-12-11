@@ -362,9 +362,9 @@ test("contextManifestInk uses PQ Option D pf.msg.v1/pf.ptr v5 when L1 wallet is 
     assert.equal(prepared.body.memo.memo_format, POINTER_MEMO_FORMAT_V5_HEX);
     assert.equal(prepared.body.l1Anchor.fromAddress, userAddr);
 
-    // 3. submit phase accepts L1 txHash (64-hex) and projects context revision
+    // 3. submit phase fails closed without L1 RPC, and succeeds only with chain-verified TxFinalityReport
     const l1TxHash = createHash("sha256").update("l1-context-anchor-tx-1").digest("hex");
-    const submitted = await contextManifestInk(
+    const unverified = await contextManifestInk(
       {
         phase: "submit",
         cid: prepared.body.cid,
@@ -377,10 +377,61 @@ test("contextManifestInk uses PQ Option D pf.msg.v1/pf.ptr v5 when L1 wallet is 
       { accountId },
       { env: testEnv }
     );
+    assert.equal(unverified.status, 503);
+    assert.equal(unverified.body.error, "context_publish_l1_verification_unavailable");
+
+    const mockL1Rpc = async (method, params) => {
+      assert.equal(method, "tx");
+      assert.equal(params.tx_id, l1TxHash);
+      return {
+        schema: "postfiat.tx_finality_report.v1",
+        chain_id: CHAIN_ID,
+        tx_id: l1TxHash,
+        confirmed: true,
+        receipt: { accepted: true, code: "accepted" },
+        block: { header: { height: 4209 } },
+        transaction_rows: [
+          {
+            tx_id: l1TxHash,
+            block_height: 4209,
+            transaction_index: 0,
+            transaction_kind: "payment_v2",
+            from: userAddr,
+            to: servicePq.serviceAccount,
+            amount: 1,
+            fee: 100,
+            sequence: 1,
+            memos: [
+              {
+                memo_type: prepared.body.memo.memo_type,
+                memo_format: prepared.body.memo.memo_format,
+                memo_data: prepared.body.memo.memo_data,
+              },
+            ],
+            accepted: true,
+            receipt_code: "accepted",
+          },
+        ],
+      };
+    };
+    const submitted = await contextManifestInk(
+      {
+        phase: "submit",
+        cid: prepared.body.cid,
+        txHash: l1TxHash,
+        blockHeight: 999999,
+        pointer: prepared.body.pointer,
+        context: prepared.body.context,
+      },
+      "POST",
+      { accountId },
+      { env: testEnv, rpc: mockL1Rpc }
+    );
     assert.equal(submitted.status, 200);
     assert.equal(submitted.body.protocol, "pf.msg.v1");
     assert.equal(submitted.body.pointerFormat, "v5");
     assert.equal(submitted.body.txHash, l1TxHash);
+    assert.equal(submitted.body.blockHeight, 4209);
   } finally {
     await delinkL1WalletFromAccount({ accountId, chainId: CHAIN_ID }).catch(() => {});
     if (prevDbDisabled === undefined) delete process.env.TASKNODE_DATABASE_DISABLED;

@@ -118,6 +118,8 @@ export function createInMemoryHistoryPortStore(initial = {}) {
   const legacyContextRowsByAccount = new Map(Object.entries(initial.legacyContextRowsByAccount || {}));
   const legacyTasksByAccount = new Map(Object.entries(initial.legacyTasksByAccount || {}));
   const taskProjectionsByAccount = new Map(Object.entries(initial.taskProjectionsByAccount || {}));
+  const taskEventsByAccount = new Map(Object.entries(initial.taskEventsByAccount || {}));
+  const pointerEventsByAccount = new Map(Object.entries(initial.pointerEventsByAccount || {}));
   const linkedWalletsByAccount = new Map(Object.entries(initial.linkedWalletsByAccount || {}));
   const sharedCidsByOtherAccounts = new Set(initial.sharedCidsByOtherAccounts || []);
   for (const row of initial.checkpoints || []) {
@@ -130,6 +132,8 @@ export function createInMemoryHistoryPortStore(initial = {}) {
     legacyContextRowsByAccount,
     legacyTasksByAccount,
     taskProjectionsByAccount,
+    taskEventsByAccount,
+    pointerEventsByAccount,
     linkedWalletsByAccount,
     sharedCidsByOtherAccounts,
   };
@@ -534,7 +538,16 @@ export async function recordCheckpointUnpinProgress(
   return applyMemory(runtimeCheckpoints);
 }
 
-// Structured cross-account reference lookup distinguishing confirmed shared refs
+const TERMINAL_TASK_STATUSES = new Set([
+  "rewarded",
+  "completed",
+  "cancelled",
+  "expired",
+  "refused",
+  "rejected",
+]);
+
+// Structured cross-account & live-table reference lookup distinguishing confirmed shared refs
 // from lookup uncertainty so transient DB/config errors stay retryable and fail closed.
 export async function checkLegacyCidReference(
   cid,
@@ -552,14 +565,11 @@ export async function checkLegacyCidReference(
       return { referenced: true, uncertain: false, reason: "referenced_by_other_account" };
     }
     for (const entry of resolveMemoryMap(store).values()) {
-      if (entry.accountId !== cleanAccountId) {
-        if (
-          entry.manifestCid === cleanCid ||
-          entry.chunkCids.includes(cleanCid) ||
-          entry.legacyCids.includes(cleanCid)
-        ) {
-          return { referenced: true, uncertain: false, reason: "referenced_by_other_checkpoint" };
-        }
+      if (entry.manifestCid === cleanCid || entry.chunkCids.includes(cleanCid)) {
+        return { referenced: true, uncertain: false, reason: "referenced_by_checkpoint_archive" };
+      }
+      if (entry.accountId !== cleanAccountId && entry.legacyCids.includes(cleanCid)) {
+        return { referenced: true, uncertain: false, reason: "referenced_by_other_checkpoint" };
       }
     }
     if (store.contextHistoryByAccount instanceof Map) {
@@ -580,17 +590,58 @@ export async function checkLegacyCidReference(
       }
     }
     if (store.taskProjectionsByAccount instanceof Map) {
-      for (const [otherAcct, rows] of store.taskProjectionsByAccount.entries()) {
-        if (otherAcct === cleanAccountId || !Array.isArray(rows)) continue;
-        if (
-          rows.some(
-            (r) =>
-              cleanText(r?.last_event_cid, 240) === cleanCid ||
-              cleanText(r?.request_bundle_cid, 240) === cleanCid ||
-              cleanText(r?.context_cid, 240) === cleanCid
-          )
-        ) {
-          return { referenced: true, uncertain: false, reason: "referenced_in_task_projections" };
+      for (const [ownerAcct, rows] of store.taskProjectionsByAccount.entries()) {
+        if (!Array.isArray(rows)) continue;
+        for (const r of rows) {
+          const matchesCid =
+            cleanText(r?.last_event_cid, 240) === cleanCid ||
+            cleanText(r?.request_bundle_cid, 240) === cleanCid ||
+            cleanText(r?.context_cid, 240) === cleanCid;
+          if (!matchesCid) continue;
+          if (ownerAcct !== cleanAccountId) {
+            return { referenced: true, uncertain: false, reason: "referenced_in_task_projections" };
+          }
+          const st = cleanText(r?.status || "", 64).toLowerCase();
+          if (!st || !TERMINAL_TASK_STATUSES.has(st)) {
+            return { referenced: true, uncertain: false, reason: "referenced_by_active_task_projection" };
+          }
+        }
+      }
+    }
+    const ownTaskStatusById = new Map();
+    if (store.taskProjectionsByAccount instanceof Map) {
+      for (const r of store.taskProjectionsByAccount.get(cleanAccountId) || []) {
+        const tid = cleanText(r?.task_id, 180);
+        if (tid) ownTaskStatusById.set(tid, cleanText(r?.status || "", 64).toLowerCase());
+      }
+    }
+    if (store.taskEventsByAccount instanceof Map) {
+      for (const [ownerAcct, rows] of store.taskEventsByAccount.entries()) {
+        if (!Array.isArray(rows)) continue;
+        for (const r of rows) {
+          if (cleanText(r?.source_cid ?? r?.cid, 240) !== cleanCid) continue;
+          if (ownerAcct !== cleanAccountId) {
+            return { referenced: true, uncertain: false, reason: "referenced_in_task_events" };
+          }
+          const st = ownTaskStatusById.get(cleanText(r?.task_id, 180)) || "";
+          if (!st || !TERMINAL_TASK_STATUSES.has(st)) {
+            return { referenced: true, uncertain: false, reason: "referenced_by_unresolved_task_event" };
+          }
+        }
+      }
+    }
+    if (store.pointerEventsByAccount instanceof Map) {
+      for (const [ownerAcct, rows] of store.pointerEventsByAccount.entries()) {
+        if (!Array.isArray(rows)) continue;
+        for (const r of rows) {
+          if (cleanText(r?.source_cid ?? r?.cid, 240) !== cleanCid) continue;
+          if (ownerAcct !== cleanAccountId) {
+            return { referenced: true, uncertain: false, reason: "referenced_in_pftl_task_pointer_events" };
+          }
+          const st = ownTaskStatusById.get(cleanText(r?.task_id, 180)) || "";
+          if (!st || !TERMINAL_TASK_STATUSES.has(st)) {
+            return { referenced: true, uncertain: false, reason: "referenced_by_unresolved_pointer_event" };
+          }
         }
       }
     }
@@ -607,7 +658,7 @@ export async function checkLegacyCidReference(
     {
       name: "context_history_pointers",
       required: true,
-      sql: "SELECT 1 FROM context_history_pointers WHERE cid = $1 AND account_id <> $2 LIMIT 1",
+      sql: "SELECT 1 FROM context_history_pointers WHERE cid = $1 AND (account_id IS NULL OR account_id = '' OR account_id <> $2) LIMIT 1",
       params: [cleanCid, cleanAccountId],
     },
     {
@@ -616,7 +667,60 @@ export async function checkLegacyCidReference(
       sql: `SELECT 1
               FROM task_projections
              WHERE (last_event_cid = $1 OR request_bundle_cid = $1 OR context_cid = $1)
-               AND (account_id IS NULL OR account_id = '' OR account_id <> $2)
+               AND (
+                 account_id IS NULL
+                 OR account_id = ''
+                 OR account_id <> $2
+                 OR status IS NULL
+                 OR status NOT IN ('rewarded', 'completed', 'cancelled', 'expired', 'refused', 'rejected')
+               )
+             LIMIT 1`,
+      params: [cleanCid, cleanAccountId],
+    },
+    {
+      name: "task_events",
+      required: true,
+      sql: `SELECT 1
+              FROM task_events te
+              LEFT JOIN task_projections tp ON tp.task_id = te.task_id
+             WHERE te.source_cid = $1
+               AND (
+                 te.account_id IS NULL
+                 OR te.account_id = ''
+                 OR te.account_id <> $2
+                 OR tp.task_id IS NULL
+                 OR tp.status IS NULL
+                 OR tp.status NOT IN ('rewarded', 'completed', 'cancelled', 'expired', 'refused', 'rejected')
+               )
+             LIMIT 1`,
+      params: [cleanCid, cleanAccountId],
+    },
+    {
+      name: "pftl_task_pointer_events",
+      required: true,
+      sql: `SELECT 1
+              FROM pftl_task_pointer_events pe
+              LEFT JOIN task_projections tp ON tp.task_id = pe.task_id
+             WHERE pe.source_cid = $1
+               AND (
+                 pe.account_id IS NULL
+                 OR pe.account_id = ''
+                 OR pe.account_id <> $2
+                 OR tp.task_id IS NULL
+                 OR tp.status IS NULL
+                 OR tp.status NOT IN ('rewarded', 'completed', 'cancelled', 'expired', 'refused', 'rejected')
+               )
+             LIMIT 1`,
+      params: [cleanCid, cleanAccountId],
+    },
+    {
+      name: "account_history_port_checkpoints",
+      required: true,
+      sql: `SELECT 1
+              FROM account_history_port_checkpoints
+             WHERE manifest_cid = $1
+                OR chunk_cids_json @> to_jsonb(ARRAY[$1::text])
+                OR (account_id <> $2 AND legacy_cids_json @> to_jsonb(ARRAY[$1::text]))
              LIMIT 1`,
       params: [cleanCid, cleanAccountId],
     },
@@ -634,18 +738,94 @@ export async function checkLegacyCidReference(
       params: [cleanCid, cleanAccountId],
     },
     {
-      name: "account_history_port_checkpoints",
-      required: true,
+      name: "task_requests",
+      required: false,
+      sql: "SELECT 1 FROM task_requests WHERE request_bundle_cid = $1 OR request_event_cid = $1 LIMIT 1",
+      params: [cleanCid],
+    },
+    {
+      name: "network_task_generation_jobs",
+      required: false,
       sql: `SELECT 1
-              FROM account_history_port_checkpoints
-             WHERE account_id <> $2
+              FROM network_task_generation_jobs
+             WHERE (request_bundle_cid = $1 OR offer_cid = $1)
                AND (
-                 manifest_cid = $1
-                 OR chunk_cids_json @> to_jsonb(ARRAY[$1::text])
-                 OR legacy_cids_json @> to_jsonb(ARRAY[$1::text])
+                 candidate_account_id IS NULL
+                 OR candidate_account_id = ''
+                 OR candidate_account_id <> $2
+                 OR status IS NULL
+                 OR status NOT IN ('published', 'failed')
                )
              LIMIT 1`,
       params: [cleanCid, cleanAccountId],
+    },
+    {
+      name: "pftl_pointer_memos",
+      required: false,
+      sql: `SELECT 1
+              FROM pftl_pointer_memos pm
+              LEFT JOIN account_linked_wallets w
+                ON w.wallet_address = pm.wallet_address
+               AND w.status = 'linked'
+             WHERE pm.cid = $1
+               AND (w.account_id IS NULL OR w.account_id <> $2)
+             LIMIT 1`,
+      params: [cleanCid, cleanAccountId],
+    },
+    {
+      name: "task_review_publications",
+      required: false,
+      sql: "SELECT 1 FROM task_review_publications WHERE source_cid = $1 OR forensic_cid = $1 LIMIT 1",
+      params: [cleanCid],
+    },
+    {
+      name: "profile_daily_airdrop_issuances",
+      required: false,
+      sql: "SELECT 1 FROM profile_daily_airdrop_issuances WHERE source_cid = $1 AND account_id <> $2 LIMIT 1",
+      params: [cleanCid, cleanAccountId],
+    },
+    {
+      name: "profile_nfts",
+      required: false,
+      sql: "SELECT 1 FROM profile_nfts WHERE image_cid = $1 OR metadata_cid = $1 LIMIT 1",
+      params: [cleanCid],
+    },
+    {
+      name: "profile_nft_migrations",
+      required: false,
+      sql: "SELECT 1 FROM profile_nft_migrations WHERE claim_cid = $1 LIMIT 1",
+      params: [cleanCid],
+    },
+    {
+      name: "hive_governance_sessions",
+      required: false,
+      sql: `SELECT 1
+              FROM hive_governance_sessions
+             WHERE eligible_pubkeys_cid = $1
+                OR snapshot_cid = $1
+                OR packet_cid = $1
+                OR transcript_cid = $1
+                OR minutes_cid = $1
+             LIMIT 1`,
+      params: [cleanCid],
+    },
+    {
+      name: "hive_governance_anchors",
+      required: false,
+      sql: "SELECT 1 FROM hive_governance_anchors WHERE cid = $1 LIMIT 1",
+      params: [cleanCid],
+    },
+    {
+      name: "l1_fastpay_payouts",
+      required: false,
+      sql: "SELECT 1 FROM l1_fastpay_payouts WHERE cid = $1 LIMIT 1",
+      params: [cleanCid],
+    },
+    {
+      name: "l1_fastpay_pin_outbox",
+      required: false,
+      sql: "SELECT 1 FROM l1_fastpay_pin_outbox WHERE cid = $1 LIMIT 1",
+      params: [cleanCid],
     },
   ];
 

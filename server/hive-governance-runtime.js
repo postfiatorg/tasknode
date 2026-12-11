@@ -11,7 +11,14 @@ import {
 } from "../shared/hive-governance.js";
 import { pinContextIpfsJson } from "./context-ipfs.js";
 import { databaseEnabled, query } from "./db/pool.js";
+import {
+  POINTER_MEMO_FORMAT_V5,
+  POINTER_MEMO_FORMAT_V5_HEX,
+  POINTER_MEMO_TYPE,
+  POINTER_MEMO_TYPE_HEX,
+} from "./l1/message-protocol.js";
 import { localRpc } from "./l1/read-rpc.js";
+import { extractL1TxReportRows, isL1TxPositivelyAccepted } from "./l1/tx-indexer.js";
 import { hiveGroupMembers } from "./repositories/hive-group.js";
 
 function runtimeError(code, detail = "", status = 503) {
@@ -272,20 +279,27 @@ export async function collectGovernanceProtocolSnapshot({
   };
 }
 
-function extractMemoDataHexList(txResult) {
+function extractRowMemoDataHexList(row) {
   const memos = [];
   const candidates = [
-    txResult?.memos,
-    txResult?.order?.memos,
-    txResult?.transaction?.memos,
-    txResult?.tx?.memos,
-    txResult?.payment_v2?.memos,
-    txResult?.unsigned?.memos,
-    txResult?.transaction?.unsigned?.memos,
+    row?.memos,
+    row?.Memos,
+    row?.order?.memos,
+    row?.certificate?.order?.memos,
+    row?.transaction?.memos,
+    row?.tx?.memos,
+    row?.payment_v2?.memos,
+    row?.unsigned?.memos,
+    row?.transaction?.unsigned?.memos,
   ];
   for (const list of candidates) {
     if (!Array.isArray(list)) continue;
-    for (const item of list) {
+    for (const raw of list) {
+      const item = raw?.Memo || raw;
+      const mType = String(item?.memo_type || item?.MemoType || item?.memoType || "").trim().toLowerCase();
+      const mFormat = String(item?.memo_format || item?.MemoFormat || item?.memoFormat || "").trim().toLowerCase();
+      if (mType !== POINTER_MEMO_TYPE_HEX && mType !== POINTER_MEMO_TYPE) continue;
+      if (mFormat !== POINTER_MEMO_FORMAT_V5_HEX && mFormat !== POINTER_MEMO_FORMAT_V5) continue;
       const hex = String(item?.memo_data || item?.MemoData || item?.data || "").trim().toLowerCase();
       if (hex) memos.push(hex);
     }
@@ -294,9 +308,31 @@ function extractMemoDataHexList(txResult) {
 }
 
 export function createGovernanceAnchorVerifier({ env = process.env, rpc = null } = {}) {
-  return async function verifyGovernanceAnchorOnChain({ txHash, expectedMemos = [], expectedSigner = "" } = {}) {
+  return async function verifyGovernanceAnchorOnChain({
+    txHash,
+    expectedMemos = [],
+    expectedSigner = "",
+    expectedChainId = "",
+  } = {}) {
     const cleanTx = String(txHash || "").trim();
-    if (!cleanTx) return { ok: true, verified: false, blockHeight: null };
+    if (!cleanTx) return { ok: true, verified: false, blockHeight: null, matchedMemos: [] };
+
+    const normalizedExpectedSigner = normalizeGovernanceAuthorityAddress(expectedSigner);
+    if (!normalizedExpectedSigner) {
+      throw runtimeError(
+        "GOVERNANCE_ANCHOR_SIGNER_REQUIRED",
+        "Expected founder authority signer is required to verify governance anchor.",
+        422
+      );
+    }
+    const expectedSet = new Set(expectedMemos.map((hex) => String(hex || "").trim().toLowerCase()).filter(Boolean));
+    if (expectedSet.size === 0) {
+      throw runtimeError(
+        "GOVERNANCE_ANCHOR_MEMO_REQUIRED",
+        "At least one expected pf.ptr v5 governance memo commitment is required.",
+        422
+      );
+    }
 
     let callRpc = rpc;
     if (!callRpc) {
@@ -315,40 +351,103 @@ export function createGovernanceAnchorVerifier({ env = process.env, rpc = null }
     if (!txResult || typeof txResult !== "object") {
       throw runtimeError("GOVERNANCE_ANCHOR_TX_NOT_FOUND", `Transaction "${cleanTx}" was not found on chain.`, 422);
     }
-    const accepted =
-      txResult.accepted === true ||
-      txResult.receipt?.accepted === true ||
-      txResult.status === "accepted" ||
-      txResult.validated === true;
-    if (!accepted) {
+
+    const parsed = extractL1TxReportRows(txResult);
+    if (parsed.reportConfirmed === false || parsed.reportAccepted === false) {
       throw runtimeError(
         "GOVERNANCE_ANCHOR_TX_NOT_ACCEPTED",
         `Transaction "${cleanTx}" is not accepted/finalized on chain.`,
         422
       );
     }
-
-    const txSender = normalizeGovernanceAuthorityAddress(
-      txResult.sender_account ||
-        txResult.owner_account ||
-        txResult.sender ||
-        txResult.from ||
-        txResult.transaction?.from ||
-        txResult.unsigned?.from ||
-        ""
-    );
-    const normalizedExpectedSigner = normalizeGovernanceAuthorityAddress(expectedSigner);
-    if (normalizedExpectedSigner && txSender && txSender !== normalizedExpectedSigner) {
+    const cleanTxLower = cleanTx.toLowerCase();
+    if (parsed.reportTxId && parsed.reportTxId !== cleanTxLower) {
       throw runtimeError(
-        "GOVERNANCE_ANCHOR_SIGNER_MISMATCH",
-        `Anchor transaction sender "${txSender}" does not match founder authority "${normalizedExpectedSigner}".`,
+        "GOVERNANCE_ANCHOR_TX_NOT_FOUND",
+        `RPC returned mismatched transaction "${parsed.reportTxId}" for "${cleanTx}".`,
+        422
+      );
+    }
+    const cleanChainId = String(expectedChainId || "").trim();
+    if (cleanChainId && (parsed.isFinalityReport ? parsed.reportChainId !== cleanChainId : (parsed.reportChainId && parsed.reportChainId !== cleanChainId))) {
+      throw runtimeError(
+        "GOVERNANCE_ANCHOR_CHAIN_MISMATCH",
+        `Transaction "${cleanTx}" belongs to chain "${parsed.reportChainId || "missing"}", expected "${cleanChainId}".`,
+        422
+      );
+    }
+    if (parsed.rows.length === 0) {
+      throw runtimeError(
+        "GOVERNANCE_ANCHOR_TX_ROWS_MISSING",
+        `Transaction "${cleanTx}" did not include verifiable transaction_rows[] signer and memo data.`,
         422
       );
     }
 
-    const expectedSet = new Set(expectedMemos.map((hex) => String(hex || "").trim().toLowerCase()).filter(Boolean));
-    const txMemos = extractMemoDataHexList(txResult);
-    if (expectedSet.size > 0 && txMemos.length > 0 && !txMemos.some((hex) => expectedSet.has(hex))) {
+    let anyAcceptedRow = false;
+    let anySignerMatchedRow = false;
+    let observedSender = "";
+    let matchedHeight = parsed.reportBlockHeight;
+    let verifiedTxId = "";
+    const matchedMemoSet = new Set();
+
+    for (const row of parsed.rows) {
+      const originalRowTxId = String(row._raw_tx_id ?? row.tx_id ?? row.txId ?? row.hash ?? "").trim().toLowerCase();
+      if (!originalRowTxId || originalRowTxId !== cleanTxLower) {
+        continue;
+      }
+      if (!isL1TxPositivelyAccepted(row, parsed)) continue;
+      anyAcceptedRow = true;
+
+      const rowChain = String(row.chain_id || row.chainId || "").trim();
+      if (cleanChainId && rowChain && rowChain !== cleanChainId) {
+        throw runtimeError(
+          "GOVERNANCE_ANCHOR_CHAIN_MISMATCH",
+          `Transaction row belongs to chain "${rowChain}", expected "${cleanChainId}".`,
+          422
+        );
+      }
+
+      const rowSender = normalizeGovernanceAuthorityAddress(
+        row.from ||
+          row.sender_account ||
+          row.owner_account ||
+          row.sender ||
+          row.source ||
+          row.transaction?.from ||
+          row.unsigned?.from ||
+          ""
+      );
+      if (rowSender && !observedSender) observedSender = rowSender;
+      if (!rowSender || rowSender !== normalizedExpectedSigner) continue;
+      anySignerMatchedRow = true;
+
+      const rowMemos = extractRowMemoDataHexList(row);
+      for (const hex of rowMemos) {
+        if (expectedSet.has(hex)) {
+          matchedMemoSet.add(hex);
+          verifiedTxId = originalRowTxId;
+          const rowHeight = Number(row.block_height ?? row.height ?? 0);
+          if (Number.isFinite(rowHeight) && rowHeight > 0) matchedHeight = Math.trunc(rowHeight);
+        }
+      }
+    }
+
+    if (!anyAcceptedRow) {
+      throw runtimeError(
+        "GOVERNANCE_ANCHOR_TX_NOT_ACCEPTED",
+        `Transaction "${cleanTx}" is not accepted/finalized on chain.`,
+        422
+      );
+    }
+    if (!anySignerMatchedRow) {
+      throw runtimeError(
+        "GOVERNANCE_ANCHOR_SIGNER_MISMATCH",
+        `Anchor transaction sender "${observedSender || "missing"}" does not match founder authority "${normalizedExpectedSigner}".`,
+        422
+      );
+    }
+    if (matchedMemoSet.size === 0 || !verifiedTxId) {
       throw runtimeError(
         "GOVERNANCE_ANCHOR_MEMO_MISMATCH",
         `Transaction "${cleanTx}" does not carry a matching pf.ptr v5 GOVERNANCE memo for this session.`,
@@ -356,13 +455,12 @@ export function createGovernanceAnchorVerifier({ env = process.env, rpc = null }
       );
     }
 
-    const height = Number(txResult.block_height ?? txResult.height ?? txResult.receipt?.block_height ?? 0);
     return {
       ok: true,
       verified: true,
-      txHash: cleanTx,
-      blockHeight: Number.isFinite(height) && height > 0 ? Math.trunc(height) : null,
-      matchedMemos: txMemos.filter((hex) => expectedSet.has(hex)),
+      txHash: verifiedTxId,
+      blockHeight: matchedHeight,
+      matchedMemos: [...matchedMemoSet],
     };
   };
 }
