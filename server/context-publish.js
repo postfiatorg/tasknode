@@ -1,6 +1,7 @@
 import { isHexLength, isWhitespace, replaceCharacterRuns, splitWhitespace, stripPrefix } from "../shared/text-protocol.js";
 import { createHash } from "node:crypto";
 import sodium from "libsodium-wrappers";
+import { decode as decodeXrplBinary } from "ripple-binary-codec";
 import { Wallet } from "xrpl";
 import { getLinkedL1Wallet, getLinkedWallet } from "./repositories/account-wallets.js";
 import { getContextDocument, saveContextHistoryProjection } from "./repositories/context.js";
@@ -21,7 +22,24 @@ import {
   NETWORK_MODES,
   getAccountNetworkModeRecord,
 } from "./l1/account-network-mode.js";
-import { POINTER_FLAG, isHexString } from "./l1/message-protocol.js";
+import {
+  isLegacyPftlWritesDisabled,
+  legacyWriteGoneResponse,
+} from "./l1/legacy-write-gate.js";
+import {
+  BODY_ENCODING,
+  MAX_MANIFEST_PLAINTEXT_BYTES,
+  MAX_SINGLE_ENVELOPE_BYTES,
+  POINTER_FLAG,
+  cidMultibaseToBin,
+  computeRawCidV1,
+  decodeAnyPointerMemo,
+  decodeManifest,
+  isHexString,
+  openEnvelope,
+} from "./l1/message-protocol.js";
+import { localRpc } from "./l1/read-rpc.js";
+import { verifyL1PointerTxOnChain } from "./l1/tx-indexer.js";
 
 const ACTION_ID = "ink_manifest";
 const CONTEXT_POINTER_SCHEMA = 1;
@@ -333,6 +351,67 @@ function safeL1TxHash(value = "") {
   return "";
 }
 
+function isLegacyContextWriteDisabled(env = process.env) {
+  return (
+    isLegacyPftlWritesDisabled(env) ||
+    isTasknodeL1Only(env) ||
+    ["1", "true", "yes", "on"].includes(String(env?.TASKNODE_LEGACY_PFTL_WRITES_DISABLED || "").trim().toLowerCase())
+  );
+}
+
+function extractVerifiedLegacyContextMemo(signedTxBlob, expectedCid, expectedAccount) {
+  let decoded;
+  try {
+    decoded = decodeXrplBinary(String(signedTxBlob || "").trim());
+  } catch {
+    return { ok: false, error: "context_publish_signed_tx_invalid", message: "Signed transaction blob is invalid." };
+  }
+  const account = String(decoded?.Account || "").trim();
+  if (!account || (expectedAccount && account !== expectedAccount)) {
+    return { ok: false, error: "context_publish_sender_mismatch", message: "Signed transaction account does not match the linked wallet." };
+  }
+  const memos = Array.isArray(decoded?.Memos) ? decoded.Memos : [];
+  for (let i = 0; i < memos.length; i += 1) {
+    let pointer = null;
+    try {
+      pointer = decodeAnyPointerMemo(memos[i]);
+    } catch {
+      pointer = null;
+    }
+    if (pointer && pointer.version === "v4" && Number(pointer.kind) === CONTENT_KIND.CONTEXT && pointer.cid === expectedCid) {
+      return { ok: true, pointer, memoIndex: i };
+    }
+  }
+  return {
+    ok: false,
+    error: "context_publish_memo_cid_mismatch",
+    message: "Signed PFTL transaction does not contain a pf.ptr v4 CONTEXT memo matching the supplied CID.",
+  };
+}
+
+async function verifyL1ContextAnchorOnChain({ txHash, expectedCid, expectedAccount, expectedChainId, env, rpc = null }) {
+  let callRpc = typeof rpc === "function" ? rpc : null;
+  if (!callRpc) {
+    try { callRpc = localRpc(env, 15_000); } catch {
+      return { ok: false, status: 503, error: "context_publish_l1_verification_unavailable", message: "L1 read RPC is not configured; cannot verify context anchor on chain." };
+    }
+  }
+  const check = await verifyL1PointerTxOnChain({
+    rpc: callRpc, txHash, expectedAccount, expectedChainId, expectedCid, expectedKind: CONTENT_KIND.CONTEXT,
+  });
+  if (check?.ok) return check;
+  const map = {
+    l1_rpc_unavailable: [503, "context_publish_l1_verification_unavailable", "Could not reach L1 read RPC to verify context anchor transaction."],
+    anchor_tx_memo_missing: [400, "context_publish_l1_memo_cid_mismatch", "On-chain L1 transaction does not carry a pf.ptr v5 CONTEXT memo committing to the supplied CID."],
+    anchor_tx_memo_mismatch: [400, "context_publish_l1_memo_cid_mismatch", "On-chain L1 transaction does not carry a pf.ptr v5 CONTEXT memo committing to the supplied CID."],
+    anchor_tx_sender_mismatch: [409, "context_publish_l1_sender_mismatch", "On-chain L1 transaction sender does not match the caller's linked Option D wallet."],
+    anchor_tx_chain_id_mismatch: [409, "context_publish_l1_chain_mismatch", "On-chain L1 transaction belongs to a different chain."],
+    anchor_tx_not_confirmed_accepted: [409, "context_publish_l1_tx_not_accepted", "On-chain L1 transaction is not confirmed and accepted."],
+  };
+  const [status, error, message] = map[String(check?.reason || "")] || [409, "context_publish_l1_tx_not_confirmed", "Context anchor transaction was not found finalized on L1."];
+  return { ok: false, status, error, message };
+}
+
 async function resolveSessionContextTransport(session, env = process.env) {
   if (!session?.accountId) {
     return {
@@ -366,6 +445,12 @@ async function resolveSessionContextTransport(session, env = process.env) {
         message: "Link an Option D postfiat-testnet-1 wallet with an X-Wing messaging key before publishing context.",
         actionRequired: "Bootstrap your Option D L1 wallet and X-Wing key, then publish again.",
       }),
+    };
+  }
+
+  if (isLegacyContextWriteDisabled(env)) {
+    return {
+      error: legacyWriteGoneResponse("context_publish", { chainId }),
     };
   }
 
@@ -510,11 +595,47 @@ async function preparePqContextPublish({ payload, resolved, env = process.env, p
     wallet_address: resolved.l1Wallet.l1Address,
     context_id: contextId,
   };
+  const chunkBuffers = [];
+  if (checked.header.bodyEncoding === BODY_ENCODING.PROTOBUF && chunkInputs.length === 0) {
+    return actionResponse({ status: 400, error: "context_pq_manifest_chunks_required", message: "Multipart Manifest envelopes must upload their chunk blocks.", actionRequired: "Include all Manifest chunk blocks in pqChunkBlocksBase64 and retry." });
+  }
+  if (chunkInputs.length > 0) {
+    if (checked.header.bodyEncoding !== BODY_ENCODING.PROTOBUF) {
+      return actionResponse({ status: 400, error: "context_pq_unexpected_chunks", message: "Chunk blocks are only permitted for multipart Manifest envelopes.", actionRequired: "Remove chunk blocks or seal as a multipart Manifest." });
+    }
+    if (chunkInputs.length > 20) {
+      return actionResponse({ status: 400, error: "context_pq_too_many_chunks", message: "Multipart context upload exceeds the maximum chunk count.", actionRequired: "Reduce document size within the 16 MiB Manifest budget." });
+    }
+    let totalChunkBytes = 0;
+    for (let i = 0; i < chunkInputs.length; i += 1) {
+      const buf = Buffer.from(String(chunkInputs[i] || ""), "base64");
+      totalChunkBytes += buf.length;
+      if (!buf.length || buf.length > MAX_SINGLE_ENVELOPE_BYTES || totalChunkBytes > MAX_MANIFEST_PLAINTEXT_BYTES + 1024 * 1024) {
+        return actionResponse({ status: 400, error: "context_pq_chunk_invalid", message: `Chunk ${i} is empty or exceeds the block/manifest size budget.`, actionRequired: "Re-encode multipart chunks and retry." });
+      }
+      chunkBuffers.push(buf);
+    }
+    if (pqIdentity.xwingSecretKey) {
+      try {
+        const opened = await openEnvelope(checked.rawEnvelopeBytes, {
+          recipientXWingSecretKey: pqIdentity.xwingSecretKey, recipientXWingPublicKey: pqIdentity.xwingPublicKey,
+          expectedChainId: resolved.chainId, expectedSenderAccount: resolved.l1Wallet.l1Address,
+          expectedSenderPubkeyHex: resolved.l1Wallet.everydayPubkeyHex, requireCekCommitment: true,
+        });
+        const expectedCids = (decodeManifest(opened.plaintextBytes).chunks || []).map((c) => c.cid?.multibaseCid || "");
+        const actualCids = chunkBuffers.map((b) => computeRawCidV1(b).multibaseCid);
+        if (expectedCids.length !== actualCids.length || expectedCids.some((c, idx) => !c || c !== actualCids[idx])) {
+          return actionResponse({ status: 400, error: "context_pq_manifest_chunks_mismatch", message: "Uploaded chunk blocks do not match the signed Manifest chunk CIDs.", actionRequired: "Upload every chunk referenced by the Manifest in order and retry." });
+        }
+      } catch {
+        return actionResponse({ status: 400, error: "context_pq_manifest_invalid", message: "Multipart Manifest envelope could not be decoded or verified.", actionRequired: "Re-seal the multipart context Manifest and retry." });
+      }
+    }
+  }
   const chunkCids = [];
-  for (let i = 0; i < chunkInputs.length; i += 1) {
-    const chunkBytes = Buffer.from(String(chunkInputs[i] || ""), "base64");
+  for (let i = 0; i < chunkBuffers.length; i += 1) {
     const chunkPin = await pinBlockImpl({
-      bytes: chunkBytes,
+      bytes: chunkBuffers[i],
       name: `tasknode-context-${contextId}-chunk-${i}.bin`,
       keyvalues: { ...baseKeyvalues, chunk_index: String(i) },
       env,
@@ -671,7 +792,14 @@ async function prepareContextPublish({ payload, session, env = process.env, pinB
   });
 }
 
-async function submitContextPublish({ payload, session, env = process.env }) {
+async function submitContextPublish({
+  payload,
+  session,
+  env = process.env,
+  rpc = null,
+  verifyL1ContextTxFn = null,
+  submitSignedPftTxFn = submitSignedPftTransaction,
+}) {
   const resolved = await resolveSessionContextTransport(session, env);
   if (resolved.error) return resolved.error;
 
@@ -687,62 +815,75 @@ async function submitContextPublish({ payload, session, env = process.env }) {
 
   let txHash = "";
   let ledgerIndex = null;
-  let destination = payload?.transaction?.destination || null;
+  let destination = null;
+  let memoIndex = 0;
+  let verifiedPointer = null;
   let engineResult = "tesSUCCESS";
   let sourceTag = "pftl_cache.context_publish";
   let pointerFormat = "v4";
 
   if (resolved.mode === "pq_l1") {
+    try { cidMultibaseToBin(cid); } catch {
+      return actionResponse({ status: 400, error: "context_publish_cid_invalid", message: "Published L1 context CID must be a valid CIDv1 raw sha2-256 block.", actionRequired: "Prepare the PQ context publish again and submit the returned CID." });
+    }
     txHash = safeL1TxHash(payload?.txHash || payload?.tx_hash || payload?.orderHash || payload?.order_hash);
     if (!txHash) {
+      return actionResponse({ status: 400, error: "context_publish_l1_tx_hash_required", message: "Anchored postfiat-testnet-1 payment_v2 transaction hash is required.", actionRequired: "Submit the pf.ptr v5 payment_v2 transaction and pass its txHash." });
+    }
+    const verifyArgs = { txHash, expectedCid: cid, expectedAccount: resolved.l1Wallet.l1Address, expectedChainId: resolved.chainId, env };
+    const verified = typeof verifyL1ContextTxFn === "function"
+      ? await verifyL1ContextTxFn(verifyArgs)
+      : await verifyL1ContextAnchorOnChain({ ...verifyArgs, rpc });
+    if (!verified?.ok) {
       return actionResponse({
-        status: 400,
-        error: "context_publish_l1_tx_hash_required",
-        message: "Anchored postfiat-testnet-1 transaction or FastPay order hash is required.",
-        actionRequired: "Submit the pf.ptr v5 payment_v2 / FastPay transaction and pass its txHash or orderHash.",
+        status: verified?.status || 409,
+        error: verified?.error || "context_publish_l1_unverified",
+        message: verified?.message || "Could not verify the context anchor transaction on postfiat-testnet-1.",
+        actionRequired: "Wait for L1 finality and submit a finalized transaction signed by your linked wallet carrying the pf.ptr v5 CONTEXT memo.",
       });
     }
-    ledgerIndex = Number(payload?.blockHeight ?? payload?.block_height ?? 0) || null;
+    ledgerIndex = Number(verified.blockHeight || 0) || null;
+    destination = verified.destination || null;
+    memoIndex = Number.isInteger(verified.memoIndex) ? verified.memoIndex : 0;
+    verifiedPointer = verified.pointer || null;
     engineResult = "accepted";
     sourceTag = "l1_v5.context_publish";
     pointerFormat = "v5";
   } else {
-    const submit = await submitSignedPftTransaction({
-      signedTxBlob: payload?.signedTxBlob || payload?.signed_tx_blob,
-      expectedAccount: resolved.wallet.address,
-    });
+    const signedTxBlob = payload?.signedTxBlob || payload?.signed_tx_blob;
+    const checkedMemo = extractVerifiedLegacyContextMemo(signedTxBlob, cid, resolved.wallet.address);
+    if (!checkedMemo.ok) {
+      return actionResponse({ status: 400, error: checkedMemo.error, message: checkedMemo.message, actionRequired: "Prepare and sign a fresh context pointer transaction whose pf.ptr v4 CONTEXT memo matches the CID." });
+    }
+    const submit = await submitSignedPftTxFn({ signedTxBlob, expectedAccount: resolved.wallet.address });
     txHash = safeTxHash(submit.txHash);
     if (!txHash) {
-      return actionResponse({
-        status: 502,
-        error: "context_publish_tx_hash_missing",
-        message: "PFTL accepted the transaction response but did not return a hash.",
-        actionRequired: "Check the linked wallet history before retrying to avoid a duplicate pointer.",
-      });
+      return actionResponse({ status: 502, error: "context_publish_tx_hash_missing", message: "PFTL accepted the transaction response but did not return a hash.", actionRequired: "Check the linked wallet history before retrying to avoid a duplicate pointer." });
     }
     ledgerIndex = submit.ledgerIndex || null;
-    destination = submit.destination || destination;
+    destination = submit.destination || null;
+    memoIndex = checkedMemo.memoIndex;
+    verifiedPointer = checkedMemo.pointer;
     engineResult = submit.engineResult;
   }
 
-  const pointer = payload?.pointer && typeof payload.pointer === "object" ? payload.pointer : {};
   const context = payload?.context && typeof payload.context === "object" ? payload.context : {};
   const now = new Date().toISOString();
   const snapshot = {
     source: "tasknodeofficial_context_publish",
     walletAddress: resolved.wallet.address,
     contextRevisions: [{
-      id: context.id || pointer.contextId || `${pointerFormat === "v5" ? "l1" : "pftl"}:${txHash}:0`,
+      id: verifiedPointer?.contextId || context.id || `${pointerFormat === "v5" ? "l1" : "pftl"}:${txHash}:${memoIndex}`,
       cid,
-      context_id: context.id || pointer.contextId || null,
+      context_id: verifiedPointer?.contextId || context.id || null,
       tx_hash: txHash,
       tx_timestamp: now,
       ledger_index: ledgerIndex,
-      memo_index: 0,
-      context_version: context.revision || pointer.schema || CONTEXT_POINTER_SCHEMA,
-      schema: pointer.schema || CONTEXT_POINTER_SCHEMA,
+      memo_index: memoIndex,
+      context_version: context.revision || verifiedPointer?.schema || CONTEXT_POINTER_SCHEMA,
+      schema: verifiedPointer?.schema || CONTEXT_POINTER_SCHEMA,
       pointer_version: pointerFormat,
-      flags: pointer.flags ?? (pointerFormat === "v5" ? POINTER_FLAG.PRIVATE : POINTER_FLAGS.encrypted),
+      flags: verifiedPointer?.flags ?? (pointerFormat === "v5" ? POINTER_FLAG.PRIVATE : POINTER_FLAGS.encrypted),
       kind: CONTENT_KIND.CONTEXT,
       kindLabel: "CONTEXT",
       account: resolved.wallet.address,
@@ -770,6 +911,7 @@ async function submitContextPublish({ payload, session, env = process.env }) {
     message: "Published to PFT.",
     cid,
     txHash,
+    blockHeight: ledgerIndex,
     engineResult,
     history: saved.history || null,
   });
@@ -797,7 +939,14 @@ export async function contextManifestInk(payload = {}, method = "POST", session 
         pinBlockImpl: options.pinBlockImpl || pinRawCidv1Block,
       });
     }
-    return await submitContextPublish({ payload, session, env });
+    return await submitContextPublish({
+      payload,
+      session,
+      env,
+      rpc: options.rpc || null,
+      verifyL1ContextTxFn: options.verifyL1ContextTxFn || null,
+      submitSignedPftTxFn: options.submitSignedPftTxFn || submitSignedPftTransaction,
+    });
   } catch (error) {
     return actionResponse({
       status: error?.status || 502,

@@ -1,7 +1,8 @@
 import { isAsciiLetter, isAsciiDigit } from "./inference-text.js";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { enqueueIpfsReplicationJob } from "./repositories/ipfs-replication-jobs.js";
 import { canonicalJson as rfc8785CanonicalJson } from "../shared/canonical-json.js";
+import { base32LowerDecode, decodeVarint, encodeVarint } from "./l1/wire-codec.js";
 import {
   MAX_RAW_CIDV1_BLOCK_BYTES,
   fetchRawCidv1BlockImpl,
@@ -70,9 +71,182 @@ export function contextIpfsGatewayList(env = process.env) {
     .filter((value, index, list) => list.indexOf(value) === index);
 }
 
-async function readLimitedText(response) {
+const UNIXFS_DEFAULT_CHUNK_SIZE = 262_144;
+const UNIXFS_MAX_LINKS = 174;
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE58_MAP = Object.freeze(Object.fromEntries([...BASE58_ALPHABET].map((c, i) => [c, BigInt(i)])));
+function base58Encode(bytes) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+  let zeros = 0; while (zeros < buf.length && buf[zeros] === 0) zeros += 1;
+  let num = 0n; for (const byte of buf) num = (num << 8n) | BigInt(byte);
+  let out = ""; while (num > 0n) { out = BASE58_ALPHABET[Number(num % 58n)] + out; num /= 58n; }
+  return "1".repeat(zeros) + out;
+}
+function base58Decode(text) {
+  const str = String(text || ""); if (!str) return Buffer.alloc(0);
+  let zeros = 0; while (zeros < str.length && str[zeros] === "1") zeros += 1;
+  let num = 0n;
+  for (const ch of str) { const d = BASE58_MAP[ch]; if (d === undefined) throw new Error("invalid_base58_character"); num = num * 58n + d; }
+  const bytes = []; while (num > 0n) { bytes.push(Number(num & 0xffn)); num >>= 8n; }
+  bytes.reverse(); return Buffer.concat([Buffer.alloc(zeros), Buffer.from(bytes)]);
+}
+
+function unixFsSingleLeafPbNode(data) {
+  const ufs = Buffer.concat([
+    Buffer.from([0x08, 0x02, 0x12]),
+    encodeVarint(data.length),
+    data,
+    Buffer.from([0x18]),
+    encodeVarint(data.length),
+  ]);
+  return Buffer.concat([Buffer.from([0x0a]), encodeVarint(ufs.length), ufs]);
+}
+
+function computeUnixFsDagPbRootSha256(
+  buffer,
+  { chunkSize = UNIXFS_DEFAULT_CHUNK_SIZE, rawLeaves = false, includeEmptyName = true, maxLinks = UNIXFS_MAX_LINKS } = {}
+) {
+  if (buffer.length <= chunkSize) {
+    return createHash("sha256").update(unixFsSingleLeafPbNode(buffer)).digest();
+  }
+  let level = [];
+  for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+    const chunk = buffer.subarray(offset, Math.min(offset + chunkSize, buffer.length));
+    if (rawLeaves) {
+      const digest = createHash("sha256").update(chunk).digest();
+      level.push({
+        hashBytes: Buffer.concat([Buffer.from([0x01, 0x55, 0x12, 0x20]), digest]),
+        dataSize: chunk.length,
+        cumulativeSize: chunk.length,
+      });
+    } else {
+      const pb = unixFsSingleLeafPbNode(chunk);
+      const digest = createHash("sha256").update(pb).digest();
+      level.push({
+        hashBytes: Buffer.concat([Buffer.from([0x12, 0x20]), digest]),
+        dataSize: chunk.length,
+        cumulativeSize: pb.length,
+      });
+    }
+  }
+  while (level.length > 1) {
+    const nextLevel = [];
+    for (let i = 0; i < level.length; i += maxLinks) {
+      const group = level.slice(i, i + maxLinks);
+      const linkFields = [];
+      const blockSizeFields = [];
+      let totalData = 0;
+      let childCumulative = 0;
+      for (const child of group) {
+        totalData += child.dataSize;
+        childCumulative += child.cumulativeSize;
+        const pbLink = Buffer.concat([
+          Buffer.from([0x0a]),
+          encodeVarint(child.hashBytes.length),
+          child.hashBytes,
+          ...(includeEmptyName ? [Buffer.from([0x12, 0x00])] : []),
+          Buffer.from([0x18]),
+          encodeVarint(child.cumulativeSize),
+        ]);
+        linkFields.push(Buffer.concat([Buffer.from([0x12]), encodeVarint(pbLink.length), pbLink]));
+        blockSizeFields.push(Buffer.concat([Buffer.from([0x20]), encodeVarint(child.dataSize)]));
+      }
+      const ufs = Buffer.concat([
+        Buffer.from([0x08, 0x02, 0x18]),
+        encodeVarint(totalData),
+        ...blockSizeFields,
+      ]);
+      const pbNode = Buffer.concat([...linkFields, Buffer.from([0x0a]), encodeVarint(ufs.length), ufs]);
+      const digest = createHash("sha256").update(pbNode).digest();
+      nextLevel.push({
+        digest,
+        hashBytes: rawLeaves
+          ? Buffer.concat([Buffer.from([0x01, 0x70, 0x12, 0x20]), digest])
+          : Buffer.concat([Buffer.from([0x12, 0x20]), digest]),
+        dataSize: totalData,
+        cumulativeSize: pbNode.length + childCumulative,
+      });
+    }
+    level = nextLevel;
+  }
+  return level[0].digest;
+}
+
+export function computeDagPbCidV0(bytes, options = {}) {
+  const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+  const digest = computeUnixFsDagPbRootSha256(buffer, { rawLeaves: false, ...options });
+  return base58Encode(Buffer.concat([Buffer.from([0x12, 0x20]), digest]));
+}
+
+function parseIpfsCidSpec(normalizedCid) {
+  if (!normalizedCid) return null;
+  if (normalizedCid.startsWith("Qm")) {
+    try {
+      const raw = base58Decode(normalizedCid);
+      if (raw.length === 34 && raw[0] === 0x12 && raw[1] === 0x20) {
+        return { version: 0, codec: 0x70, digest: raw.subarray(2) };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (normalizedCid.startsWith("b")) {
+    try {
+      const raw = base32LowerDecode(normalizedCid.slice(1));
+      const v = decodeVarint(raw, 0);
+      if (v.value !== 1n) return null;
+      const c = decodeVarint(raw, v.offset);
+      const h = decodeVarint(raw, c.offset);
+      if (h.value !== 0x12n) return null;
+      const len = decodeVarint(raw, h.offset);
+      if (len.value !== 32n || raw.length - len.offset !== 32) return null;
+      return { version: 1, codec: Number(c.value), digest: raw.subarray(len.offset) };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function verifyIpfsCidBytes(bytes, expectedCid) {
+  const normalizedCid = normalizeContextCid(expectedCid);
+  const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+  if (!buffer.length) {
+    return { ok: false, error: "ipfs_empty_body", cid: normalizedCid };
+  }
+  const spec = parseIpfsCidSpec(normalizedCid);
+  if (!spec) {
+    return { ok: false, error: "ipfs_cid_invalid", cid: normalizedCid };
+  }
+  const rawSha256 = createHash("sha256").update(buffer).digest();
+  if (spec.codec === 0x55 || spec.codec === 0x0129) {
+    if (!timingSafeEqual(rawSha256, spec.digest)) return { ok: false, error: "ipfs_cid_digest_mismatch", cid: normalizedCid };
+    return { ok: true, cid: normalizedCid, version: spec.version, codec: spec.codec === 0x55 ? "raw" : "dag-json", sha256: rawSha256.toString("hex"), sizeBytes: buffer.length };
+  }
+  if (spec.codec === 0x70) {
+    const okDagPb = () => ({ ok: true, cid: normalizedCid, version: spec.version, codec: "dag-pb", sha256: rawSha256.toString("hex"), sizeBytes: buffer.length });
+    const singleDigest = computeUnixFsDagPbRootSha256(buffer, { chunkSize: Math.max(UNIXFS_DEFAULT_CHUNK_SIZE, buffer.length) });
+    if (timingSafeEqual(singleDigest, spec.digest)) return okDagPb();
+    if (buffer.length > UNIXFS_DEFAULT_CHUNK_SIZE) {
+      const layouts = [
+        { chunkSize: UNIXFS_DEFAULT_CHUNK_SIZE, rawLeaves: spec.version === 1, includeEmptyName: true },
+        { chunkSize: UNIXFS_DEFAULT_CHUNK_SIZE, rawLeaves: spec.version !== 1, includeEmptyName: true },
+        { chunkSize: UNIXFS_DEFAULT_CHUNK_SIZE, rawLeaves: spec.version === 1, includeEmptyName: false },
+        { chunkSize: 1_048_576, rawLeaves: spec.version === 1, includeEmptyName: true },
+      ];
+      for (const layout of layouts) {
+        if (timingSafeEqual(computeUnixFsDagPbRootSha256(buffer, layout), spec.digest)) return okDagPb();
+      }
+    }
+    return { ok: false, error: "ipfs_cid_digest_mismatch", cid: normalizedCid };
+  }
+  return { ok: false, error: "ipfs_cid_codec_unsupported", cid: normalizedCid };
+}
+
+async function readLimitedBytes(response, maxBytes = MAX_IPFS_JSON_BYTES) {
   const reader = response.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return Buffer.alloc(0);
 
   const chunks = [];
   let total = 0;
@@ -80,19 +254,12 @@ async function readLimitedText(response) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_IPFS_JSON_BYTES) {
-      throw new Error("ipfs_response_too_large");
+    if (total > maxBytes) {
+      throw Object.assign(new Error("ipfs_response_too_large"), { code: "ipfs_response_too_large" });
     }
-    chunks.push(value);
+    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
   }
-
-  const body = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(body);
+  return Buffer.concat(chunks, total);
 }
 
 async function fetchContextIpfsJsonFromGateway({
@@ -100,6 +267,7 @@ async function fetchContextIpfsJsonFromGateway({
   normalizedCid,
   timeoutMs,
   fetchImpl,
+  verifyCid = true,
   controller = new AbortController(),
 } = {}) {
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -116,17 +284,45 @@ async function fetchContextIpfsJsonFromGateway({
       throw error;
     }
 
-    const text = await readLimitedText(response);
-    const payload = text ? JSON.parse(text) : {};
+    const rawBytes = await readLimitedBytes(response, MAX_IPFS_JSON_BYTES);
+    if (!rawBytes.byteLength) {
+      throw Object.assign(new Error("ipfs_empty_body"), { code: "ipfs_empty_body" });
+    }
+
+    let verified = null;
+    if (verifyCid) {
+      verified = verifyIpfsCidBytes(rawBytes, normalizedCid);
+      if (!verified.ok) {
+        throw Object.assign(new Error(verified.error), { code: verified.error });
+      }
+    }
+
+    const text = new TextDecoder().decode(rawBytes).trim();
+    if (!text) {
+      throw Object.assign(new Error("ipfs_empty_body"), { code: "ipfs_empty_body" });
+    }
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw Object.assign(new Error("ipfs_json_invalid"), { code: "ipfs_json_invalid" });
+    }
+    if (payload === null || typeof payload !== "object") {
+      throw Object.assign(new Error("ipfs_json_invalid"), { code: "ipfs_json_invalid" });
+    }
     return {
       ok: true,
       status: 200,
       cid: normalizedCid,
       gateway,
       payload,
+      rawBytes,
+      sha256: verified?.sha256 || sha256BytesHex(rawBytes),
+      cidVerified: Boolean(verifyCid && verified?.ok),
     };
   } catch (error) {
     const wrapped = new Error(error?.name === "AbortError" ? "timeout" : error?.message || String(error));
+    wrapped.code = error?.code || (error?.name === "AbortError" ? "timeout" : "gateway_error");
     wrapped.gateway = gateway;
     throw wrapped;
   } finally {
@@ -137,6 +333,7 @@ async function fetchContextIpfsJsonFromGateway({
 export async function fetchContextIpfsJson({
   cid,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  verifyCid = true,
   env = process.env,
   fetchImpl = fetch,
 } = {}) {
@@ -161,7 +358,14 @@ export async function fetchContextIpfsJson({
       const controller = new AbortController();
       controllers.push(controller);
       try {
-        const result = await fetchContextIpfsJsonFromGateway({ gateway, normalizedCid, timeoutMs, fetchImpl, controller });
+        const result = await fetchContextIpfsJsonFromGateway({
+          gateway,
+          normalizedCid,
+          timeoutMs,
+          fetchImpl,
+          verifyCid,
+          controller,
+        });
         completed = true;
         return result;
       } catch (error) { errors.push(error); }
@@ -174,6 +378,8 @@ export async function fetchContextIpfsJson({
     for (const controller of controllers) if (!controller.signal.aborted) controller.abort();
     return result;
   } catch {
+    const digestMismatch = errors.some((item) => item?.code === "ipfs_cid_digest_mismatch");
+    const emptyBody = !digestMismatch && errors.some((item) => item?.code === "ipfs_empty_body");
     const detail = errors
       .map((item) => `${item?.gateway || "gateway"}:${item?.message || item}`)
       .filter(Boolean)
@@ -182,8 +388,16 @@ export async function fetchContextIpfsJson({
     return {
       ok: false,
       status: 502,
-      error: "context_ipfs_fetch_failed",
-      message: "Context CID could not be fetched.",
+      error: digestMismatch
+        ? "ipfs_cid_digest_mismatch"
+        : emptyBody
+          ? "ipfs_empty_body"
+          : "context_ipfs_fetch_failed",
+      message: digestMismatch
+        ? "Fetched IPFS payload failed CID cryptographic digest verification."
+        : emptyBody
+          ? "IPFS gateway returned an empty body."
+          : "Context CID could not be fetched.",
       detail: detail || "gateway_unavailable",
     };
   }
@@ -702,4 +916,64 @@ export async function unpinIpfsCid(cidOrOpts, maybeOpts = {}) {
     firstPartyIpfsWriteConfig,
     pinataHeaders,
   });
+}
+
+export async function verifyIpfsCidDurablyPinned({
+  cid,
+  env = process.env,
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  const normalizedCid = normalizeContextCid(cid);
+  if (!isValidContextCid(normalizedCid)) {
+    return { ok: false, configured: false, pinned: false, error: "ipfs_cid_invalid" };
+  }
+  const firstParty = firstPartyIpfsWriteConfig(env);
+  const pinata = pinataHeaders(env);
+  if (!firstParty && !pinata) {
+    return { ok: true, configured: false, pinned: false, providers: [] };
+  }
+  const providers = [];
+  if (firstParty) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const auth = Buffer.from(`${firstParty.username}:${firstParty.password}`, "utf8").toString("base64");
+      const res = await fetchImpl(
+        `${firstParty.apiUrl}/api/v0/pin/ls?arg=${encodeURIComponent(normalizedCid)}&type=all`,
+        { method: "POST", headers: { authorization: `Basic ${auth}` }, signal: controller.signal }
+      );
+      const data = await res.json().catch(() => null);
+      const pinEntry = data?.Keys && Object.prototype.hasOwnProperty.call(data.Keys, normalizedCid)
+        ? data.Keys[normalizedCid]
+        : null;
+      const pinType = String(pinEntry?.Type || pinEntry?.type || "").trim().toLowerCase();
+      const pinned = Boolean(res.ok && (pinType === "recursive" || pinType === "direct"));
+      providers.push({ provider: "first_party_ipfs", pinned, pinType: pinType || undefined });
+    } catch (error) {
+      providers.push({ provider: "first_party_ipfs", pinned: false, error: safeText(error?.message, 120) });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (pinata) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(
+        `https://api.pinata.cloud/data/pinList?hashContains=${encodeURIComponent(normalizedCid)}&status=pinned&pageLimit=5`,
+        { method: "GET", headers: pinata, signal: controller.signal }
+      );
+      const data = await res.json().catch(() => null);
+      const rows = Array.isArray(data?.rows) ? data.rows : [];
+      const pinned = Boolean(res.ok && rows.some((row) => normalizeContextCid(row?.ipfs_pin_hash || "") === normalizedCid));
+      providers.push({ provider: "pinata", pinned });
+    } catch (error) {
+      providers.push({ provider: "pinata", pinned: false, error: safeText(error?.message, 120) });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const pinnedOnAny = providers.some((p) => p.pinned);
+  return { ok: pinnedOnAny, configured: true, pinned: pinnedOnAny, cid: normalizedCid, providers };
 }
