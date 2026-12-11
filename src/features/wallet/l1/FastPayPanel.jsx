@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Layers } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { amount } from './format.js';
 import { pftInputAtoms } from './lib/tx-builder.js';
 import { FASTPAY_MAX_INPUTS, OWNED_DEPOSIT_DEFAULT_FEE_ATOMS } from './lib/fastpay.js';
@@ -24,6 +23,27 @@ export default function FastPayPanel({ client, balances, loading, syncing = fals
   const objectCount = balances?.ownedObjects?.length ?? 0;
   const needsMerge = Boolean(balances?.needsMerge || objectCount > FASTPAY_MAX_INPUTS);
 
+  const inputRef = useRef(null);
+  const formId = useId();
+  const wrap = mode === 'wrap';
+  const fee = OWNED_DEPOSIT_DEFAULT_FEE_ATOMS;
+  const wrapMax = consensusAtoms > fee ? consensusAtoms - fee : 0n;
+  const ready = Boolean(balances) && !loading && !waiting && balances.fastpayAvailable !== false;
+  let atoms = null;
+  let inputError = '';
+  if (inputAmount.trim()) {
+    try {
+      atoms = pftInputAtoms(inputAmount.trim());
+      if (wrap && BigInt(atoms) > wrapMax) inputError = 'Maximum after the fee is ' + amount(wrapMax) + ' PFT.';
+      if (!wrap && BigInt(atoms) >= fastpayAtoms) inputError = 'Leave enough FastPay PFT for the network fee.';
+    } catch {
+      inputError = 'Enter a positive amount with up to six decimal places.';
+    }
+  }
+  useEffect(() => {
+    if (mode) inputRef.current?.focus();
+  }, [mode]);
+
   function openMode(next) {
     setStatus(null);
     if (mode === next) { setMode(''); setInputAmount(''); return; }
@@ -32,22 +52,15 @@ export default function FastPayPanel({ client, balances, loading, syncing = fals
   }
 
   function fillMax() {
-    if (mode === 'wrap') {
-      const spendable = consensusAtoms > OWNED_DEPOSIT_DEFAULT_FEE_ATOMS ? consensusAtoms - OWNED_DEPOSIT_DEFAULT_FEE_ATOMS : 0n;
-      setInputAmount((Number(spendable) / 1_000_000).toFixed(6).replace(/\.?0+$/, ''));
-    } else if (mode === 'unwrap') {
-      const spendable = fastpayAtoms > 2_000n ? fastpayAtoms - 2_000n : 0n;
-      setInputAmount((Number(spendable) / 1_000_000).toFixed(6).replace(/\.?0+$/, ''));
-    }
+    const spendable = wrap ? wrapMax : fastpayAtoms > 2_000n ? fastpayAtoms - 2_000n : 0n;
+    setInputAmount(amount(spendable, { min: 0 }).replaceAll(',', ''));
   }
 
   async function submitAction(event) {
     event.preventDefault();
-    if (busy || !mode) return;
+    if (busy || !mode || !ready || !atoms || inputError) return;
     setBusy(true); setStatus(null);
     try {
-      const atoms = pftInputAtoms(inputAmount.trim());
-      const wrap = mode === 'wrap';
       const res = wrap ? await client.wrapToFastPay(atoms) : await client.unwrapFromFastPay(atoms, client.address);
       const action = wrap ? 'Wrap' : 'Unwrap';
       setStatus({
@@ -101,64 +114,76 @@ export default function FastPayPanel({ client, balances, loading, syncing = fals
           <div style={{ width: fastpayShare + '%' }} />
         </div>}
         <div className="l1-fastpay-lane">
-          <span className="l1-muted l1-small">FastPay (instant)</span>
+          <span className="l1-muted l1-small">FastPay</span>
           <strong data-testid="l1-fastpay-pft">{loading ? <Skeleton width="90px" height={18} /> : !balances ? '—' : <Amount atoms={fastpayAtoms} unit="PFT" />}</strong>
-          <small className="l1-muted">{balances && <>{objectCount} {objectCount === 1 ? 'object' : 'objects'}</>}</small>
+          <small className="l1-muted">Instant payments</small>
+          <div className="l1-fastpay-actions">
+            <button type="button" className="l1-btn is-primary" disabled={busy || !ready || !wrapMax}
+              aria-expanded={wrap} aria-controls={wrap ? formId : undefined} onClick={() => openMode('wrap')}>
+              Add to FastPay
+            </button>
+            <button type="button" className="l1-link" disabled={busy || !ready || !fastpayAtoms}
+              aria-expanded={mode === 'unwrap'} aria-controls={mode === 'unwrap' ? formId : undefined} onClick={() => openMode('unwrap')}>
+              Unwrap to L1
+            </button>
+          </div>
+          {ready && !mode && <small className="l1-funding-hint">
+            {wrapMax > 0n ? 'Wrap PFT from your L1 balance.' : 'You need more than ' + amount(fee) + ' PFT on L1 to wrap.'}
+          </small>}
         </div>
         <div className="l1-fastpay-lane">
           <span className="l1-muted l1-small">L1 Consensus</span>
           <strong data-testid="l1-consensus-pft">{loading ? <Skeleton width="90px" height={18} /> : !balances ? '—' : <Amount atoms={consensusAtoms} unit="PFT" />}</strong>
           <small className="l1-muted">Transfers and network fees</small>
         </div>
-        <div className="l1-fastpay-actions">
-          <button type="button" className="l1-btn is-sm is-accent" disabled={busy || consensusAtoms === 0n} onClick={() => openMode('wrap')}>
-            <ArrowDownToLine size={14} aria-hidden />Wrap to FastPay
-          </button>
-          <button type="button" className="l1-btn is-sm" disabled={busy || fastpayAtoms === 0n} onClick={() => openMode('unwrap')}>
-            <ArrowUpFromLine size={14} aria-hidden />Unwrap to L1
-          </button>
-          {objectCount >= 2 && (
-            <button type="button" className={`l1-btn is-sm${needsMerge ? ' is-primary' : ''}`} disabled={busy} onClick={handleMerge}>
-              {busy && !mode ? <Spinner size={14} /> : <Layers size={14} aria-hidden />}
-              {needsMerge ? `Merge fragments (${objectCount})` : `Merge (${objectCount})`}
+        {mode && (
+          <form id={formId} className="l1-fastpay-form" onSubmit={submitAction}>
+            <label className="l1-field">
+              <span>{wrap ? 'Wrap PFT from L1 into FastPay' : 'Unwrap PFT from FastPay to L1'}</span>
+              <span className="l1-input-wrap">
+                <input key={mode} ref={inputRef} aria-label={wrap ? 'Wrap amount PFT' : 'Unwrap amount PFT'}
+                  aria-describedby={formId + '-details'} aria-invalid={Boolean(inputError)}
+                  inputMode="decimal" placeholder="0.00" value={inputAmount} disabled={busy}
+                  onChange={e => setInputAmount(e.target.value)} />
+                <span className="l1-input-suffix">
+                  <button type="button" className="l1-max" disabled={busy} onClick={fillMax}>MAX</button>
+                  PFT
+                </span>
+              </span>
+            </label>
+            <div id={formId + '-details'} className="l1-funding-details" aria-live="polite">
+              {wrap && <div><span>Network fee</span><span>{amount(fee)} PFT</span></div>}
+              {inputError ? <p className="l1-field-hint is-danger">{inputError}</p> : wrap && (
+                atoms ? <>
+                  <div><span>FastPay after</span><strong>{amount(fastpayAtoms + BigInt(atoms))} PFT</strong></div>
+                  <div><span>L1 remaining</span><strong>{amount(wrapMax - BigInt(atoms))} PFT</strong></div>
+                  {BigInt(atoms) === wrapMax && <p>MAX leaves no L1 PFT for future network fees.</p>}
+                </> : <div><span>Available to wrap</span><strong>{amount(wrapMax)} PFT</strong></div>
+              )}
+            </div>
+            <div className="l1-row">
+              <button type="submit" className="l1-btn is-primary" disabled={busy || !ready || !atoms || Boolean(inputError)}>
+                {busy && <Spinner size={14} />}
+                {wrap ? 'Confirm wrap' : 'Confirm unwrap'}
+              </button>
+              <button type="button" className="l1-btn is-ghost" disabled={busy} onClick={() => openMode(mode)}>Cancel</button>
+            </div>
+          </form>
+        )}
+        {objectCount >= 2 && !mode && (
+          <div className="l1-fastpay-merge">
+            <span>{objectCount} FastPay objects</span>
+            <button type="button" className="l1-link" disabled={busy || !ready} onClick={handleMerge}>
+              {busy && <Spinner size={14} />} Merge
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>}
 
-      {!waiting && needsMerge && (
+      {!waiting && !mode && needsMerge && (
         <Notice tone="warning" title="FastPay objects are fragmented">
           You hold {objectCount} owned objects (transfers use up to {FASTPAY_MAX_INPUTS} inputs). Click Merge to consolidate them in one step.
         </Notice>
-      )}
-
-      {mode && (
-        <form className="l1-fastpay-form" onSubmit={submitAction}>
-          <label className="l1-field">
-            <span>{mode === 'wrap' ? 'Wrap L1 PFT into FastPay' : 'Unwrap FastPay PFT to L1 Consensus'}</span>
-            <span className="l1-input-wrap">
-              <input
-                aria-label={mode === 'wrap' ? 'Wrap amount PFT' : 'Unwrap amount PFT'}
-                inputMode="decimal"
-                placeholder="0.00"
-                value={inputAmount}
-                disabled={busy}
-                onChange={e => setInputAmount(e.target.value)}
-              />
-              <span className="l1-input-suffix">
-                <button type="button" className="l1-max" disabled={busy} onClick={fillMax}>MAX</button>
-                PFT
-              </span>
-            </span>
-          </label>
-          <div className="l1-row">
-            <button type="submit" className="l1-btn is-sm is-primary" disabled={busy || !inputAmount.trim()}>
-              {busy ? <Spinner size={14} /> : null}
-              {mode === 'wrap' ? 'Confirm wrap' : 'Confirm unwrap'}
-            </button>
-            <button type="button" className="l1-btn is-sm is-ghost" disabled={busy} onClick={() => openMode(mode)}>Cancel</button>
-          </div>
-        </form>
       )}
 
       {!waiting && status && <Notice tone={status.tone} role={status.tone === 'danger' ? 'alert' : 'status'}>{status.text}</Notice>}
