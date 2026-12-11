@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 
 const TEST_ADDRESS = 'pf' + 'a1'.repeat(32);
 const TEST_EVERYDAY_PUBKEY_HEX = 'cd'.repeat(64);
@@ -44,7 +45,11 @@ const hooks = registerHooks({
                 root_backup_json: '{"k":"root-stub"}',
                 everyday_backup_json: '{"k":"everyday-stub"}',
               }),
-              root_wallet_sign_everyday_tx: (_backup, _epoch, family, payloadJson) => ({
+              root_wallet_sign_everyday_tx: (_backup, _epoch, family, payloadJson) => family === 'fastpay-unwrap' ? ({
+                order: JSON.parse(payloadJson),
+                owner_pubkey_hex: bridge.getNextPubkeyHex(),
+                owner_signature_hex: 'aa'.repeat(64),
+              }) : ({
                 family,
                 payload: JSON.parse(payloadJson),
                 signature_hex: 'aa'.repeat(64),
@@ -671,4 +676,64 @@ test('core.subscribe omits owner_public_key_hex when everyday public key is empt
       }
     },
   );
+});
+
+test('self unwrap withholds mixed totals until both the credit and spent input are visible', async () => {
+  const core = await createUnlockedCore('acct-unwrap-sync');
+  const coin = (id, value) => ({ id: id.repeat(32), version: 1, asset: 'PFT', value });
+  const untouched = [coin('ab', 1_500_000), coin('bc', 2_000_000)];
+  const initial = [coin('ac', 25_000_000), ...untouched];
+  let objects = initial;
+  let balance = 2_998_000;
+  let applies = 0;
+  core.call = async (method, params) => {
+    const ok = result => ({ ok: true, result });
+    switch (method) {
+      case 'account': return ok({ balance, sequence: 1, root_authority: { epoch: 1 } });
+      case 'account_lines': return ok({ lines: [] });
+      case 'owned_objects': return ok({ objects, truncated: false });
+      case 'owned_recovery_capabilities': return ok({
+        domain: {
+          schema: 'postfiat-owned-certificate-domain-v2', chain_id: CHAIN_ID,
+          genesis_hash: GENESIS_HASH, protocol_version: PROTOCOL_VERSION, registry_id: 'cc'.repeat(48),
+        },
+        committee_epoch: 1, valid_from_height: 100, expires_at_height: 200, recovery_closes_at_height: 300,
+      });
+      case 'fastpay_recovery_committee': return ok({ committee_epoch: 1,
+        validators: [{ validator_id: 'v1', public_key_hex: 'bb'.repeat(32) }] });
+      case 'fastpay_fee_quote': return ok({ minimum_fee: 28 });
+      case 'owned_unwrap_sign_v3': return ok({ validator_id: params.validator_id, signature_hex: 'aa'.repeat(32) });
+      case 'owned_unwrap_apply_v3':
+        applies++;
+        balance = 17_998_000;
+        return ok({ applied: true });
+      default: throw new Error('Unexpected method ' + method);
+    }
+  };
+  try {
+    const before = await core.getBalances();
+    assert.equal(before.totalPftAtoms, 31_498_000n);
+    balance = null;
+    await assert.rejects(core.unwrapFromFastPay(15_000_000n), /No unwrap was submitted/);
+    assert.equal(applies, 0);
+    balance = 2_998_000;
+    const result = await core.unwrapFromFastPay(15_000_000n);
+    assert.equal(result.accountSynced, true);
+    assert.ok(result.balanceSyncEpoch > before.balanceSyncEpoch);
+    // Even a successful poll can be followed by an older read from another node.
+    await assert.rejects(core.getBalances(), { code: 'unwrap_sync_pending' });
+    objects = [coin('ad', 9_999_972), ...untouched];
+    balance = 2_998_000;
+    await assert.rejects(core.getBalances(), { code: 'unwrap_sync_pending' });
+    balance = 17_998_000;
+    const after = await core.getBalances();
+    assert.equal(after.balanceSyncEpoch, result.balanceSyncEpoch);
+    assert.equal(after.totalPftAtoms, 31_497_972n);
+    assert.equal(applies, 1);
+    // A subsequent spend must be allowed to lower the balance.
+    balance -= 1_000_000;
+    assert.equal((await core.getBalances()).totalPftAtoms, 30_497_972n);
+  } finally {
+    core.dispose();
+  }
 });

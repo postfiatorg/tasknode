@@ -32,7 +32,8 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
   const [refreshing, setRefreshing] = useState(false);
   const walletSessionKey = `${client.accountId || ''}:${client.address || ''}:${client.unlocked ? '1' : '0'}`;
   const balances = balanceState?.sessionKey === walletSessionKey ? balanceState.data : null;
-  const error = errorState?.sessionKey === walletSessionKey ? errorState.message : '';
+  const syncing = errorState?.sessionKey === walletSessionKey && errorState.syncing;
+  const error = errorState?.sessionKey === walletSessionKey && !syncing ? errorState.message : '';
   const inFlightPromiseRef = useRef(null);
   const queuedRefreshRef = useRef(false);
   const sessionRef = useRef(0);
@@ -63,7 +64,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
             setErrorState(null);
           } catch (failure) {
             if (!mountedRef.current || session !== sessionRef.current) return;
-            setErrorState({ sessionKey: targetSessionKey, message: failure.message });
+            setErrorState({ sessionKey: targetSessionKey, message: failure.message, syncing: failure.code === 'unwrap_sync_pending' });
           }
           if (!queuedRefreshRef.current) break;
         }
@@ -234,7 +235,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
   return <div className="l1-view l1-home">
     <div className="l1-stack">
       <Card className="l1-portfolio">
-        <FastPayPanel client={client} balances={balances} loading={loading} onRefresh={refresh}>
+        <FastPayPanel syncing={syncing} client={client} balances={balances} loading={loading} onRefresh={refresh}>
           <div className="l1-row">
             <button type="button" className="l1-btn is-primary" onClick={() => onNavigate('Send')}>Send PFT</button>
             <button type="button" className="l1-btn" aria-expanded={receiving} onClick={() => setReceiving(!receiving)}>Receive &amp; copy address</button>

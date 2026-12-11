@@ -1,17 +1,24 @@
 import { useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Layers } from 'lucide-react';
+import { amount } from './format.js';
 import { pftInputAtoms } from './lib/tx-builder.js';
 import { FASTPAY_MAX_INPUTS, OWNED_DEPOSIT_DEFAULT_FEE_ATOMS } from './lib/fastpay.js';
 import { Amount, Notice, Skeleton, Spinner } from './ui.jsx';
 
-export default function FastPayPanel({ client, balances, loading, onRefresh, children }) {
+export default function FastPayPanel({ client, balances, loading, syncing = false, onRefresh, children }) {
   const [mode, setMode] = useState(''); // '' | 'wrap' | 'unwrap'
   const [inputAmount, setInputAmount] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null);
 
+  // The submit result alone cannot confirm the displayed balances. Wait
+  // for a complete read that began after this operation started.
+  const account = balances?.pft?.account || balances?.pft;
+  const waiting = syncing ||
+    (status?.balanceSyncEpoch != null && (balances?.balanceSyncEpoch ?? -1) < status.balanceSyncEpoch) ||
+    (status?.wrapSequence != null && Number(account?.sequence ?? 0) < status.wrapSequence);
   const fastpayAtoms = BigInt(balances?.fastpayAtoms ?? 0n);
-  const consensusAtoms = BigInt(balances?.consensusAtoms ?? (balances?.pft?.account || balances?.pft)?.balance ?? 0);
+  const consensusAtoms = BigInt(balances?.consensusAtoms ?? account?.balance ?? 0);
   const totalPftAtoms = BigInt(balances?.totalPftAtoms ?? (fastpayAtoms + consensusAtoms));
   const fastpayShare = totalPftAtoms > 0n ? Number(fastpayAtoms * 10000n / totalPftAtoms) / 100 : 0;
   const objectCount = balances?.ownedObjects?.length ?? 0;
@@ -40,13 +47,16 @@ export default function FastPayPanel({ client, balances, loading, onRefresh, chi
     setBusy(true); setStatus(null);
     try {
       const atoms = pftInputAtoms(inputAmount.trim());
-      if (mode === 'wrap') {
-        const res = await client.wrapToFastPay(atoms);
-        setStatus({ tone: 'success', text: `Wrapped PFT to FastPay (tx ${String(res.txId || '').slice(0, 10)}…).` });
-      } else {
-        const res = await client.unwrapFromFastPay(atoms, client.address);
-        setStatus({ tone: 'success', text: `Unwrapped PFT to L1 Consensus (${res.votes?.length || 0} validator votes).` });
-      }
+      const wrap = mode === 'wrap';
+      const res = wrap ? await client.wrapToFastPay(atoms) : await client.unwrapFromFastPay(atoms, client.address);
+      const action = wrap ? 'Wrap' : 'Unwrap';
+      setStatus({
+        tone: 'success',
+        balanceSyncEpoch: res.balanceSyncEpoch,
+        wrapSequence: wrap ? res.sequence : null,
+        action,
+        text: `${wrap ? 'Wrapped' : 'Unwrapped'} ${amount(res.amountAtoms)} PFT to ${wrap ? 'FastPay' : 'L1'}. Fee ${amount(res.feeAtoms)} PFT.`,
+      });
       setMode(''); setInputAmount('');
       await onRefresh?.();
     } catch (error) {
@@ -76,12 +86,16 @@ export default function FastPayPanel({ client, balances, loading, onRefresh, chi
         <div>
           <div className="l1-eyebrow">Available balance</div>
           <div className="l1-fastpay-total" data-testid="l1-unified-pft">
-            {loading ? <Skeleton width="180px" height={34} /> : !balances ? 'Unavailable' : <Amount atoms={totalPftAtoms} unit="PFT" />}
+            {waiting ? 'Updating…' : loading ? <Skeleton width="180px" height={34} /> : !balances ? 'Unavailable' : <Amount atoms={totalPftAtoms} unit="PFT" />}
           </div>
         </div>
         {children}
       </div>
-      <div className="l1-fastpay-split">
+      {waiting ? (
+        <Notice tone="info" role="status">
+          {status?.action || 'Unwrap'} confirmed. Updating both balances. No need to submit again.
+        </Notice>
+      ) : <div className="l1-fastpay-split">
         <div className="l1-eyebrow">Balance split</div>
         {totalPftAtoms > 0n && <div className="l1-balance-track" aria-hidden="true">
           <div style={{ width: fastpayShare + '%' }} />
@@ -110,9 +124,9 @@ export default function FastPayPanel({ client, balances, loading, onRefresh, chi
             </button>
           )}
         </div>
-      </div>
+      </div>}
 
-      {needsMerge && (
+      {!waiting && needsMerge && (
         <Notice tone="warning" title="FastPay objects are fragmented">
           You hold {objectCount} owned objects (transfers use up to {FASTPAY_MAX_INPUTS} inputs). Click Merge to consolidate them in one step.
         </Notice>
@@ -147,7 +161,7 @@ export default function FastPayPanel({ client, balances, loading, onRefresh, chi
         </form>
       )}
 
-      {status && <Notice tone={status.tone} role={status.tone === 'danger' ? 'alert' : 'status'}>{status.text}</Notice>}
+      {!waiting && status && <Notice tone={status.tone} role={status.tone === 'danger' ? 'alert' : 'status'}>{status.text}</Notice>}
     </div>
   );
 }
