@@ -236,7 +236,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
         <FastPayPanel syncing={syncing} client={client} balances={balances} loading={loading} onRefresh={refresh}>
           <div className="l1-row">
             <button type="button" className="l1-btn is-primary" onClick={() => onNavigate('Send')}>Send PFT</button>
-            <button type="button" className="l1-btn" aria-expanded={receiving} onClick={() => setReceiving(!receiving)}>Receive &amp; copy address</button>
+            <button type="button" className="l1-btn" aria-label="Receive &amp; copy address" aria-expanded={receiving} onClick={() => setReceiving(!receiving)}><span>Receive<span className="l1-receive-extra"> &amp; copy address</span></span></button>
             <button type="button" className="l1-btn is-sm is-ghost" onClick={() => { void refresh(); gallery.refresh(); }} disabled={refreshing} aria-label="Refresh balances">
               {refreshing ? <Spinner size={14} /> : <RefreshCw size={14} aria-hidden />}Refresh
             </button>

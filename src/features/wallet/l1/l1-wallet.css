@@ -849,9 +849,22 @@ a.l1-asset.is-link:hover, a.l1-asset.is-link:focus-visible { background: color-m
   .l1w .l1-fastpay-head { gap: 18px; }
 }
 @media (max-width: 520px) {
-  .l1w .l1-head { gap: 10px; }
+  .l1w .l1-head { gap: 2px 10px; margin-bottom: 6px; }
   .l1w .l1-head-side { gap: 6px 14px; }
   .l1w .l1-fastpay-head .l1-btn { padding-inline: 10px; font-size: 13px; }
   .l1w .l1-tx-meta { font-size: 12px; }
   .l1w .l1-fastpay-lane strong .l1-amt { white-space: normal; overflow-wrap: anywhere; }
+  .l1w .l1-fastpay-head .l1-row { gap: 8px; }
+  .l1w .l1-fastpay-head .l1-row .l1-btn { flex: 1; padding-inline: 8px; }
+  .l1w .l1-fastpay-head .l1-row .l1-btn.is-ghost { flex: 0 1 auto; }
+  .l1w .l1-fastpay-head .l1-receive-extra { display: none; }
+  .l1w .l1-fastpay-split > .l1-eyebrow { display: none; }
+  .l1w .l1-fastpay-head { gap: 14px; }
+  .l1w .l1-fastpay-box { row-gap: 16px; }
+  .l1w .l1-tabs { margin-bottom: 15px; }
+  .l1w .l1-experimental .l1-notice-body { font-size: 13px; line-height: 1.4; }
+  .l1w .l1-experimental .l1-notice-body > div { display: inline; }
+  .l1w .l1-fastpay-total { margin-top: 6px; }
+  .l1w .l1-fastpay-split { row-gap: 8px; }
+  .l1w .l1-fastpay-actions { margin-top: 8px; }
 }
