@@ -60,6 +60,7 @@ export class L1WalletCore {
   #fastPayAppliedSeq = 0;
   #pendingBalanceSync = null;
   #balanceSyncEpoch = 0;
+  #pendingUnwrap = null;
   #balanceSyncReleases = new Set();
   #appointing = null;
   #generation = 0;
@@ -91,6 +92,7 @@ export class L1WalletCore {
     for (const release of this.#balanceSyncReleases) release();
     this.#balanceSyncReleases.clear();
     this.#pendingBalanceSync = null;
+    this.#pendingUnwrap = null;
     this.#balanceSyncEpoch += 1;
     this.#appointing = null;
     this.address = null;
@@ -193,12 +195,25 @@ export class L1WalletCore {
       const acct = pftResult?.account || pftResult;
       const epoch = Number(acct?.root_authority?.epoch ?? 0);
       if (epoch >= 1) this.#keyEpoch = epoch;
+      // A successful certificate can precede either side of a wallet read.
+      // Never publish the debit alone, or count the spent objects twice.
+      const pending = this.#pendingUnwrap;
+      if (pending) {
+        const stillOwned = pending.inputs.some(input => fastpay.ownedObjects.some(
+          obj => obj.id === input.id && obj.version === Number(input.version),
+        ));
+        if (!fastpay.fastpayAvailable || stillOwned || acct?.balance == null || BigInt(acct.balance) < pending.targetBalance) {
+          throw Object.assign(new Error('Unwrap confirmed. Waiting for both balances to update.'), { code: 'unwrap_sync_pending' });
+        }
+        this.#pendingUnwrap = null;
+      }
       const aggregated = aggregateFastPayBalances({
         consensusAtoms: acct?.balance ?? 0,
         ownedObjects: fastpay.ownedObjects,
       });
       return {
         address,
+        balanceSyncEpoch: syncEpoch,
         pft: pftResult,
         assets: rpcResult(assets),
         ...aggregated,
@@ -361,7 +376,7 @@ export class L1WalletCore {
         });
       }
       this.assertCurrent(ctx.generation);
-      return { ...result, accountSynced };
+      return { ...result, accountSynced, balanceSyncEpoch: this.#balanceSyncEpoch };
     } finally {
       finishSync();
     }
@@ -388,28 +403,21 @@ export class L1WalletCore {
     const isSelfUnwrap = targetAddress === ctx.address;
     const [ownedObjects, preAcctResp] = await Promise.all([
       fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex }),
-      isSelfUnwrap ? ctx.call('account', { address: targetAddress }).catch(() => null) : Promise.resolve(null),
+      isSelfUnwrap ? ctx.call('account', { address: targetAddress }) : Promise.resolve(null),
     ]);
     this.assertCurrent(ctx.generation);
-    let preBalance = null;
-    if (preAcctResp?.ok) {
-      try {
-        const preAcct = preAcctResp.result?.account || preAcctResp.result;
-        preBalance = BigInt(preAcct?.balance ?? 0);
-      } catch {
-        preBalance = null;
-      }
-    }
+    const before = isSelfUnwrap ? rpcResult(preAcctResp) : null;
+    const preBalance = (before?.account || before)?.balance;
+    if (isSelfUnwrap && preBalance == null) throw new Error('Could not check your L1 balance. No unwrap was submitted.');
+    const baseline = isSelfUnwrap ? BigInt(preBalance) : null;
     const finishSync = isSelfUnwrap ? this.#beginBalanceSync() : () => {};
     try {
       const result = await executeUnwrapFromFastPay({ ...ctx, toAddress: targetAddress, amountAtoms, ownedObjects });
       this.assertCurrent(ctx.generation);
       let accountSynced = true;
-      if (preBalance !== null) {
-        const expectedCredit = typeof result?.amountAtoms === 'bigint' && result.amountAtoms > 0n
-          ? result.amountAtoms
-          : 1n;
-        const targetBalance = preBalance + expectedCredit;
+      if (isSelfUnwrap) {
+        const targetBalance = baseline + result.amountAtoms;
+        this.#pendingUnwrap = { targetBalance, inputs: result.certificate.order.inputs };
         accountSynced = await waitForAccountSync({
           call: ctx.call,
           address: targetAddress,
@@ -423,7 +431,7 @@ export class L1WalletCore {
         });
       }
       this.assertCurrent(ctx.generation);
-      return { ...result, accountSynced };
+      return { ...result, accountSynced, balanceSyncEpoch: this.#balanceSyncEpoch };
     } finally {
       finishSync();
     }
