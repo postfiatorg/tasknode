@@ -227,39 +227,201 @@ export async function fetchOwnedObjects(call, { address = '', ownerPublicKeyHex 
   throw new Error('Owned objects view kept changing during pagination; retry shortly');
 }
 
+function parseSafeNonNegativeInt(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const num = Number(value);
+  return Number.isSafeInteger(num) && num >= 0 ? num : NaN;
+}
+
+const ML_DSA_65_PUBKEY_HEX_LEN = 1952 * 2;
+const ML_DSA_65_SIG_HEX_LEN = 3309 * 2;
+const ML_DSA_87_PUBKEY_HEX_LEN = 2592 * 2;
+const ML_DSA_87_SIG_HEX_LEN = 4627 * 2;
+
+function isValidVoteSignatureHex(value, validatorPublicKeyHex = '') {
+  const clean = String(value || '').trim();
+  if (clean.length < 64 || clean.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(clean)) return false;
+  const pkLen = String(validatorPublicKeyHex || '').trim().length;
+  if (pkLen === ML_DSA_87_PUBKEY_HEX_LEN) return clean.length === ML_DSA_87_SIG_HEX_LEN;
+  if (pkLen === ML_DSA_65_PUBKEY_HEX_LEN) return clean.length === ML_DSA_65_SIG_HEX_LEN;
+  return true;
+}
+
+function mergePolicies(capPolicy, commPolicy) {
+  const a = capPolicy && typeof capPolicy === 'object' ? capPolicy : null;
+  const b = commPolicy && typeof commPolicy === 'object' ? commPolicy : null;
+  if (!a && !b) return null;
+  const merged = {};
+  for (const field of ['activation_height', 'max_validity_blocks', 'max_recovery_blocks']) {
+    const va = parseSafeNonNegativeInt(a?.[field]);
+    const vb = parseSafeNonNegativeInt(b?.[field]);
+    if (Number.isNaN(va) || Number.isNaN(vb)) {
+      throw new Error('FastPay recovery capability window is invalid');
+    }
+    if (va !== null && vb !== null && va !== vb) {
+      throw new Error(`FastPay recovery policy conflict on ${field}`);
+    }
+    if (va !== null || vb !== null) merged[field] = va ?? vb;
+  }
+  return merged;
+}
+
+function assertOptionalDomainMatch(candidate, { chainId, genesisHash, protocolVersion }) {
+  if (!candidate || typeof candidate !== 'object') return;
+  if (candidate.chain_id !== undefined && candidate.chain_id !== null && candidate.chain_id !== chainId) {
+    throw new Error(`FastPay recovery committee chain does not match ${chainId}`);
+  }
+  if (candidate.genesis_hash !== undefined && candidate.genesis_hash !== null && candidate.genesis_hash !== genesisHash) {
+    throw new Error(`FastPay recovery committee genesis hash does not match ${chainId}`);
+  }
+  if (candidate.protocol_version !== undefined && candidate.protocol_version !== null && Number(candidate.protocol_version) !== Number(protocolVersion)) {
+    throw new Error(`FastPay recovery committee protocol version does not match ${chainId}`);
+  }
+}
+
 export function validateCommitteeAndCapabilities({ committee, capabilities, chainId = CHAIN_ID, genesisHash = GENESIS_HASH, protocolVersion = PROTOCOL_VERSION } = {}) {
   const domain = capabilities?.domain;
   if (!domain || domain.chain_id !== chainId || domain.genesis_hash !== genesisHash || Number(domain.protocol_version) !== Number(protocolVersion)) {
     throw new Error(`FastPay recovery domain does not match ${chainId}`);
   }
-  const rawValidators = Array.isArray(committee?.validators) ? committee.validators : Array.isArray(committee?.members) ? committee.members : [];
-  const validators = rawValidators
-    .map(v => ({
-      validatorId: v?.validator_id || v?.node_id || v?.id || '',
-      publicKeyHex: v?.public_key_hex || v?.pubkey_hex || '',
-    }))
-    .filter(v => Boolean(v.validatorId));
+  if (committee?.active === false) {
+    throw new Error('FastPay recovery committee is not active');
+  }
+  const innerCommittee = committee?.committee && typeof committee.committee === 'object'
+    ? committee.committee
+    : committee;
+  assertOptionalDomainMatch(committee, { chainId, genesisHash, protocolVersion });
+  assertOptionalDomainMatch(innerCommittee, { chainId, genesisHash, protocolVersion });
+  if (innerCommittee?.registry_root && domain.registry_id && innerCommittee.registry_root !== domain.registry_id) {
+    throw new Error('FastPay recovery committee registry does not match capability domain');
+  }
+  const rawValidators = Array.isArray(innerCommittee?.validators)
+    ? innerCommittee.validators
+    : Array.isArray(innerCommittee?.members)
+      ? innerCommittee.members
+      : Array.isArray(committee?.validators)
+        ? committee.validators
+        : Array.isArray(committee?.members)
+          ? committee.members
+          : [];
+  const validators = [];
+  const seenValidatorIds = new Set();
+  for (const v of rawValidators) {
+    const validatorId = String(v?.validator_id || v?.node_id || v?.id || '').trim();
+    if (!validatorId) continue;
+    if (seenValidatorIds.has(validatorId)) {
+      throw new Error(`FastPay committee contains duplicate validator (${validatorId})`);
+    }
+    seenValidatorIds.add(validatorId);
+    validators.push({
+      validatorId,
+      publicKeyHex: String(v?.public_key_hex || v?.pubkey_hex || '').trim().toLowerCase(),
+    });
+  }
   if (validators.length === 0 || validators.length > FASTPAY_MAX_COMMITTEE_SIZE) {
     throw new Error(`FastPay committee must contain between 1 and ${FASTPAY_MAX_COMMITTEE_SIZE} validators (got ${validators.length})`);
   }
+  const capValidatorCount = parseSafeNonNegativeInt(capabilities?.validator_count);
+  if (capValidatorCount !== null) {
+    if (Number.isNaN(capValidatorCount) || capValidatorCount !== validators.length) {
+      throw new Error(`FastPay capability validator count (${capabilities.validator_count}) does not match committee size (${validators.length})`);
+    }
+  }
   const minQuorum = fastpayQuorumThreshold(validators.length);
-  const declaredQuorum = Number(committee?.quorum ?? committee?.quorum_threshold ?? minQuorum);
+  const committeeQuorumRaw = innerCommittee?.quorum ?? innerCommittee?.quorum_threshold ?? committee?.quorum ?? committee?.quorum_threshold;
+  const committeeQuorum = parseSafeNonNegativeInt(committeeQuorumRaw);
+  const capQuorum = parseSafeNonNegativeInt(capabilities?.quorum);
+  if (Number.isNaN(committeeQuorum) || Number.isNaN(capQuorum)) {
+    throw new Error('FastPay committee quorum is invalid');
+  }
+  if (committeeQuorum !== null && capQuorum !== null && committeeQuorum !== capQuorum) {
+    throw new Error(`FastPay committee quorum (${committeeQuorum}) does not match capability quorum (${capQuorum})`);
+  }
+  const declaredQuorum = committeeQuorum ?? capQuorum ?? minQuorum;
+  if (!Number.isSafeInteger(declaredQuorum) || declaredQuorum < 1) {
+    throw new Error(`FastPay committee quorum is invalid (${declaredQuorum})`);
+  }
   const quorum = Math.max(minQuorum, declaredQuorum);
   if (quorum > validators.length) throw new Error(`FastPay committee quorum (${quorum}) exceeds active validators (${validators.length})`);
 
+  const committeeEpochFromCommittee = parseSafeNonNegativeInt(innerCommittee?.committee_epoch ?? committee?.committee_epoch);
+  const committeeEpochFromCaps = parseSafeNonNegativeInt(capabilities?.committee_epoch);
+  if (Number.isNaN(committeeEpochFromCommittee) || Number.isNaN(committeeEpochFromCaps)) {
+    throw new Error('FastPay recovery capability window is invalid');
+  }
+  if (
+    committeeEpochFromCommittee !== null
+    && committeeEpochFromCaps !== null
+    && committeeEpochFromCommittee !== committeeEpochFromCaps
+  ) {
+    throw new Error(`FastPay committee epoch (${committeeEpochFromCommittee}) does not match capability epoch (${committeeEpochFromCaps})`);
+  }
+  const committeeEpoch = committeeEpochFromCaps ?? committeeEpochFromCommittee ?? 0;
+
+  const policy = mergePolicies(capabilities?.policy, committee?.policy);
+  const currentHeight = parseSafeNonNegativeInt(capabilities.current_height ?? committee?.height);
+  const explicitValidFrom = parseSafeNonNegativeInt(capabilities.valid_from_height);
+  if (Number.isNaN(currentHeight) || Number.isNaN(explicitValidFrom)) {
+    throw new Error('FastPay recovery capability window is invalid');
+  }
+  const validFromHeight = explicitValidFrom ?? currentHeight ?? 0;
+  const maxValidityBlocks = policy?.max_validity_blocks ?? null;
+  const maxRecoveryBlocks = policy?.max_recovery_blocks ?? null;
+  const activationHeight = policy?.activation_height ?? null;
+  const committeeValidFrom = parseSafeNonNegativeInt(innerCommittee?.valid_from_height);
+  const committeeNewOrdersThrough = parseSafeNonNegativeInt(innerCommittee?.new_orders_through_height);
+
+  if (
+    Number.isNaN(committeeValidFrom)
+    || Number.isNaN(committeeNewOrdersThrough)
+  ) {
+    throw new Error('FastPay recovery capability window is invalid');
+  }
+
+  const explicitExpires = parseSafeNonNegativeInt(capabilities.expires_at_height);
+  const explicitCloses = parseSafeNonNegativeInt(capabilities.recovery_closes_at_height);
+  if (Number.isNaN(explicitExpires) || Number.isNaN(explicitCloses)) {
+    throw new Error('FastPay recovery capability window is invalid');
+  }
+
+  let expiresAtHeight = 0;
+  if (explicitExpires !== null) {
+    expiresAtHeight = explicitExpires;
+  } else if (validFromHeight >= 1 && maxValidityBlocks !== null && validFromHeight <= Number.MAX_SAFE_INTEGER - maxValidityBlocks) {
+    expiresAtHeight = validFromHeight + maxValidityBlocks;
+  }
+
+  let recoveryClosesAtHeight = 0;
+  if (explicitCloses !== null) {
+    recoveryClosesAtHeight = explicitCloses;
+  } else if (expiresAtHeight >= validFromHeight && maxRecoveryBlocks !== null && maxRecoveryBlocks >= 1 && expiresAtHeight <= Number.MAX_SAFE_INTEGER - maxRecoveryBlocks) {
+    recoveryClosesAtHeight = expiresAtHeight + maxRecoveryBlocks;
+  }
+
   const recovery = {
     schema: capabilities.recovery_schema || 'postfiat-fastpay-order-recovery-v1',
-    committee_epoch: Number(capabilities.committee_epoch ?? committee?.committee_epoch ?? 0),
+    committee_epoch: committeeEpoch,
     lock_id: '00'.repeat(48),
-    valid_from_height: Number(capabilities.valid_from_height ?? capabilities.current_height ?? 0),
-    expires_at_height: Number(capabilities.expires_at_height ?? 0),
-    recovery_closes_at_height: Number(capabilities.recovery_closes_at_height ?? 0),
+    valid_from_height: validFromHeight,
+    expires_at_height: expiresAtHeight,
+    recovery_closes_at_height: recoveryClosesAtHeight,
   };
   if (
-    !Number.isInteger(recovery.committee_epoch) || recovery.committee_epoch < 1
-    || !Number.isInteger(recovery.valid_from_height) || recovery.valid_from_height < 1
-    || recovery.expires_at_height < recovery.valid_from_height
-    || recovery.recovery_closes_at_height <= recovery.expires_at_height
+    !Number.isSafeInteger(recovery.committee_epoch) || recovery.committee_epoch < 1
+    || !Number.isSafeInteger(recovery.valid_from_height) || recovery.valid_from_height < 1
+    || !Number.isSafeInteger(recovery.expires_at_height) || recovery.expires_at_height < recovery.valid_from_height
+    || !Number.isSafeInteger(recovery.recovery_closes_at_height) || recovery.recovery_closes_at_height <= recovery.expires_at_height
+    || (activationHeight !== null && recovery.valid_from_height < activationHeight)
+    || (committeeValidFrom !== null && recovery.valid_from_height < committeeValidFrom)
+    || (committeeNewOrdersThrough !== null && recovery.valid_from_height > committeeNewOrdersThrough)
+    || (currentHeight !== null && (
+      currentHeight > recovery.expires_at_height
+      || (activationHeight !== null && currentHeight < activationHeight)
+      || (committeeValidFrom !== null && currentHeight < committeeValidFrom)
+      || (committeeNewOrdersThrough !== null && currentHeight > committeeNewOrdersThrough)
+    ))
+    || (maxValidityBlocks !== null && recovery.expires_at_height - recovery.valid_from_height > maxValidityBlocks)
+    || (maxRecoveryBlocks !== null && recovery.recovery_closes_at_height - recovery.expires_at_height > maxRecoveryBlocks)
   ) {
     throw new Error('FastPay recovery capability window is invalid');
   }
@@ -316,8 +478,8 @@ export function buildWrapToFastPay({
   const { json, bytes } = assertFastPayPayloadBound(signed, 'Owned deposit');
   return {
     family: 'owned-deposit',
-    method: 'mempool_submit_signed_owned_deposit_finality',
-    params: { signed_owned_deposit_json: json },
+    method: 'mempool_submit_fastlane_primary_finality',
+    params: { fastlane_primary_json: json },
     deposit,
     signed,
     amountAtoms: amount,
@@ -558,36 +720,66 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
   const votes = [];
   const failures = [];
   const seen = new Set();
-  const responses = await Promise.all(validators.map(async validator => {
-    try {
-      const resp = await call(method, { order_json: signedOrderJson, validator_id: validator.validatorId });
-      return { validatorId: validator.validatorId, resp };
-    } catch (error) {
-      return { validatorId: validator.validatorId, error };
+  const memberIds = new Set(validators.map(v => v.validatorId));
+  let remaining = validators.length;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishFailure = () => {
+      if (settled) return;
+      settled = true;
+      const detail = failures.slice(0, 3).map(f => `${f.validator_id}: ${f.message}`).join('; ');
+      reject(new FastPayQuorumError(
+        `FastPay collected ${votes.length}/${quorum} validator votes${detail ? ` (${detail})` : ''}`,
+        { votes, quorum, failures, lockId },
+      ));
+    };
+    const maybeComplete = () => {
+      if (settled) return;
+      if (votes.length >= quorum) {
+        settled = true;
+        resolve({ votes: votes.slice(0, quorum), failures });
+        return;
+      }
+      if (remaining === 0 || votes.length + remaining < quorum) {
+        finishFailure();
+      }
+    };
+
+    if (validators.length < quorum) {
+      finishFailure();
+      return;
     }
-  }));
-  for (const item of responses) {
-    if (item.error) {
-      failures.push({ validator_id: item.validatorId, message: item.error?.message || String(item.error) });
-      continue;
+
+    for (const validator of validators) {
+      Promise.resolve()
+        .then(() => call(method, { order_json: signedOrderJson, validator_id: validator.validatorId }))
+        .then(resp => {
+          remaining -= 1;
+          if (settled) return;
+          const sig = String(resp?.result?.signature_hex || '').trim().toLowerCase();
+          const voterId = String(resp?.result?.validator_id || validator.validatorId).trim();
+          if (resp?.ok && voterId === validator.validatorId && memberIds.has(voterId) && isValidVoteSignatureHex(sig, validator.publicKeyHex)) {
+            if (!seen.has(voterId)) {
+              seen.add(voterId);
+              votes.push({ validator_id: voterId, signature_hex: sig });
+            }
+          } else {
+            const reason = resp?.ok
+              ? 'invalid validator vote response'
+              : (resp?.error?.message || resp?.error?.code || `${method} refused`);
+            failures.push({ validator_id: validator.validatorId, message: reason });
+          }
+          maybeComplete();
+        })
+        .catch(error => {
+          remaining -= 1;
+          if (settled) return;
+          failures.push({ validator_id: validator.validatorId, message: error?.message || String(error) });
+          maybeComplete();
+        });
     }
-    if (item.resp?.ok && item.resp.result?.signature_hex) {
-      const voterId = item.resp.result.validator_id || item.validatorId;
-      if (seen.has(voterId)) continue;
-      seen.add(voterId);
-      votes.push({ validator_id: voterId, signature_hex: item.resp.result.signature_hex });
-    } else {
-      failures.push({ validator_id: item.validatorId, message: item.resp?.error?.message || item.resp?.error?.code || `${method} refused` });
-    }
-  }
-  if (votes.length < quorum) {
-    const detail = failures.slice(0, 3).map(f => `${f.validator_id}: ${f.message}`).join('; ');
-    throw new FastPayQuorumError(
-      `FastPay collected ${votes.length}/${quorum} validator votes${detail ? ` (${detail})` : ''}`,
-      { votes, quorum, failures, lockId },
-    );
-  }
-  return { votes: votes.slice(0, quorum), failures };
+  });
 }
 
 async function fetchFastPayContext(call, { operation, ownerPublicKeyHex, inputsCount, outputsCount, memoBytes = 0 }) {
@@ -639,14 +831,35 @@ export async function executeWrapToFastPay({
     keyEpoch,
     wasm,
   });
-  const submitRes = rpcResult(await call(built.method, built.params));
+  const submitRes = rpcResult(await call(built.method, built.params, 180_000));
   const txId = submitRes?.tx_id;
   if (typeof txId !== 'string' || !txId) throw new Error('Wrap submission returned no transaction id');
   let receipt = explicitReceipt(txId, submitRes);
   const deadline = Date.now() + 30_000;
+  const PERMANENT_POLL_CODES = new Set(['l1_method_not_allowed', 'l1_custody_material_rejected', 'l1_invalid_request']);
   while (!receipt && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 1000));
-    receipt = explicitReceipt(txId, rpcResult(await call('receipts', { tx_id: txId })));
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    let receiptsResp;
+    try {
+      receiptsResp = await call('receipts', { tx_id: txId }, Math.max(1000, remainingMs));
+    } catch (error) {
+      const msg = String(error?.message || '');
+      if (PERMANENT_POLL_CODES.has(error?.code) || /session changed|Unlock your L1 wallet|not allowed/i.test(msg)) {
+        throw error;
+      }
+      // Transient receipt poll error while block propagates; keep polling until deadline.
+      continue;
+    }
+    if (receiptsResp?.ok) {
+      receipt = explicitReceipt(txId, receiptsResp.result);
+    } else if (PERMANENT_POLL_CODES.has(receiptsResp?.error?.code)) {
+      throw Object.assign(
+        new Error(receiptsResp.error.message || receiptsResp.error.code),
+        { code: receiptsResp.error.code },
+      );
+    }
   }
   return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee };
 }
@@ -802,11 +1015,14 @@ export async function executeUnwrapFromFastPay({
   keyEpoch = 1,
   wasm,
 }) {
+  const memos = normalizeMemos(memo);
+  const memoBytes = memos.reduce((sum, item) => sum + item.memo_data.length / 2, 0);
   const context = await fetchFastPayContext(call, {
     operation: 'unwrap',
     ownerPublicKeyHex,
     inputsCount: Math.min(FASTPAY_MAX_INPUTS, Math.max(1, ownedObjects?.length || 1)),
     outputsCount: 1,
+    memoBytes,
   });
   const built = buildUnwrapFromFastPay({
     ownerPublicKeyHex,
@@ -816,7 +1032,7 @@ export async function executeUnwrapFromFastPay({
     domain: context.domain,
     recovery: context.recovery,
     quoteFeeAtoms: context.quoteFeeAtoms,
-    memo,
+    memo: memos.length ? memos : null,
     everydayBackup,
     keyEpoch,
     wasm,
@@ -824,7 +1040,7 @@ export async function executeUnwrapFromFastPay({
   const lockId = built.order?.recovery?.lock_id || '';
   const { votes } = await collectValidatorVotes({
     call,
-    method: 'owned_unwrap_sign',
+    method: 'owned_unwrap_sign_v3',
     signedOrderJson: built.signedOrderJson,
     validators: context.validators,
     quorum: context.quorum,
@@ -837,7 +1053,7 @@ export async function executeUnwrapFromFastPay({
     votes,
   };
   const { json: certJson } = assertFastPayPayloadBound(certificate, 'FastPay unwrap certificate');
-  const applyResult = rpcResult(await call('owned_unwrap_apply', { cert_json: certJson }));
+  const applyResult = rpcResult(await call('owned_unwrap_apply_v3', { cert_json: certJson }));
   const txId = typeof wasm?.wallet_fastpay_unwrap_certificate_digest === 'function'
     ? wasm.wallet_fastpay_unwrap_certificate_digest(certJson)
     : lockId;

@@ -8,7 +8,9 @@ import {
 } from "../repositories/account-wallets.js";
 import {
   ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_65_SIGNATURE_BYTES,
   ML_DSA_87_PUBLIC_KEY_BYTES,
+  ML_DSA_87_SIGNATURE_BYTES,
   SIGNATURE_ALGORITHM,
   XWING_PUBKEY_BYTES,
   isHexString,
@@ -20,11 +22,13 @@ import {
   FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE,
   FASTPAY_OPTION_D_QUORUM,
   OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
+  OWNED_TRANSFER_CONTEXT_V3,
   fastpayTransferOrderDigestV3,
   isFastPayPayoutsEnabled,
   isL1Address,
   isLowerHexOfLength,
   isOptionDAddress,
+  ownedTransferV3SigningBytes,
   safeText,
   validateFastPayCommitteeBounds,
 } from "./fastpay-order.js";
@@ -451,6 +455,251 @@ function fastpayDomainFromEnv(env = process.env, chainId = DEFAULT_FASTPAY_CHAIN
   };
 }
 
+function parseSafeNonNegativeInt(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const num = Number(value);
+  return Number.isSafeInteger(num) && num >= 0 ? num : NaN;
+}
+
+function verifyServerValidatorVoteSignature(sigHex = "", validatorPublicKeyHex = "", signingBytes = null) {
+  const cleanSig = safeText(sigHex, 16384).toLowerCase();
+  if (cleanSig.length < 64 || cleanSig.length % 2 !== 0 || !isHexString(cleanSig)) return false;
+  const cleanPk = safeText(validatorPublicKeyHex, 8192).toLowerCase();
+  if (!cleanPk || cleanPk.length % 2 !== 0 || !isHexString(cleanPk)) return true;
+  const pkBytes = Buffer.from(cleanPk, "hex");
+  const sigBytes = Buffer.from(cleanSig, "hex");
+  if (pkBytes.length === ML_DSA_87_PUBLIC_KEY_BYTES) {
+    if (sigBytes.length !== ML_DSA_87_SIGNATURE_BYTES) return false;
+    if (!signingBytes) return true;
+    try {
+      return ml_dsa87.verify(sigBytes, signingBytes, pkBytes, {
+        context: Buffer.from(OWNED_TRANSFER_CONTEXT_V3, "utf8"),
+      });
+    } catch {
+      return false;
+    }
+  }
+  if (pkBytes.length === ML_DSA_65_PUBLIC_KEY_BYTES) {
+    if (sigBytes.length !== ML_DSA_65_SIGNATURE_BYTES) return false;
+    if (!signingBytes) return true;
+    try {
+      return ml_dsa65.verify(sigBytes, signingBytes, pkBytes, {
+        context: Buffer.from(OWNED_TRANSFER_CONTEXT_V3, "utf8"),
+      });
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeServerPolicies(capPolicy, commPolicy) {
+  const a = capPolicy && typeof capPolicy === "object" ? capPolicy : null;
+  const b = commPolicy && typeof commPolicy === "object" ? commPolicy : null;
+  if (!a && !b) return null;
+  const merged = {};
+  for (const field of ["activation_height", "max_validity_blocks", "max_recovery_blocks"]) {
+    const va = parseSafeNonNegativeInt(a?.[field]);
+    const vb = parseSafeNonNegativeInt(b?.[field]);
+    if (Number.isNaN(va) || Number.isNaN(vb)) {
+      throw new Error("fastpay_recovery_policy_invalid");
+    }
+    if (va !== null && vb !== null && va !== vb) {
+      throw new Error(`fastpay_recovery_policy_conflict:${field}`);
+    }
+    if (va !== null || vb !== null) merged[field] = va ?? vb;
+  }
+  return merged;
+}
+
+function assertServerDomainFieldsMatch(candidate, expectedDomain) {
+  if (!candidate || typeof candidate !== "object" || !expectedDomain) return;
+  if (expectedDomain.chain_id && candidate.chain_id !== undefined && candidate.chain_id !== null && candidate.chain_id !== expectedDomain.chain_id) {
+    throw new Error("fastpay_committee_chain_id_mismatch");
+  }
+  if (
+    expectedDomain.genesis_hash
+    && candidate.genesis_hash !== undefined
+    && candidate.genesis_hash !== null
+    && safeText(candidate.genesis_hash, 128).toLowerCase() !== safeText(expectedDomain.genesis_hash, 128).toLowerCase()
+  ) {
+    throw new Error("fastpay_committee_genesis_hash_mismatch");
+  }
+  if (
+    expectedDomain.protocol_version
+    && candidate.protocol_version !== undefined
+    && candidate.protocol_version !== null
+    && Number(candidate.protocol_version) !== Number(expectedDomain.protocol_version)
+  ) {
+    throw new Error("fastpay_committee_protocol_version_mismatch");
+  }
+}
+
+function unwrapCommitteeInfo(committee, capabilities = null) {
+  if (committee?.active === false) {
+    throw new Error("fastpay_recovery_committee_inactive");
+  }
+  const innerCommittee = committee?.committee && typeof committee.committee === "object"
+    ? committee.committee
+    : committee;
+  const rawValidators = Array.isArray(innerCommittee?.validators)
+    ? innerCommittee.validators
+    : Array.isArray(innerCommittee?.members)
+      ? innerCommittee.members
+      : Array.isArray(committee?.validators)
+        ? committee.validators
+        : Array.isArray(committee?.members)
+          ? committee.members
+          : [];
+  const validators = [];
+  const seenValidatorIds = new Set();
+  for (const entry of rawValidators) {
+    const validatorId = safeText(entry?.validator_id || entry?.node_id || entry?.id, 160);
+    if (!validatorId) continue;
+    if (seenValidatorIds.has(validatorId)) {
+      throw new Error(`fastpay_committee_duplicate_validator:${validatorId}`);
+    }
+    seenValidatorIds.add(validatorId);
+    validators.push({
+      validatorId,
+      publicKeyHex: safeText(entry?.public_key_hex || entry?.pubkey_hex, 8192).toLowerCase(),
+    });
+  }
+  const policy = mergeServerPolicies(capabilities?.policy, committee?.policy);
+  return { innerCommittee, validators, policy };
+}
+
+function resolveValidatedCommitteeMetadata(committee, capabilities = null, expectedDomain = null) {
+  if (!committee && !capabilities) {
+    throw new Error("fastpay_recovery_metadata_unavailable");
+  }
+  const { innerCommittee, validators, policy } = unwrapCommitteeInfo(committee, capabilities);
+
+  const capDomain = capabilities?.domain && typeof capabilities.domain === "object" ? capabilities.domain : null;
+  const referenceDomain = expectedDomain || capDomain;
+  assertServerDomainFieldsMatch(committee, referenceDomain);
+  assertServerDomainFieldsMatch(innerCommittee, referenceDomain);
+  assertServerDomainFieldsMatch(capDomain, expectedDomain);
+
+  const registryRoot = safeText(innerCommittee?.registry_root, 128).toLowerCase();
+  const capRegistryId = safeText(capDomain?.registry_id, 128).toLowerCase();
+  const expectedRegistryId = safeText(expectedDomain?.registry_id, 128).toLowerCase();
+  if (registryRoot && capRegistryId && registryRoot !== capRegistryId) {
+    throw new Error("fastpay_committee_registry_mismatch");
+  }
+  if (expectedRegistryId && registryRoot && registryRoot !== expectedRegistryId) {
+    throw new Error("fastpay_committee_registry_mismatch");
+  }
+  if (expectedRegistryId && capRegistryId && capRegistryId !== expectedRegistryId) {
+    throw new Error("fastpay_capability_registry_mismatch");
+  }
+
+  const epochFromCommittee = parseSafeNonNegativeInt(innerCommittee?.committee_epoch ?? committee?.committee_epoch ?? committee?.epoch);
+  const epochFromCaps = parseSafeNonNegativeInt(capabilities?.committee_epoch);
+  if (Number.isNaN(epochFromCommittee) || Number.isNaN(epochFromCaps)) {
+    throw new Error("fastpay_committee_epoch_invalid");
+  }
+  if (epochFromCommittee !== null && epochFromCaps !== null && epochFromCommittee !== epochFromCaps) {
+    throw new Error(`fastpay_committee_epoch_mismatch:${epochFromCommittee}:${epochFromCaps}`);
+  }
+
+  const capValidatorCount = parseSafeNonNegativeInt(capabilities?.validator_count);
+  if (Number.isNaN(capValidatorCount)) {
+    throw new Error("fastpay_capability_validator_count_invalid");
+  }
+  if (validators.length > 0 && capValidatorCount !== null && capValidatorCount !== validators.length) {
+    throw new Error(`fastpay_committee_size_mismatch:${validators.length}:${capValidatorCount}`);
+  }
+  const declaredSize = parseSafeNonNegativeInt(innerCommittee?.committee_size ?? committee?.committee_size);
+  if (Number.isNaN(declaredSize)) {
+    throw new Error("fastpay_committee_size_invalid");
+  }
+  if (declaredSize !== null && validators.length > 0 && declaredSize !== validators.length) {
+    throw new Error(`fastpay_committee_size_mismatch:${validators.length}:${declaredSize}`);
+  }
+  if (declaredSize !== null && capValidatorCount !== null && declaredSize !== capValidatorCount) {
+    throw new Error(`fastpay_committee_size_mismatch:${declaredSize}:${capValidatorCount}`);
+  }
+  const committeeSize = validators.length > 0
+    ? validators.length
+    : (capValidatorCount ?? declaredSize ?? FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE);
+
+  const quorumFromCommittee = parseSafeNonNegativeInt(innerCommittee?.quorum ?? committee?.quorum);
+  const quorumFromCaps = parseSafeNonNegativeInt(capabilities?.quorum);
+  if (Number.isNaN(quorumFromCommittee) || Number.isNaN(quorumFromCaps)) {
+    throw new Error("fastpay_committee_quorum_invalid");
+  }
+  if (quorumFromCommittee !== null && quorumFromCaps !== null && quorumFromCommittee !== quorumFromCaps) {
+    throw new Error(`fastpay_committee_quorum_mismatch:${quorumFromCommittee}:${quorumFromCaps}`);
+  }
+  const quorum = quorumFromCommittee ?? quorumFromCaps ?? FASTPAY_OPTION_D_QUORUM;
+  validateFastPayCommitteeBounds({ committeeSize, quorum });
+
+  return {
+    innerCommittee,
+    validators,
+    policy,
+    committeeEpoch: epochFromCaps ?? epochFromCommittee,
+    committeeSize,
+    quorum,
+    registryRoot: registryRoot || capRegistryId,
+  };
+}
+
+async function collectServerValidatorVotes({ rpc, validators, quorum, orderJson, signingBytes = null }) {
+  const votes = [];
+  const seen = new Set();
+  const memberIds = new Set(validators.map((v) => v.validatorId));
+  let remaining = validators.length;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const maybeFinish = () => {
+      if (settled) return;
+      if (votes.length >= quorum) {
+        settled = true;
+        resolve(votes.slice(0, quorum));
+        return;
+      }
+      if (remaining === 0 || votes.length + remaining < quorum) {
+        settled = true;
+        reject(new Error(`fastpay_quorum_not_met:${votes.length}:${quorum}`));
+      }
+    };
+
+    if (validators.length < quorum) {
+      settled = true;
+      reject(new Error(`fastpay_quorum_not_met:0:${quorum}`));
+      return;
+    }
+
+    for (const validator of validators) {
+      Promise.resolve()
+        .then(() => rpc("owned_sign_v3", { validator_id: validator.validatorId, order_json: orderJson }))
+        .then((vote) => {
+          remaining -= 1;
+          if (settled) return;
+          const voterId = safeText(vote?.validator_id || validator.validatorId, 160);
+          const sigHex = safeText(vote?.signature_hex, 16384).toLowerCase();
+          if (
+            voterId === validator.validatorId
+            && memberIds.has(voterId)
+            && verifyServerValidatorVoteSignature(sigHex, validator.publicKeyHex, signingBytes)
+            && !seen.has(voterId)
+          ) {
+            seen.add(voterId);
+            votes.push({ validator_id: voterId, signature_hex: sigHex });
+          }
+          maybeFinish();
+        })
+        .catch(() => {
+          remaining -= 1;
+          if (!settled) maybeFinish();
+        });
+    }
+  });
+}
+
 export function createConfiguredFastPayDriver(env = process.env, db = null, overrides = {}) {
   if (!overrides.forceEnabled && !isFastPayPayoutsEnabled(env) && env?.TASKNODE_L1_ENABLED !== "true") {
     return null;
@@ -471,19 +720,76 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
   const fastpayDomain = overrides.fastpayDomain || fastpayDomainFromEnv(env, chainId);
   const fastpayRecoveryWindow = overrides.fastpayRecoveryWindow || (rpc
     ? async () => {
-        const status = await rpc("status", {});
-        const committee = await rpc("fastpay_recovery_committee", {}).catch(() => null);
-        const height = Number(status?.block_height || status?.height || 1);
-        const committeeEpoch = Number(committee?.committee_epoch || committee?.epoch || env?.TASKNODE_FASTPAY_COMMITTEE_EPOCH || 1);
-        const committeeSize = Number(committee?.committee_size || committee?.members?.length || FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE);
-        const quorum = Number(committee?.quorum || FASTPAY_OPTION_D_QUORUM);
-        validateFastPayCommitteeBounds({ committeeSize, quorum });
-        const validitySpan = Math.min(10_000, Math.max(10, Number(env?.TASKNODE_FASTPAY_VALIDITY_SPAN_BLOCKS || 100)));
-        const recoverySpan = Math.min(10_000, Math.max(10, Number(env?.TASKNODE_FASTPAY_RECOVERY_SPAN_BLOCKS || 100)));
+        const [committee, capabilities] = await Promise.all([
+          rpc("fastpay_recovery_committee", {}).catch(() => null),
+          rpc("owned_recovery_capabilities", {}).catch(() => null),
+        ]);
+        const meta = resolveValidatedCommitteeMetadata(committee, capabilities, fastpayDomain);
+        const capHeight = parseSafeNonNegativeInt(capabilities?.current_height ?? committee?.height);
+        if (Number.isNaN(capHeight)) throw new Error("fastpay_recovery_height_invalid");
+        let height = capHeight;
+        if (height === null || height < 1) {
+          const status = await rpc("status", {});
+          height = parseSafeNonNegativeInt(status?.block_height ?? status?.height);
+        }
+        if (height === null || Number.isNaN(height) || height < 1) {
+          throw new Error("fastpay_recovery_height_invalid");
+        }
+
+        const envEpoch = parseSafeNonNegativeInt(env?.TASKNODE_FASTPAY_COMMITTEE_EPOCH);
+        if (Number.isNaN(envEpoch)) throw new Error("fastpay_committee_epoch_invalid");
+        const committeeEpoch = meta.committeeEpoch ?? envEpoch ?? 1;
+        if (!Number.isSafeInteger(committeeEpoch) || committeeEpoch < 1) {
+          throw new Error("fastpay_committee_epoch_invalid");
+        }
+
+        const activationHeight = parseSafeNonNegativeInt(meta.policy?.activation_height);
+        const committeeValidFrom = parseSafeNonNegativeInt(meta.innerCommittee?.valid_from_height);
+        const committeeNewOrdersThrough = parseSafeNonNegativeInt(meta.innerCommittee?.new_orders_through_height);
+        const maxValidity = parseSafeNonNegativeInt(meta.policy?.max_validity_blocks);
+        const maxRecovery = parseSafeNonNegativeInt(meta.policy?.max_recovery_blocks);
+        if (
+          Number.isNaN(activationHeight)
+          || Number.isNaN(committeeValidFrom)
+          || Number.isNaN(committeeNewOrdersThrough)
+          || Number.isNaN(maxValidity)
+          || Number.isNaN(maxRecovery)
+        ) {
+          throw new Error("fastpay_recovery_policy_invalid");
+        }
+        if (
+          (activationHeight !== null && height < activationHeight)
+          || (committeeValidFrom !== null && height < committeeValidFrom)
+          || (committeeNewOrdersThrough !== null && height > committeeNewOrdersThrough)
+          || (maxRecovery !== null && maxRecovery < 1)
+        ) {
+          throw new Error("fastpay_recovery_window_outside_committee_bounds");
+        }
+
+        const envValidity = parseSafeNonNegativeInt(env?.TASKNODE_FASTPAY_VALIDITY_SPAN_BLOCKS);
+        const envRecovery = parseSafeNonNegativeInt(env?.TASKNODE_FASTPAY_RECOVERY_SPAN_BLOCKS);
+        if (Number.isNaN(envValidity) || Number.isNaN(envRecovery)) {
+          throw new Error("fastpay_recovery_span_env_invalid");
+        }
+
+        const validitySpan = maxValidity !== null
+          ? (envValidity !== null ? Math.min(maxValidity, envValidity) : maxValidity)
+          : Math.min(10_000, Math.max(10, envValidity ?? 100));
+        const recoverySpan = maxRecovery !== null
+          ? (envRecovery !== null ? Math.min(maxRecovery, Math.max(1, envRecovery)) : maxRecovery)
+          : Math.min(10_000, Math.max(10, envRecovery ?? 100));
+
+        if (
+          height > Number.MAX_SAFE_INTEGER - validitySpan
+          || height + validitySpan > Number.MAX_SAFE_INTEGER - recoverySpan
+        ) {
+          throw new Error("fastpay_recovery_height_overflow");
+        }
+
         return {
           committee_epoch: committeeEpoch,
-          committee_size: committeeSize,
-          quorum,
+          committee_size: meta.committeeSize,
+          quorum: meta.quorum,
           valid_from_height: height,
           expires_at_height: height + validitySpan,
           recovery_closes_at_height: height + validitySpan + recoverySpan,
@@ -493,9 +799,64 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
 
   const submitFastPayOrder = overrides.submitFastPayOrder || (rpc
     ? async ({ orderHash, signedOrder }) => {
-        const method = safeText(env?.TASKNODE_FASTPAY_SUBMIT_RPC_METHOD || "owned_transfer_submit_v3", 120);
-        const res = await rpc(method, { order_hash: orderHash, signed_order: signedOrder });
-        return res && typeof res === "object" ? res : {};
+        const explicitMethod = safeText(env?.TASKNODE_FASTPAY_SUBMIT_RPC_METHOD, 120);
+        if (explicitMethod && explicitMethod !== "owned_apply_v3" && explicitMethod !== "owned_sign_v3") {
+          const res = await rpc(explicitMethod, { order_hash: orderHash, signed_order: signedOrder });
+          return res && typeof res === "object" ? res : {};
+        }
+        const [committee, capabilities] = await Promise.all([
+          rpc("fastpay_recovery_committee", {}),
+          rpc("owned_recovery_capabilities", {}).catch(() => null),
+        ]);
+        const meta = resolveValidatedCommitteeMetadata(committee, capabilities, signedOrder?.order?.domain || fastpayDomain);
+        if (meta.validators.length === 0) {
+          throw new Error("fastpay_committee_validators_unavailable");
+        }
+        const orderEpoch = Number(signedOrder?.order?.recovery?.committee_epoch || 0);
+        if (meta.committeeEpoch !== null && orderEpoch && meta.committeeEpoch !== orderEpoch) {
+          throw new Error(`fastpay_committee_snapshot_epoch_changed:${orderEpoch}:${meta.committeeEpoch}`);
+        }
+        const wireOrder = {
+          order: signedOrder.order,
+          owner_pubkey_hex: signedOrder.owner_pubkey_hex,
+          owner_signature_hex: signedOrder.owner_signature_hex,
+        };
+        const orderJson = JSON.stringify(wireOrder);
+        const signingBytes = ownedTransferV3SigningBytes(signedOrder.order);
+        const votes = await collectServerValidatorVotes({
+          rpc,
+          validators: meta.validators,
+          quorum: meta.quorum,
+          orderJson,
+          signingBytes,
+        });
+        const certificate = {
+          ...wireOrder,
+          votes,
+        };
+        const applyRes = await rpc("owned_apply_v3", { cert_json: JSON.stringify(certificate) });
+        if (
+          !applyRes
+          || typeof applyRes !== "object"
+          || applyRes.certificate_final !== true
+          || applyRes.applied === false
+          || applyRes.ok === false
+        ) {
+          throw new Error("fastpay_apply_not_finalized");
+        }
+        const certificateDigest = normalizeCertificateDigest(
+          applyRes.certificate_id || applyRes.certificate_digest || applyRes.certificateDigest
+        );
+        if (!certificateDigest) {
+          throw new Error("fastpay_apply_missing_certificate_digest");
+        }
+        return {
+          ...applyRes,
+          orderHash,
+          certificate,
+          certificateDigest,
+          blockHeight: Number(applyRes.block_height || applyRes.blockHeight || 0),
+        };
       }
     : null);
 
