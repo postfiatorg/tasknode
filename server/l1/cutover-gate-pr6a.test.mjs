@@ -222,10 +222,11 @@ test("Hive governance accepts Option D pf<64-hex> and legacy pf<40-hex> addresse
   });
   const verifyOk = createGovernanceAnchorVerifier({
     rpc: async () => ({
+      tx_id: TX_ID_96,
       accepted: true,
       sender_account: OPTION_D_ADDR_UPPER,
       block_height: 4210,
-      memos: [{ memo_data: ptr.memo_hex }],
+      memos: [{ memo_type: "70662e707472", memo_format: "7635", memo_data: ptr.memo_hex }],
     }),
   });
   const verified = await verifyOk({

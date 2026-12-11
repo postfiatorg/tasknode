@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { unpinIpfsCid } from "../context-ipfs.js";
+import { computeDagPbCidV0, unpinIpfsCid } from "../context-ipfs.js";
 import {
   collectAccountLegacyHistory,
   confirmHistoryPortAnchor,
@@ -85,7 +85,9 @@ function createIdentities(tag) {
 test("P0 regression: client-declared doc CIDs and metadata-only/unreachable CIDs are NEVER unpinned", async () => {
   const ids = createIdentities("p0-unpin-boundary");
   const ipfs = createMemoryRawIpfs();
-  const hydratedCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
+  const hydratedPayload = { body: "Verified archived content" };
+  const hydratedBytes = Buffer.from(JSON.stringify(hydratedPayload), "utf8");
+  const hydratedCid = computeDagPbCidV0(hydratedBytes);
   const unreachableCid = "QmT5NvUtoM5nWFfrQdVrFtvGfKFmG7AHE8P34isapyhCxX";
   const secondaryProjCid = "QmRAQB6YaCyidP37UdDnjFY5vQuiBrcqdyoW1CuDgwxkD4";
   const victimClientDocCid = "QmPZ9gcCEpqKTo6aq61g2nXGUhM4iCL3ewB6LDXZCtioEB";
@@ -137,7 +139,7 @@ test("P0 regression: client-declared doc CIDs and metadata-only/unreachable CIDs
     ],
     fetchLegacyBlobs: true,
     fetchIpfsJsonFn: async ({ cid }) => {
-      if (cid === hydratedCid) return { ok: true, cid, payload: { body: "Verified archived content" } };
+      if (cid === hydratedCid) return { ok: true, cid, payload: hydratedPayload, rawBytes: hydratedBytes, cidVerified: true };
       return { ok: false, error: "gateway_unavailable" };
     },
   });
@@ -166,7 +168,9 @@ test("P0 regression: client-declared doc CIDs and metadata-only/unreachable CIDs
 test("P1 regression: missing L1 read RPC fails closed, missing replacement chunk blocks unpin with zero deletions", async () => {
   const ids = createIdentities("p1-fail-closed");
   const ipfs = createMemoryRawIpfs();
-  const ownCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
+  const chunkedPayload = { body: "chunked-body-".repeat(2500) };
+  const chunkedBytes = Buffer.from(JSON.stringify(chunkedPayload), "utf8");
+  const ownCid = computeDagPbCidV0(chunkedBytes);
   const store = createInMemoryHistoryPortStore({
     linkedWalletsByAccount: { acct_fc: { address: "rLegacyFc1111111111111111111111" } },
     contextHistoryByAccount: {
@@ -191,7 +195,9 @@ test("P1 regression: missing L1 read RPC fails closed, missing replacement chunk
     fetchIpfsJsonFn: async ({ cid }) => ({
       ok: true,
       cid,
-      payload: { body: "chunked-body-".repeat(2500) },
+      payload: chunkedPayload,
+      rawBytes: chunkedBytes,
+      cidVerified: true,
     }),
     singleBlockMaxPlaintextBytes: 1024,
     chunkSizeBytes: 8192,
@@ -370,7 +376,9 @@ test("P1/P2 regression: key rotation creates fresh checkpoint, shared-ref lookup
   const ids = createIdentities("rotation");
   const rotatedXWing = generateXWingKeypair(seed32("rotated-xwing-key"));
   const ipfs = createMemoryRawIpfs();
-  const sharedPayloadCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
+  const sharedPayload = { body: "shared" };
+  const sharedBytes = Buffer.from(JSON.stringify(sharedPayload), "utf8");
+  const sharedPayloadCid = computeDagPbCidV0(sharedBytes);
 
   const store = createInMemoryHistoryPortStore({
     linkedWalletsByAccount: { acct_rot: { address: "rLegacyRot111111111111111111111" } },
@@ -378,8 +386,8 @@ test("P1/P2 regression: key rotation creates fresh checkpoint, shared-ref lookup
       acct_rot: {
         contextUpdates: [],
         taskEvents: [
-          { eventId: "ev_1", taskId: "task_1", cid: sharedPayloadCid, txHash: txHash64("t1"), createdAt: "2026-08-01T00:00:00.000Z" },
-          { eventId: "ev_2", taskId: "task_1", cid: sharedPayloadCid, txHash: txHash64("t2"), createdAt: "2026-08-02T00:00:00.000Z" },
+          { eventId: "ev_1", taskId: "task_1", status: "rewarded", cid: sharedPayloadCid, txHash: txHash64("t1"), createdAt: "2026-08-01T00:00:00.000Z" },
+          { eventId: "ev_2", taskId: "task_1", status: "rewarded", cid: sharedPayloadCid, txHash: txHash64("t2"), createdAt: "2026-08-02T00:00:00.000Z" },
         ],
       },
     },
@@ -401,7 +409,7 @@ test("P1/P2 regression: key rotation creates fresh checkpoint, shared-ref lookup
       xwingPubkeyHex: currentXWing.publicKey.toString("hex"),
     }),
     fetchLegacyBlobs: true,
-    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: { body: "shared" } }),
+    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: sharedPayload, rawBytes: sharedBytes, cidVerified: true }),
   });
 
   // Rotating X-Wing key at same L1 address MUST NOT reuse old encrypted checkpoint!
@@ -417,7 +425,7 @@ test("P1/P2 regression: key rotation creates fresh checkpoint, shared-ref lookup
       xwingPubkeyHex: currentXWing.publicKey.toString("hex"),
     }),
     fetchLegacyBlobs: true,
-    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: { body: "shared" } }),
+    fetchIpfsJsonFn: async ({ cid }) => ({ ok: true, cid, payload: sharedPayload, rawBytes: sharedBytes, cidVerified: true }),
   });
   assert.notEqual(run2.checkpoint.portId, run1.checkpoint.portId);
   assert.notEqual(run2.manifestCid, run1.manifestCid);
