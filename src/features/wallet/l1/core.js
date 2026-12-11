@@ -2,7 +2,7 @@ import { registerCustodyMaterial, clearCustodyMaterialRegistry } from './lib/cus
 import { initWasm } from './lib/wasm-loader.js';
 import { encryptVault, decryptVault, loadVault, saveVault } from './lib/vault.js';
 import { TxBuilder } from './lib/tx-builder.js';
-import { RpcClient, rpcResult } from './lib/rpc-client.js';
+import { RpcClient, isL1TransportError, isL1UnsupportedMethodError, l1ReadRetryDelayMs, rpcResult } from './lib/rpc-client.js';
 import { assertL1CallAllowed, L1_SUBMIT_METHODS } from './lib/rpc-methods.js';
 import {
   aggregateFastPayBalances,
@@ -11,6 +11,7 @@ import {
   executeUnwrapFromFastPay,
   executeWrapToFastPay,
   fetchOwnedObjects,
+  waitForAccountSync,
 } from './lib/fastpay.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './lib/utils.js';
 
@@ -46,6 +47,10 @@ export class L1WalletCore {
   #everydayBackup = null;
   #everydayPublicKeyHex = null;
   #keyEpoch = 0;
+  #lastFastPayAtoms = 0n;
+  #fastPayReadSeq = 0;
+  #fastPayAppliedSeq = 0;
+  #pendingBalanceSync = null;
   #appointing = null;
   #generation = 0;
   #disposed = false;
@@ -67,6 +72,10 @@ export class L1WalletCore {
     this.#everydayBackup = null;
     this.#everydayPublicKeyHex = null;
     this.#keyEpoch = 0;
+    this.#lastFastPayAtoms = 0n;
+    this.#fastPayReadSeq = 0;
+    this.#fastPayAppliedSeq = 0;
+    this.#pendingBalanceSync = null;
     this.#appointing = null;
     this.address = null;
     this.#rpc?.close();
@@ -85,9 +94,11 @@ export class L1WalletCore {
     for (let attempt = 0; ; attempt++) {
       try { result = await this.#rpc.call(method, params, effectiveTimeout); break; }
       catch (error) {
-        log.push({ method, ms: Date.now() - started, attempt, error: String(error?.message || error).slice(0, 120) }); if (log.length > 80) log.shift();
-        if (attempt >= 3 || method.startsWith('mempool_') || L1_SUBMIT_METHODS.has(method) || !/could not connect to RPC server/.test(String(error?.message))) throw error;
-        await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+        const msg = String(error?.message || error);
+        log.push({ method, ms: Date.now() - started, attempt, error: msg.slice(0, 120) }); if (log.length > 80) log.shift();
+        const retryDelayMs = l1ReadRetryDelayMs({ method, attempt, error, submitMethods: L1_SUBMIT_METHODS });
+        if (retryDelayMs === null) throw error;
+        await new Promise(resolve => setTimeout(resolve, retryDelayMs));
         this.assertCurrent(generation);
       }
     }
@@ -113,20 +124,38 @@ export class L1WalletCore {
   async getFastPayBalance() {
     this.requireUnlocked();
     const generation = this.#generation;
+    const readSeq = ++this.#fastPayReadSeq;
     try {
       const ownedObjects = await fetchOwnedObjects(
         (method, params) => this.call(method, params),
         { address: this.address, ownerPublicKeyHex: this.#everydayPublicKeyHex || '' },
       );
       this.assertCurrent(generation);
-      return { ...aggregateFastPayBalances({ consensusAtoms: 0n, ownedObjects }), fastpayAvailable: true };
-    } catch {
+      const aggregated = aggregateFastPayBalances({ consensusAtoms: 0n, ownedObjects });
+      if (readSeq > this.#fastPayAppliedSeq) {
+        this.#fastPayAppliedSeq = readSeq;
+        this.#lastFastPayAtoms = aggregated.fastpayAtoms;
+      }
+      return { ...aggregated, fastpayAvailable: true };
+    } catch (error) {
       this.assertCurrent(generation);
+      if (
+        isL1TransportError(error)
+        || this.#lastFastPayAtoms > 0n
+        || !isL1UnsupportedMethodError(error)
+      ) {
+        throw error;
+      }
       return { ...aggregateFastPayBalances({ consensusAtoms: 0n, ownedObjects: [] }), fastpayAvailable: false };
     }
   }
   async getBalances() {
     this.requireUnlocked();
+    const generation = this.#generation;
+    if (this.#pendingBalanceSync) {
+      await this.#pendingBalanceSync.catch(() => {});
+      this.assertCurrent(generation);
+    }
     const address = this.address;
     const [pft, assets, fastpay] = await Promise.all([
       this.call('account', { address }),
@@ -245,11 +274,32 @@ export class L1WalletCore {
       keyEpoch: this.#keyEpoch,
     };
   }
+  #trackBalanceSync(syncPromise) {
+    const prev = this.#pendingBalanceSync;
+    const tracked = Promise.all([prev?.catch(() => {}), syncPromise]).then(() => {});
+    this.#pendingBalanceSync = tracked;
+    tracked.finally(() => {
+      if (this.#pendingBalanceSync === tracked) this.#pendingBalanceSync = null;
+    });
+    return syncPromise;
+  }
   async wrapToFastPay(amountAtoms) {
     const ctx = await this.#prepareEverydayContext();
     const result = await executeWrapToFastPay({ ...ctx, amountAtoms });
     this.assertCurrent(ctx.generation);
-    return result;
+    let accountSynced = true;
+    if (Number.isSafeInteger(result?.sequence) && result.sequence >= 1) {
+      accountSynced = await this.#trackBalanceSync(waitForAccountSync({
+        call: ctx.call,
+        address: ctx.address,
+        predicate: account => Number(account?.sequence ?? 0) >= result.sequence,
+        timeoutMs: 6_000,
+        intervalMs: 500,
+        assertCurrent: () => this.assertCurrent(ctx.generation),
+      }));
+    }
+    this.assertCurrent(ctx.generation);
+    return { ...result, accountSynced };
   }
   async sendFastPay({ to = '', recipientPubkeyHex = '', amountAtoms, memo = null }) {
     const ctx = await this.#prepareEverydayContext();
@@ -269,11 +319,44 @@ export class L1WalletCore {
   }
   async unwrapFromFastPay(amountAtoms, toAddress = this.address) {
     const ctx = await this.#prepareEverydayContext();
-    const ownedObjects = await fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex });
+    const targetAddress = toAddress || ctx.address;
+    const isSelfUnwrap = targetAddress === ctx.address;
+    const [ownedObjects, preAcctResp] = await Promise.all([
+      fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex }),
+      isSelfUnwrap ? ctx.call('account', { address: targetAddress }).catch(() => null) : Promise.resolve(null),
+    ]);
     this.assertCurrent(ctx.generation);
-    const result = await executeUnwrapFromFastPay({ ...ctx, toAddress: toAddress || ctx.address, amountAtoms, ownedObjects });
+    let preBalance = null;
+    if (preAcctResp?.ok) {
+      try {
+        const preAcct = preAcctResp.result?.account || preAcctResp.result;
+        preBalance = BigInt(preAcct?.balance ?? 0);
+      } catch {
+        preBalance = null;
+      }
+    }
+    const result = await executeUnwrapFromFastPay({ ...ctx, toAddress: targetAddress, amountAtoms, ownedObjects });
     this.assertCurrent(ctx.generation);
-    return result;
+    let accountSynced = true;
+    if (preBalance !== null) {
+      const expectedCredit = typeof result?.amountAtoms === 'bigint' && result.amountAtoms > 0n
+        ? result.amountAtoms
+        : 1n;
+      const targetBalance = preBalance + expectedCredit;
+      accountSynced = await this.#trackBalanceSync(waitForAccountSync({
+        call: ctx.call,
+        address: targetAddress,
+        predicate: account => {
+          try { return BigInt(account?.balance ?? 0) >= targetBalance; }
+          catch { return false; }
+        },
+        timeoutMs: 4_000,
+        intervalMs: 500,
+        assertCurrent: () => this.assertCurrent(ctx.generation),
+      }));
+    }
+    this.assertCurrent(ctx.generation);
+    return { ...result, accountSynced };
   }
   async subscribe(handler) {
     this.requireUnlocked();

@@ -1,5 +1,5 @@
 import { openBridge } from './bridge/direction.js';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUpRight, ChartCandlestick, Check, ChevronRight, HandCoins, History, RefreshCw, ArrowUpFromLine } from 'lucide-react';
 import { ActivityRows, useActivity } from './Activity.jsx';
 import FastPayPanel from './FastPayPanel.jsx';
@@ -8,6 +8,8 @@ import { amount, amountParts, usd } from './format.js';
 import { classifyLines } from './portfolio.js';
 import { heldNavValues } from './gallery/model.js';
 import { bridgeJson } from './bridge/bridge-relay.js';
+
+const FASTPAY_POLL_INTERVAL_MS = 12_000;
 
 function JourneyCard({ held, onNavigate, loaded }) {
   const hasCash = held.pfusdc > 0n, hasNav = held.nav > 0n;
@@ -47,19 +49,79 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
   const [balances, setBalances] = useState(null);
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const inFlightPromiseRef = useRef(null);
+  const queuedRefreshRef = useRef(false);
+  const sessionRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const activity = useActivity(client, 5);
-  const refresh = useCallback(async () => {
-    setRefreshing(true);
-    try { setBalances(await client.getBalances()); setError(''); }
-    catch (failure) { setError(failure.message); }
-    finally { setRefreshing(false); }
+  const refresh = useCallback(({ silent = false, skipIfInFlight = false } = {}) => {
+    if (inFlightPromiseRef.current) {
+      if (skipIfInFlight) return inFlightPromiseRef.current;
+      queuedRefreshRef.current = true;
+      if (!silent) setRefreshing(true);
+      return inFlightPromiseRef.current;
+    }
+    const session = sessionRef.current;
+    if (!silent) setRefreshing(true);
+    const run = (async () => {
+      try {
+        while (mountedRef.current && session === sessionRef.current) {
+          queuedRefreshRef.current = false;
+          try {
+            const next = await client.getBalances();
+            if (!mountedRef.current || session !== sessionRef.current) return;
+            setBalances(next);
+            setError('');
+          } catch (failure) {
+            if (!mountedRef.current || session !== sessionRef.current) return;
+            setError(failure.message);
+          }
+          if (!queuedRefreshRef.current) break;
+        }
+      } finally {
+        if (inFlightPromiseRef.current === run) {
+          inFlightPromiseRef.current = null;
+          queuedRefreshRef.current = false;
+          if (mountedRef.current && session === sessionRef.current) setRefreshing(false);
+        }
+      }
+    })();
+    inFlightPromiseRef.current = run;
+    return run;
   }, [client]);
   useEffect(() => {
     if (!client.unlocked) return undefined;
     let active = true, off;
     void refresh();
-    client.subscribe(() => { if (active) void refresh(); }).then(unsubscribe => { if (active) off = unsubscribe; else unsubscribe(); }).catch(() => {});
-    return () => { active = false; off?.(); };
+    client.subscribe(() => { if (active) void refresh({ silent: true }); }).then(unsubscribe => { if (active) off = unsubscribe; else unsubscribe(); }).catch(() => {});
+    const poll = () => {
+      if (!active || !client.unlocked) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void refresh({ silent: true, skipIfInFlight: true });
+    };
+    const pollId = setInterval(poll, FASTPAY_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') poll();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      active = false;
+      sessionRef.current += 1;
+      inFlightPromiseRef.current = null;
+      queuedRefreshRef.current = false;
+      setRefreshing(false);
+      clearInterval(pollId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      off?.();
+    };
   }, [client, refresh]);
   // A new wallet holds no PFT and cannot pay a network fee. Ask once for starter PFT, then watch for it.
   const [starter, setStarter] = useState('');
