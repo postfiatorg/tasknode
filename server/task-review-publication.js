@@ -2,7 +2,7 @@ import { pinContextIpfsJson } from "./context-ipfs.js";
 import { runPftlCacheReducerOnce } from "./pftl-cache-reducer.js";
 import { syncPftlWalletTransactions } from "./pftl-cache-sync.js";
 import { buildPftPointerMemo, POINTER_FLAGS } from "./pftl-pointer.js";
-import { isAccountOnL1Network, NETWORK_MODES } from "./l1/account-network-mode.js";
+import { NETWORK_MODES } from "./l1/account-network-mode.js";
 import { isOptionDAddress } from "./l1/message-protocol.js";
 import { buildL1TaskAnchorMetadata, sealAndAnchorTaskPayloadPq } from "./l1/task-lifecycle-pq.js";
 import { preparePftPointerTransaction, submitSignedPftTransaction } from "./pftl-submit.js";
@@ -67,6 +67,26 @@ export async function callOpenAiJson({ promptPath, promptVersion, responseFormat
   }
 }
 
+function resolvePublicationUseL1Pq({ networkMode = null, destination = "", payload = {} } = {}) {
+  if (networkMode === NETWORK_MODES.L1_TESTNET_1) return true;
+  if (networkMode === NETWORK_MODES.LEGACY) {
+    if (isOptionDAddress(destination) || isOptionDAddress(payload?.subject_wallet)) {
+      const err = new Error("task_publication_lane_mismatch");
+      err.code = "task_publication_lane_mismatch";
+      err.submissionAttempted = false;
+      throw err;
+    }
+    return false;
+  }
+  if (isOptionDAddress(destination) || isOptionDAddress(payload?.subject_wallet)) return true;
+  const payloadNetworkMode = safeText(payload?.network_mode || payload?.networkMode, 40).toLowerCase();
+  if (payloadNetworkMode === NETWORK_MODES.L1_TESTNET_1) return true;
+  const payloadChain = safeText(payload?.chain_id || payload?.chainId || payload?.chain, 80).toLowerCase();
+  if (payloadChain === "postfiat-testnet-1" || payloadChain.startsWith("postfiat-")) return true;
+  if (safeText(payload?.protocol, 60).toLowerCase() === "pf.msg.v1") return true;
+  return false;
+}
+
 export async function publishAuthorityPointer({
   payload,
   contentKind = "TASK_UPDATE",
@@ -89,15 +109,36 @@ export async function publishAuthorityPointer({
   l1Signer = null,
   submitL1AnchorFn = null,
   allowUnpinnedLocal = false,
-  getAccountNetworkModeFn = undefined,
   getLinkedL1WalletFn = undefined,
 } = {}) {
   let stage = "payload_preparation";
   try {
-    const useL1Pq = networkMode === NETWORK_MODES.L1_TESTNET_1
-      || isOptionDAddress(destination)
-      || await isAccountOnL1Network(accountId, { env, getAccountNetworkModeFn });
+    // Select publication lane strictly from the task's chain/wallet (never from the user's mutable toggle).
+    const useL1Pq = resolvePublicationUseL1Pq({ networkMode, destination, payload });
     if (useL1Pq) {
+      const amountDropsStr = String(amountDrops ?? "").trim();
+      let amountValid = amountDropsStr.length > 0 && amountDropsStr[0] >= "1" && amountDropsStr[0] <= "9";
+      for (let i = 1; amountValid && i < amountDropsStr.length; i += 1) {
+        if (amountDropsStr[i] < "0" || amountDropsStr[i] > "9") amountValid = false;
+      }
+      const amountAtomsBig = amountValid ? BigInt(amountDropsStr) : 0n;
+      const isRewardPublish =
+        safeText(contentKind, 40).toUpperCase() === "REWARD"
+        || safeText(kind, 40).toUpperCase() === "REWARD"
+        || safeText(payload?.schema, 80) === "pf.reward.v1"
+        || amountAtomsBig > 1n;
+      if (isRewardPublish && !amountValid) {
+        const err = new Error("l1_reward_amount_invalid");
+        err.code = "l1_reward_amount_invalid";
+        err.submissionAttempted = false;
+        throw err;
+      }
+      if (isRewardPublish && typeof submitL1AnchorFn !== "function") {
+        const err = new Error("l1_reward_anchor_submit_required");
+        err.code = "l1_reward_anchor_submit_required";
+        err.submissionAttempted = false;
+        throw err;
+      }
       stage = "pq_envelope_seal";
       const anchored = await sealAndAnchorTaskPayloadPq({
         payload,
@@ -117,19 +158,54 @@ export async function publishAuthorityPointer({
       let ledgerIndex = 0;
       let anchorState = "pending_anchor";
       let engineResult = "l1_pq_direct_write";
+      let submitted = null;
       if (typeof submitL1AnchorFn === "function") {
         stage = "transaction_submit";
-        const submitted = await submitL1AnchorFn({
+        submitted = await submitL1AnchorFn({
           chainId: anchored.chainId,
           senderAccount: anchored.senderAccount,
           destination,
           cid: anchored.cid,
           memo: anchored.memo,
+          amountDrops: amountDropsStr || "0",
+          payload,
         });
         txHash = String(submitted?.txHash || submitted?.tx_hash || "").trim();
         ledgerIndex = Number(submitted?.blockHeight || submitted?.ledgerIndex || 0);
         anchorState = txHash ? "anchored" : "pending_anchor";
         engineResult = txHash ? "l1_anchored" : "l1_pq_direct_write";
+      }
+      if (isRewardPublish) {
+        if (!txHash) {
+          const err = new Error("l1_reward_anchor_tx_hash_missing");
+          err.code = "l1_reward_anchor_tx_hash_missing";
+          err.submissionAttempted = true;
+          throw err;
+        }
+        const submittedDest = String(submitted?.destination || submitted?.recipientAccount || submitted?.to || "").trim().toLowerCase();
+        const submittedAmount = String(submitted?.amountDrops ?? submitted?.amountAtoms ?? submitted?.amount ?? "").trim();
+        const submittedCid = String(submitted?.cid || "").trim();
+        const submittedChainId = String(submitted?.chainId || submitted?.chain_id || "").trim();
+        const submittedSender = String(submitted?.senderAccount || submitted?.sender_account || submitted?.from || "").trim().toLowerCase();
+        const badTransfer =
+          submitted?.ok !== true
+          || submitted?.verified !== true
+          || !submittedDest
+          || submittedDest !== String(destination || "").trim().toLowerCase()
+          || !submittedAmount
+          || submittedAmount !== amountDropsStr
+          || !submittedCid
+          || submittedCid !== String(anchored.cid || "").trim()
+          || !submittedChainId
+          || submittedChainId !== String(anchored.chainId || "").trim()
+          || !submittedSender
+          || submittedSender !== String(anchored.senderAccount || "").trim().toLowerCase();
+        if (badTransfer) {
+          const err = new Error("l1_reward_anchor_unverified");
+          err.code = "l1_reward_anchor_unverified";
+          err.submissionAttempted = true;
+          throw err;
+        }
       }
       const l1Anchor = buildL1TaskAnchorMetadata({ ...anchored, anchorState });
       stage = "persist_transaction_receipt";

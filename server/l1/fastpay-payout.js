@@ -23,12 +23,16 @@ import {
   FASTPAY_OPTION_D_MAX_INPUTS,
   FASTPAY_ORDER_RECOVERY_SCHEMA_V1,
   OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
+  OWNED_CERTIFICATE_DOMAIN_SCHEMA_V3,
   OWNED_NATIVE_ASSET,
   PFT_ATOMS_PER_PFT,
   assertDurableFastPayStore,
+  extractPayoutChangeObjects,
   fastpayMinimumFeeAtoms,
+  fastpayTransferCertificateDigestV3,
   fastpayTransferLockIdV1,
   fastpayTransferOrderDigestV3,
+  isCertificateIdHex,
   isFastPayConsensusFallbackEnabled,
   isFastPayPayoutsEnabled,
   isHexOfLength,
@@ -172,90 +176,6 @@ export async function buildFastPayRewardEnvelopeAndMemo({
   };
 }
 
-export class InMemoryFastPayPayoutStore {
-  constructor(initialObjects = []) {
-    this.durable = false;
-    this.payouts = new Map();
-    this.pool = new Map();
-    for (const obj of initialObjects) {
-      this.pool.set(obj.objectId, {
-        objectId: obj.objectId,
-        valueAtoms: BigInt(obj.valueAtoms),
-        version: Number(obj.version || 0),
-        nonce: Number(obj.nonce || 0),
-        leasedBy: null,
-      });
-    }
-  }
-
-  getPayout(payoutId) {
-    const rec = this.payouts.get(payoutId);
-    return rec ? { ...rec } : null;
-  }
-
-  getPayoutByOrderHash(orderHash) {
-    const hash = safeText(orderHash, 128).toLowerCase();
-    if (!hash) return null;
-    for (const rec of this.payouts.values()) {
-      if (safeText(rec?.orderHash, 128).toLowerCase() === hash) return { ...rec };
-    }
-    return null;
-  }
-
-  savePayout(payoutId, record) {
-    this.payouts.set(payoutId, { ...record, updatedAt: new Date().toISOString() });
-    return this.getPayout(payoutId);
-  }
-
-  leaseObject({ payoutId, minAtoms }) {
-    const needed = BigInt(minAtoms);
-    for (const obj of this.pool.values()) {
-      if (obj.leasedBy === payoutId) return { ...obj };
-    }
-    for (const obj of this.pool.values()) {
-      if (!obj.leasedBy && obj.valueAtoms >= needed) {
-        obj.leasedBy = payoutId;
-        return { ...obj };
-      }
-    }
-    return null;
-  }
-
-  completeObjectLease({ objectId, payoutId, changeObject = null }) {
-    const existing = this.pool.get(objectId);
-    if (existing && existing.leasedBy === payoutId) {
-      this.pool.delete(objectId);
-    }
-    if (changeObject && BigInt(changeObject.valueAtoms || 0n) > 0n) {
-      this.pool.set(changeObject.objectId, {
-        objectId: changeObject.objectId,
-        valueAtoms: BigInt(changeObject.valueAtoms),
-        version: Number(changeObject.version || 0),
-        nonce: Number(changeObject.nonce || 0),
-        leasedBy: null,
-      });
-    }
-  }
-
-  releaseObjectLease({ objectId, payoutId, replaceObject = null }) {
-    const existing = this.pool.get(objectId);
-    if (existing && existing.leasedBy === payoutId) {
-      if (replaceObject) {
-        this.pool.delete(objectId);
-        this.pool.set(replaceObject.objectId, {
-          objectId: replaceObject.objectId,
-          valueAtoms: BigInt(replaceObject.valueAtoms),
-          version: Number(replaceObject.version || 0),
-          nonce: Number(replaceObject.nonce || 0),
-          leasedBy: null,
-        });
-      } else {
-        existing.leasedBy = null;
-      }
-    }
-  }
-}
-
 function defaultRawCidv1PinFn(env) {
   return async ({ rawEnvelopeBytes, cid, taskId = "", payoutId = "", schema = "pf.reward.v1" }) => {
     const pinned = await pinRawCidv1Block(rawEnvelopeBytes, {
@@ -324,7 +244,27 @@ export function createFastPayPayoutDriver({
     if (source === "query" && !answeredHash) return { ok: false, reason: "query_without_order_hash" };
     if (answeredHash && answeredHash !== persisted.orderHash) return { ok: false, reason: "order_hash_mismatch" };
     const certificate = res.certificate ?? null;
-    const certificateDigest = safeText(res.certificateDigest || res.certificate_digest, 128).toLowerCase();
+    const rawCertId = safeText(res.certificateId || res.certificate_id, 128).toLowerCase();
+    if (rawCertId && !isCertificateIdHex(rawCertId)) return { ok: false, reason: "certificate_id_invalid" };
+    const certificateId = rawCertId;
+    const rawExplicitDigest = safeText(res.certificateDigest || res.certificate_digest, 128).toLowerCase();
+    if (rawExplicitDigest && !isLowerHexOfLength(rawExplicitDigest, 96)) {
+      return { ok: false, reason: "certificate_digest_invalid" };
+    }
+    let certificateDigest = rawExplicitDigest;
+    if (certificateDigest && isLowerHexOfLength(certificateId, 96) && certificateDigest !== certificateId) {
+      return { ok: false, reason: "certificate_digest_mismatch" };
+    }
+    if (!certificateDigest && isLowerHexOfLength(certificateId, 96)) {
+      certificateDigest = certificateId;
+    }
+    if (!isLowerHexOfLength(certificateDigest, 96) && certificate?.order && Array.isArray(certificate?.votes) && certificate.votes.length > 0) {
+      try {
+        certificateDigest = fastpayTransferCertificateDigestV3(certificate);
+      } catch {
+        certificateDigest = "";
+      }
+    }
     if (!certificate && !isLowerHexOfLength(certificateDigest, 96)) return { ok: false, reason: "no_certificate" };
     if (typeof verifyFastPayCertificate !== "function") return { ok: false, reason: "certificate_verifier_missing" };
     const verdict = await Promise.resolve()
@@ -333,13 +273,18 @@ export function createFastPayPayoutDriver({
         order: persisted.order,
         certificate,
         certificateDigest,
+        certificateId,
+        expectedOwnerPubkeyHex: persisted.senderPubkeyHex || senderPubkeyHex,
+        committee: res.committee || null,
+        expectedDomain: fastpayDomain || persisted.order?.domain || null,
+        fenceAnswers: res.fenceAnswers || null,
         blockHeight: Number(res.blockHeight || res.block_height || 0),
       }))
       .catch(() => false);
-    if (verdict !== true && verdict?.ok !== true) return { ok: false, reason: "certificate_not_verified" };
+    if (verdict !== true && verdict?.ok !== true) return { ok: false, reason: safeText(verdict?.reason || "certificate_not_verified", 120) };
     const digest = safeText(verdict?.certificateDigest || certificateDigest, 128).toLowerCase();
     if (!isLowerHexOfLength(digest, 96)) return { ok: false, reason: "certificate_digest_missing" };
-    return { ok: true, certificateDigest: digest };
+    return { ok: true, certificateDigest: digest, certificateId };
   }
 
   async function provenLockCancellation(res, persisted) {
@@ -392,26 +337,29 @@ export function createFastPayPayoutDriver({
       });
   }
 
-  async function persistConfirmed(id, persisted, receipt, changeObject = null) {
+  const queryOpts = (p) => ({
+    lockId: p.lockId || "",
+    expectedDomain: fastpayDomain || p.order?.domain || null,
+    committeeEpoch: p.order?.recovery?.committee_epoch ?? null,
+  });
+
+  async function persistConfirmed(id, persisted, receipt, changeInput = null) {
+    const changeObjects = Array.isArray(changeInput) ? changeInput.filter(Boolean) : changeInput ? [changeInput] : [];
+    const primaryChange = changeObjects[0] || null;
     if (typeof store.confirmPayout === "function") {
-      await store.confirmPayout({
+      return store.confirmPayout({
         payoutId: id,
         record: { ...persisted, lane: receipt.lane, status: "confirmed", receipt },
         objectId: persisted.objectId,
         objectVersion: persisted.objectVersion,
-        changeObject,
+        changeObject: primaryChange,
+        changeObjects,
       });
-      return;
     }
     if (receipt.lane === "fastpay") {
-      await store.completeObjectLease({
-        objectId: persisted.objectId,
-        objectVersion: persisted.objectVersion,
-        payoutId: id,
-        changeObject,
-      });
+      await store.completeObjectLease({ objectId: persisted.objectId, objectVersion: persisted.objectVersion, payoutId: id, changeObject: primaryChange, changeObjects });
     }
-    await store.savePayout(id, { ...persisted, lane: receipt.lane, status: "confirmed", receipt });
+    return store.savePayout(id, { ...persisted, lane: receipt.lane, status: "confirmed", receipt });
   }
 
   async function executePayout({
@@ -444,6 +392,11 @@ export function createFastPayPayoutDriver({
     if (existing?.status === "fallback_unknown") {
       const error = new Error("fastpay_fallback_outcome_unknown");
       error.submissionAttempted = true;
+      throw error;
+    }
+    if (existing?.status === "cancelled") {
+      const error = new Error("fastpay_payout_cancelled");
+      error.submissionAttempted = false;
       throw error;
     }
     if (existing?.status === "confirmed") {
@@ -486,8 +439,11 @@ export function createFastPayPayoutDriver({
         if (!cleanRecipientPubkey || !isLowerHexString(cleanRecipientPubkey)) {
           throw new Error("fastpay_recipient_pubkey_required");
         }
+        const defaultDomainSchema = signer.isOptionD
+          ? OWNED_CERTIFICATE_DOMAIN_SCHEMA_V3
+          : OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2;
         const domain = {
-          schema: safeText(fastpayDomain?.schema || OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2, 120),
+          schema: safeText(fastpayDomain?.schema || defaultDomainSchema, 120),
           chain_id: safeText(fastpayDomain?.chain_id || chainId, 120),
           genesis_hash: safeText(fastpayDomain?.genesis_hash, 128).toLowerCase(),
           protocol_version: Number(fastpayDomain?.protocol_version || 0),
@@ -505,6 +461,7 @@ export function createFastPayPayoutDriver({
         }
         const recoveryBase = {
           schema: FASTPAY_ORDER_RECOVERY_SCHEMA_V1,
+          ...(signer.isOptionD ? { owner_key_epoch: signer.keyEpoch } : {}),
           committee_epoch: Number(window?.committee_epoch || 0),
           lock_id: "00".repeat(48),
           valid_from_height: Number(window?.valid_from_height || 0),
@@ -664,11 +621,15 @@ export function createFastPayPayoutDriver({
     }
 
     if (typeof queryFastPayOrder === "function" && persisted.status !== "order_persisted") {
-      const checked = await queryFastPayOrder(persisted.orderHash, { lockId: persisted.lockId || "" }).catch(() => null);
+      const checked = await queryFastPayOrder(persisted.orderHash, queryOpts(persisted)).catch(() => null);
       const checkedVerdict = await verifyChainResult(checked, persisted, "query");
       if (checkedVerdict.ok) {
-        const receipt = buildConfirmedReceipt(persisted, { ...checked, certificateDigest: checkedVerdict.certificateDigest }, "fastpay");
-        await persistConfirmed(id, persisted, receipt, checked.changeObject || null);
+        const receipt = buildConfirmedReceipt(
+          persisted,
+          { ...checked, certificateDigest: checkedVerdict.certificateDigest, certificateId: checkedVerdict.certificateId },
+          "fastpay"
+        );
+        await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(checked, persisted));
         if (awaitPin && pinPromise) await pinPromise;
         return { ...receipt, idempotentReplay: true, recoveredFromChain: true };
       }
@@ -720,19 +681,27 @@ export function createFastPayPayoutDriver({
       });
       const submitVerdict = await verifyChainResult(submitted, persisted, "submit");
       if (!submitVerdict.ok) throw unverifiedError(submitVerdict.reason);
-      const receipt = buildConfirmedReceipt(persisted, { ...submitted, certificateDigest: submitVerdict.certificateDigest }, "fastpay");
-      await persistConfirmed(id, persisted, receipt, submitted?.changeObject || null);
+      const receipt = buildConfirmedReceipt(
+        persisted,
+        { ...submitted, certificateDigest: submitVerdict.certificateDigest, certificateId: submitVerdict.certificateId },
+        "fastpay"
+      );
+      await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(submitted, persisted));
       if (awaitPin && pinPromise) await pinPromise;
       return { ...receipt, idempotentReplay: false };
     } catch (submitError) {
       await store.savePayout(id, { ...persisted, status: "submit_unknown", lastError: submitError?.message || "fastpay_submit_failed" });
       const statusCheck = typeof queryFastPayOrder === "function"
-        ? await queryFastPayOrder(persisted.orderHash, { lockId: persisted.lockId || "" }).catch(() => null)
+        ? await queryFastPayOrder(persisted.orderHash, queryOpts(persisted)).catch(() => null)
         : null;
       const statusVerdict = await verifyChainResult(statusCheck, persisted, "query");
       if (statusVerdict.ok) {
-        const receipt = buildConfirmedReceipt(persisted, { ...statusCheck, certificateDigest: statusVerdict.certificateDigest }, "fastpay");
-        await persistConfirmed(id, persisted, receipt, statusCheck.changeObject || null);
+        const receipt = buildConfirmedReceipt(
+          persisted,
+          { ...statusCheck, certificateDigest: statusVerdict.certificateDigest, certificateId: statusVerdict.certificateId },
+          "fastpay"
+        );
+        await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(statusCheck, persisted));
         if (awaitPin && pinPromise) await pinPromise;
         return { ...receipt, idempotentReplay: false, recoveredFromChain: true };
       }
@@ -795,6 +764,79 @@ export function createFastPayPayoutDriver({
     }
   }
 
+  // Reconciles a persisted payout (especially `submit_unknown`) via `owned_certificate` /
+  // `owned_fence_status` without minting a second order.
+  async function reconcilePayout({ payoutId = "", orderHash = "" } = {}) {
+    const id = safeText(payoutId, 180);
+    const cleanHash = safeText(orderHash, 128).toLowerCase();
+    if (!id && !cleanHash) return { ok: false, state: "not_found", receipt: null };
+    const byId = id && typeof store.getPayout === "function" ? await store.getPayout(id) : null;
+    const byHash = cleanHash && typeof store.getPayoutByOrderHash === "function"
+      ? await store.getPayoutByOrderHash(cleanHash)
+      : null;
+    // Cross-check both identifiers when both are supplied so one task/issuance can never claim another's receipt.
+    if (id && cleanHash) {
+      if (byId && safeText(byId.orderHash, 128).toLowerCase() !== cleanHash) {
+        return { ok: false, state: "identifier_mismatch", receipt: null };
+      }
+      if (byHash && safeText(byHash.payoutId, 180) !== id) {
+        return { ok: false, state: "identifier_mismatch", receipt: null };
+      }
+      if (!byId || !byHash || byId.payoutId !== byHash.payoutId) {
+        return { ok: false, state: "not_found", receipt: null };
+      }
+    }
+    const persisted = byId || byHash;
+    if (!persisted) return { ok: false, state: "not_found", receipt: null };
+    if (persisted.status === "confirmed") {
+      return { ok: true, state: "confirmed", alreadyConfirmed: true, receipt: persisted.receipt || null };
+    }
+    if (persisted.status === "cancelled") {
+      return { ok: true, state: "cancelled", alreadyCancelled: true, cancellation: persisted.cancellation || null, payout: persisted };
+    }
+    if (persisted.status === "fallback_unknown") {
+      return { ok: false, state: "fallback_unknown", reason: "consensus_fallback_pending", payout: persisted };
+    }
+    if (persisted.status === "submitting") {
+      return { ok: false, state: "submitting", reason: "payout_in_progress", payout: persisted };
+    }
+    if (typeof queryFastPayOrder !== "function") {
+      return { ok: false, state: "query_unavailable", payout: persisted };
+    }
+    const checked = await queryFastPayOrder(persisted.orderHash, queryOpts(persisted)).catch(() => null);
+    const verdict = await verifyChainResult(checked, persisted, "query");
+    if (verdict.ok) {
+      const receipt = buildConfirmedReceipt(persisted, { ...checked, certificateDigest: verdict.certificateDigest, certificateId: verdict.certificateId }, "fastpay");
+      const committed = await persistConfirmed(persisted.payoutId, persisted, receipt, extractPayoutChangeObjects(checked, persisted));
+      if (committed?.status === "cancelled") {
+        return { ok: true, state: "cancelled", alreadyCancelled: true, cancellation: committed.cancellation || null, payout: committed };
+      }
+      return { ok: true, state: "confirmed", recoveredFromChain: true, receipt: committed?.receipt || receipt };
+    }
+    const cancelled = await provenLockCancellation(checked, persisted);
+    if (cancelled) {
+      let updatedPayout = persisted;
+      if (typeof store.cancelPayout === "function") {
+        updatedPayout = await store.cancelPayout({
+          payoutId: persisted.payoutId, record: persisted, objectId: persisted.objectId,
+          objectVersion: persisted.objectVersion, recoveredObject: cancelled.recoveredObject || null, cancellationKind: cancelled.kind,
+        });
+      } else {
+        if (typeof store.releaseObjectLease === "function") {
+          await store.releaseObjectLease({ objectId: persisted.objectId, objectVersion: persisted.objectVersion, payoutId: persisted.payoutId, replaceObject: cancelled.recoveredObject || null });
+        }
+        if (typeof store.savePayout === "function") {
+          updatedPayout = await store.savePayout(persisted.payoutId, { ...persisted, status: "cancelled", cancellation: cancelled.kind });
+        }
+      }
+      if (updatedPayout?.status === "confirmed") {
+        return { ok: true, state: "confirmed", alreadyConfirmed: true, receipt: updatedPayout.receipt || null };
+      }
+      return { ok: true, state: "cancelled", cancellation: cancelled, payout: updatedPayout };
+    }
+    return { ok: false, state: persisted.status || "submit_unknown", reason: verdict.reason, payout: persisted };
+  }
+
   return {
     chainId,
     senderAccount,
@@ -816,6 +858,7 @@ export function createFastPayPayoutDriver({
         keyEpoch: signer.keyEpoch,
       }),
     executePayout,
+    reconcilePayout,
   };
 }
 
@@ -834,6 +877,7 @@ export function assertVerifiedFastPayReceipt(receipt = {}) {
 }
 
 function buildConfirmedReceipt(persisted, chainRes = {}, lane = "fastpay") {
+  const certificateId = safeText(chainRes.certificateId || chainRes.certificate_id, 128).toLowerCase();
   return {
     ok: true,
     verified: true,
@@ -842,6 +886,7 @@ function buildConfirmedReceipt(persisted, chainRes = {}, lane = "fastpay") {
     txHash: persisted.orderHash,
     orderHash: persisted.orderHash,
     certificateDigest: safeText(chainRes.certificateDigest || chainRes.certificate_digest, 128),
+    ...(isCertificateIdHex(certificateId) ? { certificateId } : {}),
     fastpayLockId: safeText(chainRes.lockId || chainRes.fastpay_lock_id || persisted.lockId, 128),
     blockHeight: Number(chainRes.blockHeight || chainRes.block_height || 0),
     cid: persisted.cid,

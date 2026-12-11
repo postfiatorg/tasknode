@@ -95,6 +95,43 @@ function makePoolAdapter(pool) {
   };
 }
 
+function normalizePoolChangeObjects({ changeObject = null, changeObjects = null, createdObjects = null } = {}) {
+  const raw = Array.isArray(changeObjects) && changeObjects.length
+    ? changeObjects
+    : Array.isArray(createdObjects) && createdObjects.length
+      ? createdObjects
+      : changeObject
+        ? [changeObject]
+        : [];
+  const normalized = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const objectId = safeText(item.objectId || item.object_id || item.id, 200);
+    if (!objectId) continue;
+    const version = Number(item.version ?? 0);
+    if (!Number.isSafeInteger(version) || version < 0) continue;
+    let valueAtoms;
+    try {
+      valueAtoms = BigInt(item.valueAtoms ?? item.value_atoms ?? item.value ?? 0n);
+    } catch {
+      continue;
+    }
+    if (valueAtoms <= 0n) continue;
+    const key = `${objectId}:${version}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const nonce = Number(item.nonce ?? 0);
+    normalized.push({
+      objectId,
+      version,
+      valueAtoms: valueAtoms.toString(),
+      nonce: Number.isSafeInteger(nonce) && nonce >= 0 ? nonce : 0,
+    });
+  }
+  return normalized;
+}
+
 export class PostgresFastPayPayoutStore {
   constructor({
     pool = null,
@@ -358,7 +395,7 @@ export class PostgresFastPayPayoutStore {
       );
       const row = current.rows[0];
       if (!row) return { claimed: false, reason: "missing", payout: null };
-      if (row.status === "confirmed" || row.status === "fallback_unknown") {
+      if (row.status === "confirmed" || row.status === "fallback_unknown" || row.status === "cancelled") {
         return { claimed: false, reason: row.status, payout: rowToPayout(row) };
       }
       if (row.status === "submitting" && row.claim_fresh && row.active_worker_token && row.active_worker_token !== token) {
@@ -385,7 +422,7 @@ export class PostgresFastPayPayoutStore {
   async savePayout(payoutId, record) {
     this.assertDatabaseReady();
     const id = safeText(payoutId, 180);
-    const clearClaim = ["confirmed", "submit_unknown", "fallback_unknown"].includes(record.status);
+    const clearClaim = ["confirmed", "submit_unknown", "fallback_unknown", "cancelled"].includes(record.status);
     const res = await this.db.query(
       `
         UPDATE l1_fastpay_payouts
@@ -416,10 +453,42 @@ export class PostgresFastPayPayoutStore {
     return rowToPayout(res.rows[0]);
   }
 
-  async confirmPayout({ payoutId, record, objectId, objectVersion, changeObject = null } = {}) {
+  async confirmPayout({ payoutId, record, objectId, objectVersion, changeObject = null, changeObjects = null, createdObjects = null } = {}) {
     this.assertDatabaseReady();
     const id = safeText(payoutId, 180);
+    const nextObjects = normalizePoolChangeObjects({ changeObject, changeObjects, createdObjects });
+    const isConsensusFallback = record.receipt?.lane === "consensus_pft" || record.lane === "consensus_pft";
     return this.db.transaction(async (client) => {
+      // Claim the terminal confirmation transition FIRST so a losing/stale update NEVER mutates the object pool.
+      const statusClause = isConsensusFallback
+        ? "status NOT IN ('confirmed', 'cancelled')"
+        : "status NOT IN ('confirmed', 'cancelled', 'fallback_unknown')";
+      const updated = await client.query(
+        `
+          UPDATE l1_fastpay_payouts
+          SET
+            lane = $2,
+            status = 'confirmed',
+            fallback_tx_hash = COALESCE($3, fallback_tx_hash),
+            active_worker_token = '',
+            active_worker_claimed_at = NULL,
+            last_error = '',
+            record_json = $4::jsonb,
+            updated_at = now()
+          WHERE payout_id = $1 AND ${statusClause}
+          RETURNING *
+        `,
+        [
+          id,
+          safeText(record.lane || "fastpay", 40),
+          record.receipt?.lane === "consensus_pft" ? safeText(record.receipt.txHash, 128).toLowerCase() : null,
+          JSON.stringify({ ...record, status: "confirmed" }),
+        ]
+      );
+      if (!updated.rows[0]) {
+        const current = await client.query("SELECT * FROM l1_fastpay_payouts WHERE payout_id = $1", [id]);
+        return rowToPayout(current.rows[0]);
+      }
       await client.query(
         `
           UPDATE l1_fastpay_payout_objects
@@ -434,7 +503,7 @@ export class PostgresFastPayPayoutStore {
         `,
         [objectId, Number(objectVersion || 0), id]
       );
-      if (changeObject && BigInt(changeObject.valueAtoms || 0n) > 0n) {
+      for (const nextObj of nextObjects) {
         await client.query(
           `
             INSERT INTO l1_fastpay_payout_objects (
@@ -444,35 +513,13 @@ export class PostgresFastPayPayoutStore {
             ON CONFLICT (object_id, version) DO NOTHING
           `,
           [
-            safeText(changeObject.objectId, 200),
-            Number(changeObject.version || 0),
-            BigInt(changeObject.valueAtoms).toString(),
-            Number(changeObject.nonce || 0),
+            nextObj.objectId,
+            nextObj.version,
+            nextObj.valueAtoms,
+            nextObj.nonce,
           ]
         );
       }
-      const updated = await client.query(
-        `
-          UPDATE l1_fastpay_payouts
-          SET
-            lane = $2,
-            status = 'confirmed',
-            fallback_tx_hash = COALESCE($3, fallback_tx_hash),
-            active_worker_token = '',
-            active_worker_claimed_at = NULL,
-            last_error = '',
-            record_json = $4::jsonb,
-            updated_at = now()
-          WHERE payout_id = $1
-          RETURNING *
-        `,
-        [
-          id,
-          safeText(record.lane || "fastpay", 40),
-          record.receipt?.lane === "consensus_pft" ? safeText(record.receipt.txHash, 128).toLowerCase() : null,
-          JSON.stringify({ ...record, status: "confirmed" }),
-        ]
-      );
       return rowToPayout(updated.rows[0]);
     });
   }
@@ -547,8 +594,80 @@ export class PostgresFastPayPayoutStore {
     });
   }
 
-  async completeObjectLease({ objectId, objectVersion = null, payoutId, changeObject = null } = {}) {
+  async cancelPayout({
+    payoutId,
+    record,
+    objectId,
+    objectVersion,
+    recoveredObject = null,
+    cancellationKind = "cancelled",
+  } = {}) {
     this.assertDatabaseReady();
+    const id = safeText(payoutId, 180);
+    return this.db.transaction(async (client) => {
+      const nextRecord = {
+        ...record,
+        status: "cancelled",
+        cancellation: cancellationKind,
+      };
+      const updated = await client.query(
+        `
+          UPDATE l1_fastpay_payouts
+          SET
+            status = 'cancelled',
+            active_worker_token = '',
+            active_worker_claimed_at = NULL,
+            last_error = $2,
+            record_json = $3::jsonb,
+            updated_at = now()
+          WHERE payout_id = $1 AND status NOT IN ('confirmed', 'cancelled', 'fallback_unknown')
+          RETURNING *
+        `,
+        [id, safeText(cancellationKind, 160), JSON.stringify(nextRecord)]
+      );
+      if (!updated.rows[0]) {
+        const current = await client.query("SELECT * FROM l1_fastpay_payouts WHERE payout_id = $1", [id]);
+        return rowToPayout(current.rows[0]);
+      }
+      // Never mark the old object version 'available' again without a verified higher-version recoveredObject;
+      // retire the spent/locked version and only insert the recovered higher-version object when proven.
+      await client.query(
+        `
+          UPDATE l1_fastpay_payout_objects
+          SET status = 'retired', leased_by_payout_id = NULL, lease_token = '', leased_at = NULL, updated_at = now()
+          WHERE object_id = $1 AND version = $2 AND leased_by_payout_id = $3
+        `,
+        [objectId, Number(objectVersion || 0), id]
+      );
+      if (
+        recoveredObject
+        && safeText(recoveredObject.objectId, 200) === safeText(objectId, 200)
+        && Number(recoveredObject.version || 0) > Number(objectVersion || 0)
+        && BigInt(recoveredObject.valueAtoms || 0n) > 0n
+      ) {
+        await client.query(
+          `
+            INSERT INTO l1_fastpay_payout_objects (
+              object_id, version, value_atoms, nonce, status
+            )
+            VALUES ($1, $2, $3, $4, 'available')
+            ON CONFLICT (object_id, version) DO NOTHING
+          `,
+          [
+            safeText(recoveredObject.objectId, 200),
+            Number(recoveredObject.version || 0),
+            BigInt(recoveredObject.valueAtoms).toString(),
+            Number(recoveredObject.nonce || 0),
+          ]
+        );
+      }
+      return rowToPayout(updated.rows[0]);
+    });
+  }
+
+  async completeObjectLease({ objectId, objectVersion = null, payoutId, changeObject = null, changeObjects = null, createdObjects = null } = {}) {
+    this.assertDatabaseReady();
+    const nextObjects = normalizePoolChangeObjects({ changeObject, changeObjects, createdObjects });
     return this.db.transaction(async (client) => {
       if (objectVersion !== null && objectVersion !== undefined) {
         await client.query(
@@ -571,7 +690,7 @@ export class PostgresFastPayPayoutStore {
           [objectId, payoutId]
         );
       }
-      if (changeObject && BigInt(changeObject.valueAtoms || 0n) > 0n) {
+      for (const nextObj of nextObjects) {
         await client.query(
           `
             INSERT INTO l1_fastpay_payout_objects (
@@ -581,10 +700,10 @@ export class PostgresFastPayPayoutStore {
             ON CONFLICT (object_id, version) DO NOTHING
           `,
           [
-            safeText(changeObject.objectId, 200),
-            Number(changeObject.version || 0),
-            BigInt(changeObject.valueAtoms).toString(),
-            Number(changeObject.nonce || 0),
+            nextObj.objectId,
+            nextObj.version,
+            nextObj.valueAtoms,
+            nextObj.nonce,
           ]
         );
       }

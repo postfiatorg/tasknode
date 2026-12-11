@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,17 +18,15 @@ import {
 } from "./l1/message-protocol.js";
 import {
   DEFAULT_FASTPAY_CHAIN_ID,
-  FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE,
   FASTPAY_OPTION_D_MAX_FILING_BYTES,
   FASTPAY_OPTION_D_MAX_INPUTS,
-  FASTPAY_OPTION_D_QUORUM,
   InMemoryFastPayPayoutStore,
-  OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
   buildFastPayRewardEnvelopeAndMemo,
   classifyRewardBadge,
   computeFastPayOrderHash,
   createFastPayPayoutDriver,
   fastpayMinimumFeeAtoms,
+  fastpayTransferCertificateDigestV3,
   isFastPayPayoutsEnabled,
   isL1OnlyMode,
   ownedTransferV3SigningBytes,
@@ -43,49 +40,19 @@ import {
   queryL1FastPayOrderStatus,
   verifyOptionDFastPayCertificate,
 } from "./l1/fastpay-config.js";
+import {
+  makeTestCommittee,
+  optionDAddr,
+  optionDChainConfig,
+  sha256Buf,
+  sha384Hex,
+} from "./l1/fastpay-test-helpers.mjs";
 import { processVerificationResponse } from "./task-review-reward.js";
 import { reconcileRewardPayments } from "./task-reward-reconciliation.js";
 import { issueLatestDailyAirdrop } from "./profile-daily-airdrop-issuance.js";
 import { reconcileDailyAirdropViaFastPay } from "./l1/fastpay-daily-airdrop.js";
 
-function sha256Buf(label) {
-  return createHash("sha256").update(String(label), "utf8").digest();
-}
-
-function sha384Hex(label) {
-  return createHash("sha3-384").update(String(label), "utf8").digest("hex");
-}
-
-function optionDAddr(label) {
-  return `pf${sha256Buf(`option-d-root:${label}`).toString("hex")}`;
-}
-
-function optionDChainConfig() {
-  return {
-    fastpayDomain: {
-      schema: OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
-      chain_id: DEFAULT_FASTPAY_CHAIN_ID,
-      genesis_hash: sha384Hex("genesis:postfiat-testnet-1"),
-      protocol_version: 1,
-      registry_id: sha384Hex("registry:postfiat-testnet-1"),
-    },
-    fastpayRecoveryWindow: async () => ({
-      committee_epoch: 5,
-      committee_size: FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE,
-      quorum: FASTPAY_OPTION_D_QUORUM,
-      valid_from_height: 5000,
-      expires_at_height: 5100,
-      recovery_closes_at_height: 5200,
-    }),
-  };
-}
-
-function makeVotes(count) {
-  return Array.from({ length: count }, (_, i) => ({
-    validator_id: `val-${i + 1}`,
-    signature_hex: sha384Hex(`vote-sig:${i}`),
-  }));
-}
+const DEFAULT_TEST_COMMITTEE = makeTestCommittee(7, "val");
 
 test("Option D ML-DSA-87 + key_epoch + pf<64-hex> + postfiat-testnet-1 envelope, pf.ptr v5, cek_commitment, raw CIDv1 pin, and v1.2 bounds", async () => {
   const payoutAccount = optionDAddr("tasknode-payout");
@@ -187,13 +154,16 @@ test("Option D ML-DSA-87 + key_epoch + pf<64-hex> + postfiat-testnet-1 envelope,
     store,
     payoutSigner: { ...payoutKp, keyEpoch: 4 },
     env: { TASKNODE_L1_ONLY: "true" },
-    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate(args),
-    submitFastPayOrder: async ({ orderHash, order }) => ({
-      orderHash,
-      certificateDigest: sha384Hex(`cert:${orderHash}`),
-      certificate: { order, votes: makeVotes(5) },
-      blockHeight: 5010,
-    }),
+    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate({ ...args, committee: DEFAULT_TEST_COMMITTEE.asCommitteeArg() }),
+    submitFastPayOrder: async ({ orderHash, signedOrder }) => {
+      const { certificate, certificateDigest } = DEFAULT_TEST_COMMITTEE.makeSignedCertificate(signedOrder, 5);
+      return {
+        orderHash,
+        certificateDigest,
+        certificate,
+        blockHeight: 5010,
+      };
+    },
   });
 
   // >16 inputs rejected before submission
@@ -250,11 +220,13 @@ test("Option D ML-DSA-87 + key_epoch + pf<64-hex> + postfiat-testnet-1 envelope,
     /fastpay_order_exceeds_131072_byte_cap/
   );
   // Certificate with < 5 quorum votes rejected by Option D verifier
+  const underQuorum = DEFAULT_TEST_COMMITTEE.makeSignedCertificate(persisted.signedOrder, 4);
   assert.equal(
     verifyOptionDFastPayCertificate({
       orderHash: persisted.orderHash,
-      certificateDigest: sha384Hex("cert-bad-quorum"),
-      certificate: { order: persisted.order, votes: makeVotes(4) },
+      certificateDigest: underQuorum.certificateDigest,
+      certificate: underQuorum.certificate,
+      committee: DEFAULT_TEST_COMMITTEE.asCommitteeArg(),
     }).ok,
     false
   );
@@ -331,13 +303,14 @@ test("processVerificationResponse settles a verified task reward via Option D fa
     store,
     payoutSigner: { ...payoutKp, keyEpoch: 2 },
     env: { TASKNODE_L1_ONLY: "true" },
-    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate(args),
+    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate({ ...args, committee: DEFAULT_TEST_COMMITTEE.asCommitteeArg() }),
     submitFastPayOrder: async ({ orderHash, order, signedOrder }) => {
-      submittedOrders.push({ orderHash, order, signedOrder });
+      const { certificate, certificateDigest } = DEFAULT_TEST_COMMITTEE.makeSignedCertificate(signedOrder, 5);
+      submittedOrders.push({ orderHash, order, signedOrder, certificateDigest });
       return {
         orderHash,
-        certificateDigest: sha384Hex(`worker-cert:${orderHash}`),
-        certificate: { order, votes: makeVotes(5) },
+        certificateDigest,
+        certificate,
         blockHeight: 5055,
       };
     },
@@ -461,7 +434,7 @@ test("processVerificationResponse settles a verified task reward via Option D fa
   // Pre-broadcast onPrepared persisted the immutable order_hash before chain confirmation
   assert.equal(guardPatches[0].lane, "fastpay");
   assert.equal(guardPatches[0].order_hash, submittedOrders[0].orderHash);
-  assert.equal(guardState.certificate_digest, sha384Hex(`worker-cert:${submittedOrders[0].orderHash}`));
+  assert.equal(guardState.certificate_digest, submittedOrders[0].certificateDigest);
   assert.equal(directWrites[0].payload.order_hash, submittedOrders[0].orderHash);
   assert.equal(directWrites[0].payload.transition_signatures.at(-1).algorithm, "ml-dsa-87");
 
@@ -490,17 +463,17 @@ test("reconcileRewardPayments resolves pending FastPay payouts by order_hash via
   ]);
   let submitAttempts = 0;
   let broadcastOrderHash = "";
-  let broadcastOrder = null;
+  let broadcastSignedOrder = null;
   const driver = createFastPayPayoutDriver({
     ...optionDChainConfig(),
     store,
     payoutSigner: { ...payoutKp, keyEpoch: 3 },
     env: { TASKNODE_L1_ONLY: "true" },
-    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate(args),
-    submitFastPayOrder: async ({ orderHash, order }) => {
+    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate({ ...args, committee: DEFAULT_TEST_COMMITTEE.asCommitteeArg() }),
+    submitFastPayOrder: async ({ orderHash, signedOrder }) => {
       submitAttempts += 1;
       broadcastOrderHash = orderHash;
-      broadcastOrder = order;
+      broadcastSignedOrder = signedOrder;
       // Simulate process crash / network timeout after chain actually certified the order
       throw new Error("simulated_timeout_after_broadcast");
     },
@@ -522,7 +495,7 @@ test("reconcileRewardPayments resolves pending FastPay payouts by order_hash via
   assert.equal(submitAttempts, 1);
   const persisted = store.getPayout("task_recon_001");
   assert.equal(persisted.status, "submit_unknown");
-  const certDigest = sha384Hex(`recon-cert:${broadcastOrderHash}`);
+  const { certificate: reconCert, certificateDigest: certDigest } = DEFAULT_TEST_COMMITTEE.makeSignedCertificate(broadcastSignedOrder, 5);
 
   // 1. Reconcile via owned_certificate / owned_fence_status / tx RPC by persisted order_hash
   const appliedUpdates = [];
@@ -531,11 +504,23 @@ test("reconcileRewardPayments resolves pending FastPay payouts by order_hash via
     rpcCalls.push({ method, params });
     if (method === "owned_certificate" && params.lock_id === persisted.lockId) {
       return {
-        found: true,
-        order_hash: broadcastOrderHash,
-        certificate_digest: certDigest,
-        certificate: { order: broadcastOrder, votes: makeVotes(5) },
+        operation: "transfer",
+        certificate: reconCert,
         block_height: 5099,
+      };
+    }
+    if (method === "fastpay_recovery_committee") {
+      return {
+        active: true,
+        committee: {
+          committee_epoch: 5,
+          quorum: 5,
+          validators: DEFAULT_TEST_COMMITTEE.members.map((m) => ({
+            validator_id: m.validatorId,
+            algorithm_id: "ML-DSA-87",
+            public_key_hex: m.publicKeyHex,
+          })),
+        },
       };
     }
     return null;
@@ -666,18 +651,23 @@ test("Daily airdrop issuance and reconciliation operate via Option D FastPay wit
   const store = new InMemoryFastPayPayoutStore([
     { objectId: sha256Buf("obj:airdrop:1").toString("hex"), valueAtoms: 100_000_000n, version: 1, nonce: 0 },
   ]);
+  let lastAirdropSignedOrder = null;
   const driver = createFastPayPayoutDriver({
     ...optionDChainConfig(),
     store,
     payoutSigner: { ...payoutKp, keyEpoch: 2 },
     env: { TASKNODE_L1_ONLY: "true" },
-    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate(args),
-    submitFastPayOrder: async ({ orderHash, order }) => ({
-      orderHash,
-      certificateDigest: sha384Hex(`airdrop-cert:${orderHash}`),
-      certificate: { order, votes: makeVotes(5) },
-      blockHeight: 5200,
-    }),
+    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate({ ...args, committee: DEFAULT_TEST_COMMITTEE.asCommitteeArg() }),
+    submitFastPayOrder: async ({ orderHash, signedOrder }) => {
+      lastAirdropSignedOrder = signedOrder;
+      const { certificate, certificateDigest } = DEFAULT_TEST_COMMITTEE.makeSignedCertificate(signedOrder, 5);
+      return {
+        orderHash,
+        certificateDigest,
+        certificate,
+        blockHeight: 5200,
+      };
+    },
   });
 
   const submittingCalls = [];
@@ -733,7 +723,8 @@ test("Daily airdrop issuance and reconciliation operate via Option D FastPay wit
   assert.equal(submittingCalls[0].signedTxHash, res.orderHash);
   assert.equal(submittedCalls[0].txHash, res.orderHash);
 
-  // Reconcile a submit_unknown daily airdrop by persisted order_hash
+  // Reconcile a submit_unknown daily airdrop by persisted order_hash with verifiable ML-DSA-87 quorum certificate
+  const { certificate: airdropCert, certificateDigest: airdropCertDigest } = DEFAULT_TEST_COMMITTEE.makeSignedCertificate(lastAirdropSignedOrder, 5);
   const reconciled = await reconcileDailyAirdropViaFastPay({
     row: {
       id: "airdrop_issue_optd_1",
@@ -749,9 +740,11 @@ test("Daily airdrop issuance and reconciliation operate via Option D FastPay wit
     queryFastPayOrder: async (orderHash) => ({
       confirmed: true,
       orderHash,
-      certificateDigest: sha384Hex(`airdrop-cert:${orderHash}`),
+      certificate: airdropCert,
+      certificateDigest: airdropCertDigest,
       blockHeight: 5200,
     }),
+    verifyFastPayCertificate: (args) => verifyOptionDFastPayCertificate({ ...args, committee: DEFAULT_TEST_COMMITTEE.asCommitteeArg() }),
     markIssuanceSubmitted: async (args) => ({ ...args, status: "submitted" }),
     updateReconciliationJson: async () => {},
     normalizeIssuance: (row) => row,
@@ -777,30 +770,8 @@ test("createConfiguredFastPayDriver parses live nested committee + policy capabi
   const seenRpc = [];
   const signedOrders = [];
   let appliedCert = null;
-  const liveCommittee = {
-    active: true,
-    chain_id: DEFAULT_FASTPAY_CHAIN_ID,
-    genesis_hash: genesisHash,
-    protocol_version: 1,
-    height: 2238,
-    schema: "postfiat-fastpay-recovery-committee-v1",
-    committee: {
-      schema: "postfiat-fastpay-recovery-committee-v2",
-      committee_epoch: 1,
-      quorum: 5,
-      registry_root: registryId,
-      validators: Array.from({ length: 6 }, (_, i) => ({
-        validator_id: `validator-${i}`,
-        algorithm_id: "ML-DSA-87",
-        public_key_hex: sha384Hex(`live-val-${i}`),
-      })),
-    },
-    policy: {
-      activation_height: 1524,
-      max_validity_blocks: 10,
-      max_recovery_blocks: 10,
-    },
-  };
+  const liveCommitteeMembers = makeTestCommittee(6, "live-validator");
+  const liveCommittee = liveCommitteeMembers.asLiveCommitteeResponse({ genesisHash, registryId, height: 2238, epoch: 1 });
   const liveCapabilities = {
     committee_epoch: 1,
     current_height: 2238,
@@ -820,6 +791,8 @@ test("createConfiguredFastPayDriver parses live nested committee + policy capabi
     },
   };
 
+  let expectedAppliedCertDigest = "";
+  const proxyCertId64 = sha256Buf("proxy-cert-id-64").toString("hex");
   const driver = createConfiguredFastPayDriver(
     {
       TASKNODE_L1_ONLY: "true",
@@ -843,18 +816,24 @@ test("createConfiguredFastPayDriver parses live nested committee + policy capabi
           signedOrders.push(parsed);
           // Rust SignedOwnedTransferOrderV3 uses #[serde(deny_unknown_fields)]
           assert.deepEqual(Object.keys(parsed).sort(), ["order", "owner_pubkey_hex", "owner_signature_hex"]);
+          assert.equal(parsed.order.recovery.owner_key_epoch, 1);
           assert.equal(parsed.order.recovery.valid_from_height, 2238);
           assert.equal(parsed.order.recovery.expires_at_height, 2248);
           assert.equal(parsed.order.recovery.recovery_closes_at_height, 2258);
-          if (params.validator_id === "validator-5") throw new Error("validator_offline");
-          return { validator_id: params.validator_id, signature_hex: sha384Hex(`sig:${params.validator_id}`) };
+          if (params.validator_id === "live-validator-6") throw new Error("validator_offline");
+          return { validator_id: params.validator_id, signature_hex: liveCommitteeMembers.signVote(params.validator_id, parsed.order) };
         }
         if (method === "owned_apply_v3") {
           appliedCert = JSON.parse(params.cert_json);
           assert.equal(appliedCert.votes.length, 5);
+          expectedAppliedCertDigest = fastpayTransferCertificateDigestV3(appliedCert);
           return {
             certificate_final: true,
-            certificate_id: sha384Hex("live-cert-digest"),
+            certificate_id: proxyCertId64,
+            created_objects: [
+              { id: sha256Buf("recip-out").toString("hex"), version: 0, owner_pubkey_hex: recipKp.publicKeyHex, value: appliedCert.order.outputs[0].value, asset: "PFT" },
+              { id: sha256Buf("change-out").toString("hex"), version: 0, owner_pubkey_hex: payoutKp.publicKeyHex, value: appliedCert.order.outputs[1].value, asset: "PFT" },
+            ],
             block_height: 2239,
           };
         }
@@ -877,7 +856,9 @@ test("createConfiguredFastPayDriver parses live nested committee + policy capabi
   assert.equal(receipt.ok, true);
   assert.equal(receipt.verified, true);
   assert.equal(receipt.lane, "fastpay");
-  assert.equal(receipt.certificateDigest, sha384Hex("live-cert-digest"));
+  assert.equal(receipt.certificateId, proxyCertId64);
+  assert.equal(receipt.certificateDigest, expectedAppliedCertDigest);
+  assert.ok(store.pool.has(sha256Buf("change-out").toString("hex")), "change object from created_objects must be persisted back into pool");
   assert.ok(signedOrders.length >= 5);
   assert.ok(appliedCert);
   assert.ok(seenRpc.includes("owned_sign_v3"));
@@ -908,8 +889,9 @@ test("createConfiguredFastPayDriver parses live nested committee + policy capabi
         if (method === "owned_recovery_capabilities") return liveCapabilities;
         if (method === "owned_sign_v3") {
           sawSignOnExplicitApply = true;
-          if (params.validator_id === "validator-5") return new Promise(() => {});
-          return { validator_id: params.validator_id, signature_hex: sha384Hex(`sig2:${params.validator_id}`) };
+          if (params.validator_id === "live-validator-6") return new Promise(() => {});
+          const parsed = JSON.parse(params.order_json);
+          return { validator_id: params.validator_id, signature_hex: liveCommitteeMembers.signVote(params.validator_id, parsed.order) };
         }
         if (method === "owned_apply_v3") {
           return { certificate_final: false, certificate_id: sha384Hex("unfinalized-cert") };

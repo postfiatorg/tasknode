@@ -484,10 +484,10 @@ test("Multi-account isolation: Account A (l1_testnet_1) uses PQ Context, L1 Term
     assert.equal(rewardA.ok, true);
     assert.equal(submittedOrders.length, 1);
 
-    // Unlinked L1 account fails closed with 409 fastpay_l1_recipient_wallet_required (never falls back to XRPL!)
+    // Unlinked L1 task fails closed with 409 fastpay_l1_recipient_wallet_required (never falls back to XRPL!)
     await assert.rejects(
       () => processVerificationResponse(
-        { task_id: "task_iso_2", account_id: acctAUnlinked, subject_wallet: "rLegacyUnlinked", metadata_json: {} },
+        { task_id: "task_iso_2", account_id: acctAUnlinked, subject_wallet: "rLegacyUnlinked", metadata_json: { network_mode: NETWORK_MODES.L1_TESTNET_1 } },
         { fastpayDriver: driver, env: sharedEnv, blacklistLookup: async () => null, deps: rewardDeps }
       ),
       (err) => err.code === "fastpay_l1_recipient_wallet_required" && err.status === 409 && err.submissionAttempted === false
@@ -842,6 +842,7 @@ test("Task Lifecycle pf.msg.v1 + pf.ptr v5 cutover works end-to-end for l1_testn
             kind: "TASK",
             destination: badDest,
             accountId: acctL1,
+            networkMode: NETWORK_MODES.L1_TESTNET_1,
             env,
           },
           { pinBlockImpl: ipfs.pinBlockImpl }
