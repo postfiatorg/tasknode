@@ -521,4 +521,91 @@ test('live postfiat-testnet-1 nested committee and policy-derived capabilities v
   assert.equal(pollAttempt, 2);
   assert.equal(polledWrap.txId, 'wrap-polled-1');
   assert.equal(polledWrap.receipt.accepted, true);
+
+  // Strict cross-field consistency & safe-integer bounds
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, quorum: 6 },
+    }),
+    /quorum/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, committee_epoch: 2 },
+    }),
+    /epoch/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, validator_count: 5 },
+    }),
+    /validator count/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: {
+        ...liveCommittee,
+        committee: {
+          ...liveCommittee.committee,
+          validators: [liveCommittee.committee.validators[0], liveCommittee.committee.validators[0]],
+        },
+      },
+      capabilities: { ...liveCapabilities, validator_count: 2 },
+    }),
+    /duplicate validator/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, current_height: 501525 },
+    }),
+    /window is invalid/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, current_height: Number.MAX_SAFE_INTEGER },
+    }),
+    /window is invalid/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, policy: { ...liveCapabilities.policy, activation_height: -1 } },
+    }),
+    /window is invalid/,
+  );
+
+  // Early quorum resolves without waiting for a stalled 6th validator and rejects spoofed/malformed votes.
+  let neverResolvedValidatorCalled = false;
+  const earlyRes = await executeFastPayTransfer({
+    call: async (method, params) => {
+      if (method === 'owned_recovery_capabilities') return { ok: true, result: liveCapabilities };
+      if (method === 'fastpay_recovery_committee') return { ok: true, result: liveCommittee };
+      if (method === 'fastpay_fee_quote') return { ok: true, result: { minimum_fee: 0 } };
+      if (method === 'owned_sign_v3') {
+        if (params.validator_id === 'validator-5') {
+          neverResolvedValidatorCalled = true;
+          return new Promise(() => {});
+        }
+        return { ok: true, result: { validator_id: params.validator_id, signature_hex: deriveHex(`fast-${params.validator_id}`, 32) } };
+      }
+      if (method === 'owned_apply_v3') {
+        return { ok: true, result: { certificate_final: true, certificate_id: deriveHex('early-cert', 48) } };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    ownerPublicKeyHex: alice.everyday_public_key_hex,
+    recipientPubkeyHex: bob.everyday_public_key_hex,
+    amountAtoms: 10_000n,
+    ownedObjects: [makeOwnedObject('early-tx', 50_000n, 1)],
+    everydayBackup: alice.everyday_backup_json,
+    keyEpoch: 1,
+    wasm: wasmModule,
+  });
+  assert.equal(neverResolvedValidatorCalled, true);
+  assert.equal(earlyRes.votes.length, 5);
 });

@@ -878,8 +878,58 @@ test("createConfiguredFastPayDriver parses live nested committee + policy capabi
   assert.equal(receipt.verified, true);
   assert.equal(receipt.lane, "fastpay");
   assert.equal(receipt.certificateDigest, sha384Hex("live-cert-digest"));
-  assert.equal(signedOrders.length, 6);
+  assert.ok(signedOrders.length >= 5);
   assert.ok(appliedCert);
   assert.ok(seenRpc.includes("owned_sign_v3"));
   assert.ok(seenRpc.includes("owned_apply_v3"));
+
+  // Explicit TASKNODE_FASTPAY_SUBMIT_RPC_METHOD=owned_apply_v3 still collects votes via owned_sign_v3
+  // and fails closed if owned_apply_v3 reports certificate_final: false.
+  const store2 = new InMemoryFastPayPayoutStore([
+    { objectId: sha384Hex("obj:live-wire:2"), valueAtoms: 100_000_000n, version: 1, nonce: 20 },
+  ]);
+  let sawSignOnExplicitApply = false;
+  const driver2 = createConfiguredFastPayDriver(
+    {
+      TASKNODE_L1_ONLY: "true",
+      TASKNODE_FASTPAY_GENESIS_HASH: genesisHash,
+      TASKNODE_FASTPAY_REGISTRY_ID: registryId,
+      TASKNODE_FASTPAY_DOMAIN_SCHEMA: "postfiat-owned-certificate-domain-v3",
+      TASKNODE_FASTPAY_SUBMIT_RPC_METHOD: "owned_apply_v3",
+    },
+    null,
+    {
+      store: store2,
+      payoutSigner: { ...payoutKp, keyEpoch: 1 },
+      payoutAccount,
+      pinEnvelope: async ({ cid }) => ({ ok: true, cid }),
+      rpc: async (method, params) => {
+        if (method === "fastpay_recovery_committee") return liveCommittee;
+        if (method === "owned_recovery_capabilities") return liveCapabilities;
+        if (method === "owned_sign_v3") {
+          sawSignOnExplicitApply = true;
+          if (params.validator_id === "validator-5") return new Promise(() => {});
+          return { validator_id: params.validator_id, signature_hex: sha384Hex(`sig2:${params.validator_id}`) };
+        }
+        if (method === "owned_apply_v3") {
+          return { certificate_final: false, certificate_id: sha384Hex("unfinalized-cert") };
+        }
+        return null;
+      },
+    }
+  );
+  await assert.rejects(
+    driver2.executePayout({
+      payoutId: "payout-live-wire-2",
+      rewardId: "rew-live-wire-2",
+      taskId: "task-live-wire-2",
+      recipientAccount,
+      recipientPubkeyHex: recipKp.publicKeyHex,
+      recipientXWingPublicKey: recipKem.publicKey,
+      amountAtoms: 5_000_000n,
+      summary: "Unfinalized apply must fail closed",
+    }),
+    /fastpay_apply_not_finalized/
+  );
+  assert.equal(sawSignOnExplicitApply, true);
 });
