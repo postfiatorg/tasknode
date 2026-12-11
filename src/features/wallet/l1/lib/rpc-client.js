@@ -20,7 +20,7 @@ export function isL1UnsupportedMethodError(error) {
 }
 
 export function l1ReadRetryDelayMs({ method, attempt, error, submitMethods }) {
-  if (method.startsWith('mempool_') || submitMethods?.has(method)) return null;
+  if (method.startsWith('mempool_') || submitMethods?.has(method) || method === 'wallet_unsubscribe') return null;
   const msg = String(error?.message || error || '');
   if (attempt < 3 && /could not connect to RPC server/.test(msg)) return 400 * (attempt + 1);
   if (attempt < 1 && TRANSIENT_DISCONNECT_RE.test(msg)) return 150;
@@ -33,6 +33,10 @@ function wsState(name, fallback) {
 
 export class RpcClient {
   #abortConnect = null;
+  #hasOpened = false;
+  #openSocket = null;
+  #reconnectHandlers = new Set();
+  #disconnectHandlers = new Set();
   constructor(url = defaultRpcEndpoint()) {
     this.url = url;
     this.pending = new Map();
@@ -41,6 +45,17 @@ export class RpcClient {
     this.closed = false;
     this.socket = null;
     this.connecting = null;
+  }
+  get isOpen() {
+    return !this.closed && this.socket?.readyState === wsState('OPEN', WS_OPEN);
+  }
+  #notifyDisconnect(socket) {
+    if (!socket || this.#openSocket !== socket) return;
+    this.#openSocket = null;
+    if (this.closed) return;
+    for (const handler of [...this.#disconnectHandlers]) {
+      try { handler(); } catch { /* ignore */ }
+    }
   }
   #rejectPending(message) {
     for (const task of this.pending.values()) {
@@ -61,12 +76,14 @@ export class RpcClient {
       return Promise.resolve();
     }
     if (this.socket && (currentState === closingState || currentState === closedState)) {
+      const staleSocket = this.socket;
       const abort = this.#abortConnect;
       this.socket = null;
       this.connecting = null;
       this.#abortConnect = null;
       abort?.(new Error('L1 connection closed'));
       this.#rejectPending('L1 connection closed; check receipt before resubmitting');
+      this.#notifyDisconnect(staleSocket);
     }
     if (this.connecting && this.socket?.readyState === connectingState) {
       return this.connecting;
@@ -114,8 +131,16 @@ export class RpcClient {
           abortConnect(new Error('L1 client closed'));
           return;
         }
+        const isReconnect = this.#hasOpened;
+        this.#hasOpened = true;
+        this.#openSocket = socket;
         settled = true;
         resolve();
+        if (isReconnect) {
+          for (const handler of [...this.#reconnectHandlers]) {
+            try { handler(); } catch { /* ignore */ }
+          }
+        }
       };
       socket.onerror = () => {
         clearTimeout(timeout);
@@ -126,6 +151,7 @@ export class RpcClient {
         } else if (socket.readyState === closingState || socket.readyState === closedState) {
           this.socket = null;
           this.#rejectPending('L1 connection closed; check receipt before resubmitting');
+          this.#notifyDisconnect(socket);
         }
       };
       socket.onclose = () => {
@@ -138,6 +164,7 @@ export class RpcClient {
           reject(new Error('L1 connection closed'));
         }
         this.#rejectPending('L1 connection closed; check receipt before resubmitting');
+        this.#notifyDisconnect(socket);
       };
       socket.onmessage = event => {
         if (this.socket !== socket) return;
@@ -149,7 +176,7 @@ export class RpcClient {
           this.pending.delete(message.id);
           task.resolve(message);
         } else {
-          for (const handler of this.handlers) handler(message);
+          for (const handler of [...this.handlers]) handler(message);
         }
       };
     });
@@ -173,12 +200,16 @@ export class RpcClient {
         this.socket = null;
         this.connecting = null;
         this.#rejectPending('L1 connection closed; check receipt before resubmitting');
+        this.#notifyDisconnect(socket);
       }
       throw new Error('L1 connection closed');
     }
     const id = `tn-l1-${++this.counter}`;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('L1 RPC timed out; check receipt before resubmitting')); }, timeoutMs);
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(Object.assign(new Error('L1 RPC timed out; check receipt before resubmitting'), { code: 'l1_rpc_timeout', requestId: id }));
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
         socket.send(JSON.stringify({ version: 'postfiat-local-rpc-v1', id, method, params }));
@@ -190,11 +221,14 @@ export class RpcClient {
           this.socket = null;
           this.connecting = null;
           this.#rejectPending('L1 connection closed; check receipt before resubmitting');
+          this.#notifyDisconnect(socket);
         }
       }
     });
   }
   onNotification(handler) { this.handlers.add(handler); return () => this.handlers.delete(handler); }
+  onReconnect(handler) { this.#reconnectHandlers.add(handler); return () => this.#reconnectHandlers.delete(handler); }
+  onDisconnect(handler) { this.#disconnectHandlers.add(handler); return () => this.#disconnectHandlers.delete(handler); }
   close() {
     this.closed = true;
     const socket = this.socket;
@@ -202,10 +236,13 @@ export class RpcClient {
     this.socket = null;
     this.connecting = null;
     this.#abortConnect = null;
+    this.#openSocket = null;
     abort?.(new Error('L1 client closed'));
     this.#rejectPending('L1 client closed');
     try { socket?.close?.(); } catch { /* ignore */ }
     this.handlers.clear();
+    this.#reconnectHandlers.clear();
+    this.#disconnectHandlers.clear();
   }
 }
 export function rpcResult(response) {

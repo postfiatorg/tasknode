@@ -16,6 +16,11 @@ import {
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './lib/utils.js';
 
 const APPOINT_FEE_ATOMS = 1000;
+const WALLET_SUBSCRIBE_INTERVAL_MS = 2000;
+const WALLET_SUBSCRIBE_TIMEOUT_MS = 15_000;
+const WALLET_RECONNECT_INITIAL_MS = 1000;
+const WALLET_SUBSCRIBE_RETRY_MS = 2000;
+const WALLET_RECONNECT_MAX_MS = 15_000;
 
 async function deriveEverydaySeedFromRoot(rootEntropyHex) {
   const bytes = new TextEncoder().encode(`postfiat.everyday.v1:${CHAIN_ID}:${rootEntropyHex}`);
@@ -51,6 +56,8 @@ export class L1WalletCore {
   #fastPayReadSeq = 0;
   #fastPayAppliedSeq = 0;
   #pendingBalanceSync = null;
+  #balanceSyncEpoch = 0;
+  #balanceSyncReleases = new Set();
   #appointing = null;
   #generation = 0;
   #disposed = false;
@@ -75,7 +82,10 @@ export class L1WalletCore {
     this.#lastFastPayAtoms = 0n;
     this.#fastPayReadSeq = 0;
     this.#fastPayAppliedSeq = 0;
+    for (const release of this.#balanceSyncReleases) release();
+    this.#balanceSyncReleases.clear();
     this.#pendingBalanceSync = null;
+    this.#balanceSyncEpoch += 1;
     this.#appointing = null;
     this.address = null;
     this.#rpc?.close();
@@ -92,8 +102,15 @@ export class L1WalletCore {
     const started = Date.now(), log = (globalThis.__l1Timings ||= []);
     let result;
     for (let attempt = 0; ; attempt++) {
-      try { result = await this.#rpc.call(method, params, effectiveTimeout); break; }
-      catch (error) {
+      try {
+        result = await this.#rpc.call(
+          method,
+          params,
+          effectiveTimeout,
+          () => !this.#disposed && this.isCurrent() && generation === this.#generation,
+        );
+        break;
+      } catch (error) {
         const msg = String(error?.message || error);
         log.push({ method, ms: Date.now() - started, attempt, error: msg.slice(0, 120) }); if (log.length > 80) log.shift();
         const retryDelayMs = l1ReadRetryDelayMs({ method, attempt, error, submitMethods: L1_SUBMIT_METHODS });
@@ -152,31 +169,37 @@ export class L1WalletCore {
   async getBalances() {
     this.requireUnlocked();
     const generation = this.#generation;
-    if (this.#pendingBalanceSync) {
-      await this.#pendingBalanceSync.catch(() => {});
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      while (this.#pendingBalanceSync) {
+        await this.#pendingBalanceSync;
+        this.assertCurrent(generation);
+      }
+      const syncEpoch = this.#balanceSyncEpoch;
+      const address = this.address;
+      const [pft, assets, fastpay] = await Promise.all([
+        this.call('account', { address }),
+        this.call('account_lines', { account: address }),
+        this.getFastPayBalance(),
+      ]);
       this.assertCurrent(generation);
+      if (this.#balanceSyncEpoch !== syncEpoch || this.#pendingBalanceSync) continue;
+      const pftResult = rpcResult(pft);
+      const acct = pftResult?.account || pftResult;
+      const epoch = Number(acct?.root_authority?.epoch ?? 0);
+      if (epoch >= 1) this.#keyEpoch = epoch;
+      const aggregated = aggregateFastPayBalances({
+        consensusAtoms: acct?.balance ?? 0,
+        ownedObjects: fastpay.ownedObjects,
+      });
+      return {
+        address,
+        pft: pftResult,
+        assets: rpcResult(assets),
+        ...aggregated,
+        fastpayAvailable: fastpay.fastpayAvailable,
+      };
     }
-    const address = this.address;
-    const [pft, assets, fastpay] = await Promise.all([
-      this.call('account', { address }),
-      this.call('account_lines', { account: address }),
-      this.getFastPayBalance(),
-    ]);
-    const pftResult = rpcResult(pft);
-    const acct = pftResult?.account || pftResult;
-    const epoch = Number(acct?.root_authority?.epoch ?? 0);
-    if (epoch >= 1) this.#keyEpoch = epoch;
-    const aggregated = aggregateFastPayBalances({
-      consensusAtoms: acct?.balance ?? 0,
-      ownedObjects: fastpay.ownedObjects,
-    });
-    return {
-      address,
-      pft: pftResult,
-      assets: rpcResult(assets),
-      ...aggregated,
-      fastpayAvailable: fastpay.fastpayAvailable,
-    };
+    throw new Error('Balance sync still in progress; retry shortly');
   }
   async ensureEverydayAppointed() {
     this.requireUnlocked();
@@ -274,32 +297,46 @@ export class L1WalletCore {
       keyEpoch: this.#keyEpoch,
     };
   }
-  #trackBalanceSync(syncPromise) {
+  #beginBalanceSync() {
+    this.#balanceSyncEpoch += 1;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
     const prev = this.#pendingBalanceSync;
-    const tracked = Promise.all([prev?.catch(() => {}), syncPromise]).then(() => {});
+    const tracked = prev ? Promise.all([prev, gate]).then(() => {}) : gate;
     this.#pendingBalanceSync = tracked;
-    tracked.finally(() => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      this.#balanceSyncReleases.delete(finish);
+      release();
       if (this.#pendingBalanceSync === tracked) this.#pendingBalanceSync = null;
-    });
-    return syncPromise;
+    };
+    this.#balanceSyncReleases.add(finish);
+    return finish;
   }
   async wrapToFastPay(amountAtoms) {
     const ctx = await this.#prepareEverydayContext();
-    const result = await executeWrapToFastPay({ ...ctx, amountAtoms });
-    this.assertCurrent(ctx.generation);
-    let accountSynced = true;
-    if (Number.isSafeInteger(result?.sequence) && result.sequence >= 1) {
-      accountSynced = await this.#trackBalanceSync(waitForAccountSync({
-        call: ctx.call,
-        address: ctx.address,
-        predicate: account => Number(account?.sequence ?? 0) >= result.sequence,
-        timeoutMs: 6_000,
-        intervalMs: 500,
-        assertCurrent: () => this.assertCurrent(ctx.generation),
-      }));
+    const finishSync = this.#beginBalanceSync();
+    try {
+      const result = await executeWrapToFastPay({ ...ctx, amountAtoms });
+      this.assertCurrent(ctx.generation);
+      let accountSynced = true;
+      if (Number.isSafeInteger(result?.sequence) && result.sequence >= 1) {
+        accountSynced = await waitForAccountSync({
+          call: ctx.call,
+          address: ctx.address,
+          predicate: account => Number(account?.sequence ?? 0) >= result.sequence,
+          timeoutMs: 6_000,
+          intervalMs: 500,
+          assertCurrent: () => this.assertCurrent(ctx.generation),
+        });
+      }
+      this.assertCurrent(ctx.generation);
+      return { ...result, accountSynced };
+    } finally {
+      finishSync();
     }
-    this.assertCurrent(ctx.generation);
-    return { ...result, accountSynced };
   }
   async sendFastPay({ to = '', recipientPubkeyHex = '', amountAtoms, memo = null }) {
     const ctx = await this.#prepareEverydayContext();
@@ -335,40 +372,218 @@ export class L1WalletCore {
         preBalance = null;
       }
     }
-    const result = await executeUnwrapFromFastPay({ ...ctx, toAddress: targetAddress, amountAtoms, ownedObjects });
-    this.assertCurrent(ctx.generation);
-    let accountSynced = true;
-    if (preBalance !== null) {
-      const expectedCredit = typeof result?.amountAtoms === 'bigint' && result.amountAtoms > 0n
-        ? result.amountAtoms
-        : 1n;
-      const targetBalance = preBalance + expectedCredit;
-      accountSynced = await this.#trackBalanceSync(waitForAccountSync({
-        call: ctx.call,
-        address: targetAddress,
-        predicate: account => {
-          try { return BigInt(account?.balance ?? 0) >= targetBalance; }
-          catch { return false; }
-        },
-        timeoutMs: 4_000,
-        intervalMs: 500,
-        assertCurrent: () => this.assertCurrent(ctx.generation),
-      }));
+    const finishSync = isSelfUnwrap ? this.#beginBalanceSync() : () => {};
+    try {
+      const result = await executeUnwrapFromFastPay({ ...ctx, toAddress: targetAddress, amountAtoms, ownedObjects });
+      this.assertCurrent(ctx.generation);
+      let accountSynced = true;
+      if (preBalance !== null) {
+        const expectedCredit = typeof result?.amountAtoms === 'bigint' && result.amountAtoms > 0n
+          ? result.amountAtoms
+          : 1n;
+        const targetBalance = preBalance + expectedCredit;
+        accountSynced = await waitForAccountSync({
+          call: ctx.call,
+          address: targetAddress,
+          predicate: account => {
+            try { return BigInt(account?.balance ?? 0) >= targetBalance; }
+            catch { return false; }
+          },
+          timeoutMs: 4_000,
+          intervalMs: 500,
+          assertCurrent: () => this.assertCurrent(ctx.generation),
+        });
+      }
+      this.assertCurrent(ctx.generation);
+      return { ...result, accountSynced };
+    } finally {
+      finishSync();
     }
-    this.assertCurrent(ctx.generation);
-    return { ...result, accountSynced };
   }
-  async subscribe(handler) {
+  #trackLateSubscribeTimeout(rpc, generation, requestId) {
+    if (!rpc || !requestId || !rpc.isOpen) return;
+    const targetSocket = rpc.socket;
+    let offLate = () => {};
+    let offDrop = () => {};
+    const detach = () => { offLate(); offDrop(); };
+    offLate = rpc.onNotification(event => {
+      if (event?.id !== requestId) return;
+      detach();
+      const subId = event?.ok === true ? event.result?.subscription_id : null;
+      if (subId && generation === this.#generation && this.#rpc === rpc && rpc.isOpen && rpc.socket === targetSocket) {
+        void rpc.call(
+          'wallet_unsubscribe',
+          { subscription_id: subId },
+          10_000,
+          () => generation === this.#generation && this.#rpc === rpc && rpc.socket === targetSocket && rpc.isOpen,
+        ).catch(() => {});
+      }
+    });
+    offDrop = rpc.onDisconnect(() => { detach(); });
+  }
+  async subscribe(handler, {
+    reconnectBaseMs = WALLET_RECONNECT_INITIAL_MS,
+    retryBaseMs = WALLET_SUBSCRIBE_RETRY_MS,
+    subscribeTimeoutMs = WALLET_SUBSCRIBE_TIMEOUT_MS,
+  } = {}) {
     this.requireUnlocked();
     const generation = this.#generation;
-    const response = rpcResult(await this.call('wallet_subscribe', { address: this.address, include_assets: true, interval_ms: 10000 }));
+    const ownerPublicKeyHex = typeof this.#everydayPublicKeyHex === 'string'
+      ? this.#everydayPublicKeyHex.trim()
+      : '';
+    const params = {
+      address: this.address,
+      ...(ownerPublicKeyHex ? { owner_public_key_hex: ownerPublicKeyHex } : {}),
+      include_assets: true,
+      interval_ms: WALLET_SUBSCRIBE_INTERVAL_MS,
+    };
+    this.#rpc ||= new RpcClient();
+    const rpc = this.#rpc;
+    const initialGuard = () => this.unlocked && generation === this.#generation && this.#rpc === rpc;
+    let response;
+    try {
+      response = rpcResult(await rpc.call('wallet_subscribe', params, subscribeTimeoutMs, initialGuard));
+    } catch (error) {
+      if (error?.requestId) this.#trackLateSubscribeTimeout(rpc, generation, error.requestId);
+      throw error;
+    }
     if (!response.subscription_id) throw new Error('Wallet subscription unavailable');
-    this.assertCurrent(generation);
-    const off = this.#rpc.onNotification(event => {
-      if (!this.unlocked || generation !== this.#generation) return;
-      if (event.method === 'wallet_update' && event.params?.subscription_id === response.subscription_id) handler(event.params.snapshot);
+    const initialSocket = rpc.socket;
+    if (!this.unlocked || generation !== this.#generation || this.#rpc !== rpc) {
+      if (generation === this.#generation && this.#rpc === rpc && rpc.isOpen && rpc.socket === initialSocket) {
+        void rpc.call(
+          'wallet_unsubscribe',
+          { subscription_id: response.subscription_id },
+          10_000,
+          () => generation === this.#generation && this.#rpc === rpc && rpc.socket === initialSocket && rpc.isOpen,
+        ).catch(() => {});
+      }
+      this.assertCurrent(generation);
+      throw new Error('Unlock your L1 wallet');
+    }
+    let active = true;
+    let currentSubscriptionId = response.subscription_id;
+    let currentSocket = initialSocket;
+    let resubscribeSeq = 0;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let retryTimer = null;
+    let retryAttempt = 0;
+    const clearTimers = () => {
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    };
+    const isCurrentSubscription = () => (
+      active && this.unlocked && generation === this.#generation && this.#rpc === rpc
+    );
+    const sendUnsubscribe = (subscriptionId, targetSocket) => {
+      if (!subscriptionId || generation !== this.#generation || this.#rpc !== rpc || !rpc.isOpen || rpc.socket !== targetSocket) return;
+      void rpc.call(
+        'wallet_unsubscribe',
+        { subscription_id: subscriptionId },
+        10_000,
+        () => generation === this.#generation && this.#rpc === rpc && rpc.socket === targetSocket && rpc.isOpen,
+      ).catch(() => {});
+    };
+    let offNotification = () => {};
+    let offReconnect = () => {};
+    let offDisconnect = () => {};
+    const cleanup = () => {
+      if (!active) return;
+      active = false;
+      resubscribeSeq += 1;
+      clearTimers();
+      const subscriptionId = currentSubscriptionId;
+      const targetSocket = currentSocket;
+      currentSubscriptionId = null;
+      currentSocket = null;
+      offNotification();
+      offReconnect();
+      offDisconnect();
+      sendUnsubscribe(subscriptionId, targetSocket);
+    };
+    const scheduleReconnect = () => {
+      if (!isCurrentSubscription() || rpc.isOpen || rpc.connecting || reconnectTimer) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const delay = Math.min(WALLET_RECONNECT_MAX_MS, reconnectBaseMs * (2 ** Math.min(reconnectAttempt, 4)));
+      reconnectAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!isCurrentSubscription() || rpc.isOpen || rpc.connecting) return;
+        rpc.connect().catch(() => {
+          if (isCurrentSubscription() && !rpc.isOpen) scheduleReconnect();
+        });
+      }, delay);
+    };
+    const scheduleResubscribeRetry = targetSocket => {
+      if (!isCurrentSubscription() || !rpc.isOpen || rpc.socket !== targetSocket || retryTimer) return;
+      const delay = Math.min(WALLET_RECONNECT_MAX_MS, retryBaseMs * (2 ** Math.min(retryAttempt, 4)));
+      retryAttempt += 1;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!isCurrentSubscription() || !rpc.isOpen || rpc.socket !== targetSocket) return;
+        void resubscribe();
+      }, delay);
+    };
+    const resubscribe = async () => {
+      if (!isCurrentSubscription()) { cleanup(); return; }
+      const targetSocket = rpc.socket;
+      if (!targetSocket || !rpc.isOpen) return;
+      clearTimers();
+      reconnectAttempt = 0;
+      const seq = ++resubscribeSeq;
+      currentSubscriptionId = null;
+      currentSocket = null;
+      try {
+        const next = rpcResult(await rpc.call(
+          'wallet_subscribe',
+          params,
+          subscribeTimeoutMs,
+          () => isCurrentSubscription() && rpc.socket === targetSocket && rpc.isOpen,
+        ));
+        if (!isCurrentSubscription() || seq !== resubscribeSeq || rpc.socket !== targetSocket) {
+          if (next?.subscription_id) sendUnsubscribe(next.subscription_id, targetSocket);
+          if (!isCurrentSubscription()) cleanup();
+          return;
+        }
+        if (next?.subscription_id) {
+          currentSubscriptionId = next.subscription_id;
+          currentSocket = targetSocket;
+          retryAttempt = 0;
+        } else {
+          scheduleResubscribeRetry(targetSocket);
+        }
+      } catch (error) {
+        if (error?.requestId) this.#trackLateSubscribeTimeout(rpc, generation, error.requestId);
+        if (!isCurrentSubscription()) { cleanup(); return; }
+        if (seq !== resubscribeSeq) return;
+        if (isL1UnsupportedMethodError(error)) return;
+        if (rpc.isOpen && rpc.socket === targetSocket) {
+          scheduleResubscribeRetry(targetSocket);
+        } else {
+          scheduleReconnect();
+        }
+      }
+    };
+    offNotification = rpc.onNotification(event => {
+      if (!isCurrentSubscription()) { cleanup(); return; }
+      if (event?.method === 'wallet_update' && currentSubscriptionId && event.params?.subscription_id === currentSubscriptionId) {
+        handler(event.params.snapshot);
+      }
     });
-    return () => { off(); if (this.unlocked && generation === this.#generation) void this.call('wallet_unsubscribe', { subscription_id: response.subscription_id }).catch(() => {}); };
+    offReconnect = rpc.onReconnect(() => {
+      if (!isCurrentSubscription()) { cleanup(); return; }
+      retryAttempt = 0;
+      void resubscribe();
+    });
+    offDisconnect = rpc.onDisconnect(() => {
+      currentSubscriptionId = null;
+      currentSocket = null;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      if (!isCurrentSubscription()) { cleanup(); return; }
+      scheduleReconnect();
+    });
+    return cleanup;
   }
   async create(passphrase, seed = null) {
     const generation = this.#generation;
