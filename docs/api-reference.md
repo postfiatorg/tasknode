@@ -72,6 +72,8 @@ resource membership, or other context beyond a generic identity class.
 | `auth_logout_all` | `/api/auth/logout-all` | `POST` | `optional` | strict JSON ≤ 1024 bytes | 10 / 600s |
 | `account_password_status` | `/api/account/password` | `GET` | `session` | — | — |
 | `account_network_mode` | `/api/account/network-mode` | `GET` `PUT` | `session` | strict JSON ≤ 4096 bytes | 60 / 600s |
+| `account_l1_wallet_challenge` | `/api/account/l1-wallet/challenge` | `POST` | `session` | strict JSON ≤ 4096 bytes | 30 / 600s |
+| `account_l1_wallet_link` | `/api/account/l1-wallet/link` | `POST` | `session` | strict JSON ≤ 65536 bytes | 30 / 600s |
 | `account_history_port_status` | `/api/account/history-port/status` | `GET` | `session` | — | 120 / 600s |
 | `account_history_port_run` | `/api/account/history-port/run` | `POST` | `session` | strict JSON ≤ 8388608 bytes | 15 / 600s |
 | `account_history_port_confirm_anchor` | `/api/account/history-port/confirm-anchor` | `POST` | `session` | strict JSON ≤ 8192 bytes | 30 / 600s |
@@ -93,6 +95,7 @@ resource membership, or other context beyond a generic identity class.
 | `terminal_auth_session` | `/api/auth/terminal/session` | `GET` | `none` | — | 120 / 600s |
 | `terminal_auth_revoke` | `/api/auth/terminal/revoke` | `POST` | `bearer` | strict JSON ≤ 1024 bytes | — |
 | `terminal_tasknode_status` | `/api/terminal/tasknode/status` | `GET` | `bearer` | — | — |
+| `terminal_tasknode_network_mode` | `/api/terminal/tasknode/network-mode` | `GET` `PUT` | `bearer` | strict JSON ≤ 4096 bytes | 60 / 600s |
 | `terminal_tasknode_tasks` | `/api/terminal/tasknode/tasks` | `GET` | `bearer` | — | — |
 | `terminal_tasknode_requests` | `/api/terminal/tasknode/requests` | `GET` `POST` | `bearer` | strict JSON ≤ 65536 bytes | 30 / 60s |
 | `terminal_tasknode_context` | `/api/terminal/tasknode/context` | `GET` `POST` `PATCH` | `bearer` | strict JSON ≤ 262144 bytes | — |
@@ -253,4 +256,4 @@ resource membership, or other context beyond a generic identity class.
 | `usage_admin_credit` | `/api/usage/credit/admin` | `POST` | `admin_bearer` | strict JSON ≤ 4096 bytes | 20 / 600s |
 | `usage_ledger` | `/api/usage/ledger` | `GET` | `session` | — | — |
 
-Total: **227 route policies** and **8 authentication modes**.
+Total: **230 route policies** and **8 authentication modes**.

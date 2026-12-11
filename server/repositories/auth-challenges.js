@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { buildL1WalletLinkChallengeMessage } from "../../shared/l1-message-protocol.js";
 import { databaseEnabled, query, transaction } from "../db/pool.js";
 import {
   consumeEmailChallenge as consumeRuntimeEmailChallenge,
@@ -27,6 +28,7 @@ function payload(row) {
 }
 
 const runtimeAddAccountIntents = new Map();
+const runtimeL1WalletLinkChallenges = new Map();
 
 function walletLoginChallengeCap() {
   const parsed = Number(process.env.TASKNODE_WALLET_LOGIN_CHALLENGE_CAP || 3000);
@@ -342,6 +344,139 @@ export async function consumeWalletLoginChallenge({ challengeId = "", address = 
       return { ok: false, status: 400, error: "invalid_or_expired_challenge" };
     }
     return { ok: true, challenge: { id: challengeId, ...value, expiresAt, message: walletLoginChallengeMessage({ address: value.address, challengeId, issuedAt: value.issuedAt, expiresAt }) } };
+  });
+}
+
+export async function createL1WalletLinkChallenge({
+  accountId = "",
+  l1Address = "",
+  chainId = "postfiat-testnet-1",
+  keyEpoch = 0,
+  xwingKeyId = "",
+  expiresInSeconds = 300,
+} = {}) {
+  const cleanAccount = String(accountId || "").trim();
+  const cleanAddress = String(l1Address || "").trim().toLowerCase();
+  const cleanChain = String(chainId || "postfiat-testnet-1").trim() || "postfiat-testnet-1";
+  const cleanEpoch = Number(keyEpoch || 0);
+  const cleanXwingKeyId = String(xwingKeyId || "").trim().toLowerCase();
+  if (!cleanAccount) return { ok: false, status: 401, error: "l1_wallet_login_required" };
+  if (!cleanAddress) return { ok: false, status: 400, error: "option_d_l1_address_invalid" };
+  if (!Number.isInteger(cleanEpoch) || cleanEpoch < 1) return { ok: false, status: 400, error: "option_d_key_epoch_invalid" };
+  if (!/^[0-9a-f]{64}$/.test(cleanXwingKeyId)) return { ok: false, status: 400, error: "option_d_xwing_key_id_invalid" };
+  const id = randomUUID();
+  const issuedAt = new Date().toISOString();
+  const ttlMs = Math.min(Math.max(Number(expiresInSeconds) || 300, 30), 600) * 1000;
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+  const value = {
+    accountId: cleanAccount,
+    l1Address: cleanAddress,
+    chainId: cleanChain,
+    keyEpoch: cleanEpoch,
+    xwingKeyId: cleanXwingKeyId,
+    purpose: "l1_wallet_link",
+    issuedAt,
+  };
+  const message = buildL1WalletLinkChallengeMessage({
+    accountId: cleanAccount,
+    l1Address: cleanAddress,
+    chainId: cleanChain,
+    challengeId: id,
+    issuedAt,
+    expiresAt,
+    keyEpoch: cleanEpoch,
+    xwingKeyId: cleanXwingKeyId,
+  });
+  if (!databaseEnabled()) {
+    const nowMs = Date.now();
+    for (const [key, item] of runtimeL1WalletLinkChallenges.entries()) {
+      if ((Date.parse(item.expiresAt || "") || 0) <= nowMs) runtimeL1WalletLinkChallenges.delete(key);
+    }
+    const entry = { id, ...value, expiresAt, message };
+    runtimeL1WalletLinkChallenges.set(id, entry);
+    if (runtimeL1WalletLinkChallenges.size > 5000) {
+      runtimeL1WalletLinkChallenges.delete(runtimeL1WalletLinkChallenges.keys().next().value);
+    }
+    return { ok: true, challenge: { ...entry } };
+  }
+  await query(
+    `INSERT INTO auth_challenges (challenge_hash, kind, subject_key, payload_json, max_attempts, created_at, expires_at)
+     VALUES ($1, 'l1_wallet_link', $2, $3::jsonb, 1, $4, $5)`,
+    [challengeHash(id), cleanAccount, JSON.stringify(value), issuedAt, expiresAt]
+  );
+  return { ok: true, challenge: { id, ...value, expiresAt, message } };
+}
+
+export async function consumeL1WalletLinkChallenge({
+  accountId = "",
+  challengeId = "",
+  l1Address = "",
+  chainId = "postfiat-testnet-1",
+  keyEpoch = 0,
+  xwingKeyId = "",
+} = {}) {
+  const cleanAccount = String(accountId || "").trim();
+  const cleanId = String(challengeId || "").trim();
+  const cleanAddress = String(l1Address || "").trim().toLowerCase();
+  const cleanChain = String(chainId || "postfiat-testnet-1").trim() || "postfiat-testnet-1";
+  const cleanEpoch = Number(keyEpoch || 0);
+  const cleanXwingKeyId = String(xwingKeyId || "").trim().toLowerCase();
+  if (!cleanId) return { ok: false, status: 400, error: "l1_wallet_challenge_invalid" };
+  const matchesBindings = (value) => (
+    value.l1Address === cleanAddress
+    && value.chainId === cleanChain
+    && Number.isInteger(Number(value.keyEpoch))
+    && Number(value.keyEpoch) === cleanEpoch
+    && typeof value.xwingKeyId === "string"
+    && value.xwingKeyId.length === 64
+    && value.xwingKeyId === cleanXwingKeyId
+  );
+  if (!databaseEnabled()) {
+    const entry = runtimeL1WalletLinkChallenges.get(cleanId);
+    if (!entry) return { ok: false, status: 400, error: "l1_wallet_challenge_invalid" };
+    if (entry.accountId !== cleanAccount) return { ok: false, status: 400, error: "l1_wallet_challenge_mismatch" };
+    if (Date.parse(entry.expiresAt || "") <= Date.now()) {
+      runtimeL1WalletLinkChallenges.delete(cleanId);
+      return { ok: false, status: 400, error: "l1_wallet_challenge_expired" };
+    }
+    if (!matchesBindings(entry)) {
+      return { ok: false, status: 400, error: "l1_wallet_challenge_mismatch" };
+    }
+    runtimeL1WalletLinkChallenges.delete(cleanId);
+    return { ok: true, challenge: { ...entry } };
+  }
+  return transaction(async (client) => {
+    const result = await client.query(
+      `SELECT payload_json, expires_at FROM auth_challenges
+        WHERE challenge_hash = $1 AND kind = 'l1_wallet_link' AND consumed_at IS NULL
+        FOR UPDATE`,
+      [challengeHash(cleanId)]
+    );
+    const row = result.rows[0];
+    if (!row) return { ok: false, status: 400, error: "l1_wallet_challenge_invalid" };
+    const value = payload(row);
+    if (value.accountId !== cleanAccount) {
+      return { ok: false, status: 400, error: "l1_wallet_challenge_mismatch" };
+    }
+    if (Date.parse(row.expires_at) <= Date.now()) {
+      return { ok: false, status: 400, error: "l1_wallet_challenge_expired" };
+    }
+    if (!matchesBindings(value)) {
+      return { ok: false, status: 400, error: "l1_wallet_challenge_mismatch" };
+    }
+    await client.query("UPDATE auth_challenges SET consumed_at = now() WHERE challenge_hash = $1", [challengeHash(cleanId)]);
+    const expiresAt = new Date(row.expires_at).toISOString();
+    const message = buildL1WalletLinkChallengeMessage({
+      accountId: value.accountId,
+      l1Address: value.l1Address,
+      chainId: value.chainId,
+      challengeId: cleanId,
+      issuedAt: value.issuedAt,
+      expiresAt,
+      keyEpoch: value.keyEpoch || 0,
+      xwingKeyId: value.xwingKeyId || "",
+    });
+    return { ok: true, challenge: { id: cleanId, ...value, expiresAt, message } };
   });
 }
 

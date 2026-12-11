@@ -46,7 +46,7 @@ function AssetRow({ code, name, sub, atoms, value, note, loading, href }) {
   </Row>;
 }
 
-export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
+export default function WalletHome({ client, gallery, onNavigate = () => {}, onL1WalletLinked = null }) {
   const [balanceState, setBalanceState] = useState(null);
   const [errorState, setErrorState] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -162,6 +162,9 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
   const [starter, setStarter] = useState('');
   const [appointState, setAppointState] = useState('');
   const [appointError, setAppointError] = useState('');
+  const [linkStatus, setLinkStatus] = useState({ key: '', state: '', error: '' });
+  const linkAttemptedKeyRef = useRef('');
+  const linkSeqRef = useRef(0);
   const pftAccount = balances?.pft?.account || balances?.pft;
   const pftBalance = BigInt(pftAccount?.balance ?? 0);
   const keyEpoch = Number(pftAccount?.root_authority?.epoch ?? 0);
@@ -207,6 +210,37 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
     return () => { active = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsAppoint, client.address]);
+  // Once the Option D wallet is unlocked and everyday key is appointed (epoch >= 1),
+  // automatically link it to the user's Task Node account (idempotent; skips if already linked).
+  const isOptionD = /^pf[0-9a-f]{64}$/.test(client.address || '');
+  const linkKey = client.unlocked && isOptionD && keyEpoch >= 1 ? `${client.accountId || ''}:${client.address}:${keyEpoch}` : '';
+  const runAccountLink = useCallback(async ({ force = false } = {}) => {
+    if (!linkKey || typeof client.linkL1WalletToAccount !== 'function') return;
+    const seq = ++linkSeqRef.current;
+    const targetAccountId = client.accountId || '';
+    setLinkStatus({ key: linkKey, state: 'linking', error: '' });
+    try {
+      const res = await client.linkL1WalletToAccount({ force, observedKeyEpoch: keyEpoch });
+      if (res?.ok) {
+        if (mountedRef.current && seq === linkSeqRef.current) setLinkStatus({ key: linkKey, state: 'linked', error: '' });
+        if (targetAccountId === (client.accountId || '')) onL1WalletLinked?.();
+      } else if (mountedRef.current && seq === linkSeqRef.current) {
+        setLinkStatus({ key: linkKey, state: '', error: '' });
+      }
+    } catch (failure) {
+      if (!mountedRef.current || seq !== linkSeqRef.current) return;
+      setLinkStatus({ key: linkKey, state: 'failed', error: failure?.message || 'Could not link L1 wallet.' });
+    }
+  }, [client, keyEpoch, linkKey, onL1WalletLinked]);
+  useEffect(() => {
+    if (!linkKey) return undefined;
+    if (linkAttemptedKeyRef.current === linkKey) return undefined;
+    linkAttemptedKeyRef.current = linkKey;
+    void runAccountLink();
+    return () => { linkSeqRef.current += 1; };
+  }, [linkKey, runAccountLink]);
+  const activeLinkState = linkStatus.key === linkKey ? linkStatus.state : '';
+  const activeLinkError = linkStatus.key === linkKey ? linkStatus.error : '';
   if (!client.unlocked) return <p>Unlock your L1 wallet to see balances.</p>;
   const account = balances?.pft?.account || balances?.pft;
   const lines = Array.isArray(balances?.assets) ? balances.assets : balances?.assets?.lines || [];
@@ -253,6 +287,8 @@ export default function WalletHome({ client, gallery, onNavigate = () => {} }) {
         {appointState === 'appointing' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Activating post-quantum everyday key">Signing SLH-DSA root appointment for your ML-DSA-87 everyday key…</Notice></div>}
         {appointState === 'appointed' && <div style={{ marginBottom: 16 }}><Notice tone="success" title="Post-quantum wallet active">Your ML-DSA-87 everyday key is appointed (epoch {Math.max(1, keyEpoch)}) and ready to transact.</Notice></div>}
         {appointState === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Everyday key activation pending" action={<button type="button" className="l1-btn is-sm" onClick={() => { setAppointState('appointing'); setAppointError(''); client.ensureEverydayAppointed?.().then(() => { setAppointState('appointed'); void refresh(); }).catch(e => { setAppointState('failed'); setAppointError(e?.message || ''); }); }}>Retry activation</button>}>{appointError || 'Click retry to finish activating your everyday key.'}</Notice></div>}
+        {activeLinkState === 'linking' && <div style={{ marginBottom: 16 }}><Notice tone="info" title="Linking wallet to your Task Node account">Verifying your Option D everyday key and X-Wing encryption binding…</Notice></div>}
+        {activeLinkState === 'failed' && <div style={{ marginBottom: 16 }}><Notice tone="warning" title="Account wallet link pending" action={<button type="button" className="l1-btn is-sm" onClick={() => { void runAccountLink({ force: true }); }}>Retry link</button>}>{activeLinkError || 'Retry to enable FastPay task rewards, CLI access, and history porting.'}</Notice></div>}
         <div className="l1-assets" aria-label="Balances">
           <AssetRow code="PFT" name="Post Fiat" sub={BigInt(balances?.fastpayAtoms ?? 0n) > 0n ? 'Unified · FastPay + L1' : 'L1 consensus · pays fees'} atoms={balances?.totalPftAtoms ?? account?.balance} loading={loading} />
           <AssetRow code="PFUSDC" name="USDC on Post Fiat" sub="1:1" atoms={held.pfusdc} loading={loading} value={coins ? (pfusdcValue ?? 0n) : undefined} />

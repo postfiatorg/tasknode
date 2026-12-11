@@ -90,15 +90,17 @@ async function requireSessionTask({ payload = {}, session = null, env = process.
   const walletRes = await resolveTaskLifecycleWallet({
     accountId: session.accountId,
     env,
+    expectedNetworkMode: deps.expectedNetworkMode || "",
+    expectedWalletAddress: deps.expectedWalletAddress || "",
     ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
     ...(deps.getLinkedL1WalletFn ? { getLinkedL1WalletFn: deps.getLinkedL1WalletFn } : {}),
     ...(deps.getLinkedWalletFn ? { getLinkedWalletFn: deps.getLinkedWalletFn } : {}),
   });
   if (!walletRes.ok) {
-    if (walletRes.isL1) {
+    if (walletRes.isL1 || walletRes.errorCode === "network_mode_changed" || walletRes.errorCode === "wallet_changed") {
       return {
         error: submissionResponse({
-          status: 409,
+          status: walletRes.status || 409,
           error: walletRes.errorCode || "task_l1_wallet_required",
           message: walletRes.message,
           actionRequired: walletRes.actionRequired,

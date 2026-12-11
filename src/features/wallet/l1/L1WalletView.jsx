@@ -94,7 +94,7 @@ function Gate({ exists, busy, passphrase, setPassphrase, seed, setSeed, openWall
   </>;
 }
 
-export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacyWallet = null }) {
+export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacyWallet = null, onL1WalletLinked = null }) {
   const profileRoute = useProfileLocation();
   const [tab, setTab] = useState("Home");
   const [selectedCoin, setSelectedCoin] = useState(null);
@@ -165,6 +165,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
     getBalances: () => core.getBalances(),
     getFastPayBalance: () => core.getFastPayBalance(),
     ensureEverydayAppointed: () => core.ensureEverydayAppointed(),
+    linkL1WalletToAccount: opts => core.linkL1WalletToAccount(opts),
     wrapToFastPay: amountAtoms => core.wrapToFastPay(amountAtoms),
     sendFastPay: params => core.sendFastPay(params),
     mergeFastPay: () => core.mergeFastPay(),
@@ -211,7 +212,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
           <option value="">Choose a NAVCoin</option>{gallery.coins?.map(coin => <option key={coin.asset_id} value={coin.asset_id}>{coin.name}{coin.retired ? ' · Retired' : ''}</option>)}
         </select></label>}
         {['Market', 'Redeem'].includes(tab) && gallery.error && <Notice title="NAVCoin list could not refresh">Previously loaded coin details are shown. Each transaction checks the chain again before signing.</Notice>}
-        {['Market', 'Redeem', 'Issuer'].includes(tab) && (!assetConfig || (tab === 'Market' && !assetConfig.capabilities?.book.available && !assetConfig.capabilities?.create.available) || (tab === 'Redeem' && !assetConfig.capabilities?.cash_in.available)) ? <Card><Notice title={assetConfig ? `${symbol} · View only` : 'Choose a NAVCoin'}>{assetConfig ? (tab === 'Redeem' ? assetConfig.capabilities?.cash_in.reason : assetConfig.capabilities?.book.reason) : 'Pick a coin above or explore the NAVCoin gallery.'}</Notice><button className="l1-link" onClick={() => onNavigate('Gallery', assetConfig)}>View NAVCoin page</button>{gallery.error && <Notice>{gallery.error}</Notice>}</Card> : Tab && <Suspense fallback={<p className="l1-status-line"><Spinner />Loading…</p>}><Tab key={assetConfig?.asset_id || "none"} client={client} gallery={gallery} marketConfig={assetConfig} assetConfig={assetConfig} onNavigate={onNavigate} selectedCoin={selectedCoin} onSelectCoin={slug => { setSelectedCoin(slug); const coin = gallery.coins?.find(c => c.slug === slug); if (coin) setSelectedAssetId(coin.asset_id); }} /></Suspense>}
+        {['Market', 'Redeem', 'Issuer'].includes(tab) && (!assetConfig || (tab === 'Market' && !assetConfig.capabilities?.book.available && !assetConfig.capabilities?.create.available) || (tab === 'Redeem' && !assetConfig.capabilities?.cash_in.available)) ? <Card><Notice title={assetConfig ? `${symbol} · View only` : 'Choose a NAVCoin'}>{assetConfig ? (tab === 'Redeem' ? assetConfig.capabilities?.cash_in.reason : assetConfig.capabilities?.book.reason) : 'Pick a coin above or explore the NAVCoin gallery.'}</Notice><button className="l1-link" onClick={() => onNavigate('Gallery', assetConfig)}>View NAVCoin page</button>{gallery.error && <Notice>{gallery.error}</Notice>}</Card> : Tab && <Suspense fallback={<p className="l1-status-line"><Spinner />Loading…</p>}><Tab key={assetConfig?.asset_id || "none"} client={client} gallery={gallery} marketConfig={assetConfig} assetConfig={assetConfig} onNavigate={onNavigate} onL1WalletLinked={onL1WalletLinked} selectedCoin={selectedCoin} onSelectCoin={slug => { setSelectedCoin(slug); const coin = gallery.coins?.find(c => c.slug === slug); if (coin) setSelectedAssetId(coin.asset_id); }} /></Suspense>}
       </div>
     </>}
   </div></div></L1WalletContext.Provider>;

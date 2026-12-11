@@ -14,6 +14,7 @@ import { authStart } from "./product-contracts.js";
 import { getLinkedProviderForAccount } from "./repositories/accounts.js";
 import { getAccountIdentityProfile } from "./repositories/account-profiles.js";
 import { getLinkedWallet } from "./repositories/account-wallets.js";
+import { getAccountNetworkModeSnapshot, LEGACY_CHAIN_ID, NETWORK_MODES } from "./l1/account-network-mode.js";
 import {
   completeTerminalAuthRequest,
   consumeTerminalAuthRequestSession,
@@ -42,35 +43,62 @@ export function connectCommand(origin) {
 
 // --- identity ---------------------------------------------------------------
 
-const identityCache = new Map();
+const profileIdentityCache = new Map();
 const shortWallet = (address = "") => (address.length > 10 ? `${address.slice(0, 4)}…${address.slice(-4)}` : address);
 
+export function clearAgentAccountIdentityCache(accountId = "") {
+  if (accountId) profileIdentityCache.delete(String(accountId));
+  else profileIdentityCache.clear();
+}
+
 export async function agentAccountIdentity({ accountId = "", githubUsername = "" } = {}) {
-  const cached = identityCache.get(accountId);
-  if (cached && Date.now() - cached.at < 60_000) return cached.identity;
-  const [profile, wallet, github] = await Promise.all([
-    getAccountIdentityProfile({ accountId }).catch(() => null),
-    getLinkedWallet({ accountId }).catch(() => ({})),
-    getLinkedProviderForAccount({ accountId, provider: "github" }).catch(() => null),
+  const cachedProfile = profileIdentityCache.get(accountId);
+  const profileFresh = cachedProfile && Date.now() - cachedProfile.at < 60_000;
+  const [profile, github, networkResult] = await Promise.all([
+    profileFresh ? Promise.resolve(cachedProfile.profile) : getAccountIdentityProfile({ accountId }).catch(() => null),
+    profileFresh ? Promise.resolve(cachedProfile.github) : getLinkedProviderForAccount({ accountId, provider: "github" }).catch(() => null),
+    getAccountNetworkModeSnapshot(accountId, { throwOnWalletError: true, skipL1WalletWhenLegacy: true }).then((snapshot) => ({ ok: true, snapshot }), () => ({ ok: false, snapshot: null })),
   ]);
+  if (!profileFresh) {
+    profileIdentityCache.set(accountId, { profile, github, at: Date.now() });
+    if (profileIdentityCache.size > 2000) profileIdentityCache.delete(profileIdentityCache.keys().next().value);
+  }
   const githubName = github?.username || githubUsername || "";
   const handle = safe(profile?.hiveHandle || "", 80);
-  const identity = {
+  let activeWalletAddress = "";
+  let networkMode;
+  let chainId;
+  if (networkResult.ok && networkResult.snapshot) {
+    const isL1 = networkResult.snapshot.mode === NETWORK_MODES.L1_TESTNET_1;
+    networkMode = isL1 ? NETWORK_MODES.L1_TESTNET_1 : NETWORK_MODES.LEGACY;
+    chainId = isL1 ? (networkResult.snapshot.chainId || networkResult.snapshot.l1ChainId || "postfiat-testnet-1") : LEGACY_CHAIN_ID;
+    if (isL1) {
+      activeWalletAddress = networkResult.snapshot.l1WalletLinked && networkResult.snapshot.l1Address
+        ? String(networkResult.snapshot.l1Address)
+        : "";
+    } else {
+      const wallet = await getLinkedWallet({ accountId }).catch(() => ({}));
+      activeWalletAddress = wallet?.status === "linked" ? String(wallet.address || "") : "";
+    }
+  }
+  return {
     accountId,
     handle,
     displayName: safe(profile?.publicDisplayName || (handle ? `@${handle}` : githubName), 80),
     github: githubName,
-    walletShort: wallet?.status === "linked" ? shortWallet(String(wallet.address || "")) : "",
+    walletShort: activeWalletAddress ? shortWallet(activeWalletAddress) : "",
+    ...(networkMode ? { networkMode } : {}),
+    ...(chainId ? { chainId } : {}),
   };
-  identityCache.set(accountId, { identity, at: Date.now() });
-  if (identityCache.size > 2000) identityCache.delete(identityCache.keys().next().value);
-  return identity;
 }
 
 export const identityName = (identity = {}) => identity.handle || identity.github || identity.displayName || "this Task Node account";
 
 export function identitySentence(identity = {}) {
-  const details = [identity.github && `GitHub ${identity.github}`, identity.walletShort && `wallet ${identity.walletShort}`].filter(Boolean).join(", ");
+  const walletLabel = identity.walletShort
+    ? `wallet ${identity.walletShort}${identity.networkMode === NETWORK_MODES.L1_TESTNET_1 && identity.chainId ? ` (${identity.chainId})` : ""}`
+    : "";
+  const details = [identity.github && `GitHub ${identity.github}`, walletLabel].filter(Boolean).join(", ");
   return `Connected as ${identityName(identity)}${details ? ` (${details})` : ""}.`;
 }
 

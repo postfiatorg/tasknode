@@ -8,6 +8,7 @@ export default function PrimaryWalletView({
   l1Enabled,
   l1AccountId,
   isAccountCurrent,
+  onL1WalletLinked = null,
   legacyProps,
 }) {
   const [showLegacy, setShowLegacy] = useState(false);
@@ -47,6 +48,7 @@ export default function PrimaryWalletView({
         accountId={l1AccountId}
         isAccountCurrent={isAccountCurrent}
         onOpenLegacyWallet={() => setShowLegacy(true)}
+        onL1WalletLinked={onL1WalletLinked}
       />
     </Suspense>
   );

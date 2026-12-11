@@ -174,6 +174,8 @@ export async function getAccountNetworkModeSnapshot(
     store = null,
     env = process.env,
     getLinkedL1WalletFn = getLinkedL1Wallet,
+    throwOnWalletError = false,
+    skipL1WalletWhenLegacy = false,
   } = {}
 ) {
   const forcedL1Only = isTasknodeL1Only(env);
@@ -185,9 +187,27 @@ export async function getAccountNetworkModeSnapshot(
     : forcedL1Only
       ? NETWORK_MODES.L1_TESTNET_1
       : NETWORK_MODES.LEGACY;
-  const l1Wallet = cleanId && available && typeof getLinkedL1WalletFn === "function"
-    ? await getLinkedL1WalletFn({ accountId: cleanId, chainId: l1ChainId }).catch(() => null)
-    : null;
+  let l1Wallet = null;
+  const shouldReadL1Wallet = Boolean(
+    cleanId
+    && available
+    && typeof getLinkedL1WalletFn === "function"
+    && !(skipL1WalletWhenLegacy && mode === NETWORK_MODES.LEGACY)
+  );
+  if (shouldReadL1Wallet) {
+    try {
+      l1Wallet = await getLinkedL1WalletFn({ accountId: cleanId, chainId: l1ChainId });
+    } catch (error) {
+      if (throwOnWalletError) {
+        throw Object.assign(new Error("l1_wallet_storage_unavailable"), {
+          status: 503,
+          code: "l1_wallet_storage_unavailable",
+          cause: error,
+        });
+      }
+      l1Wallet = null;
+    }
+  }
   const l1WalletLinked = Boolean(l1Wallet?.status === "linked" && l1Wallet.l1Address);
   return {
     ok: true,
@@ -198,5 +218,8 @@ export async function getAccountNetworkModeSnapshot(
     l1ChainId,
     l1WalletLinked,
     l1Address: l1WalletLinked ? l1Wallet.l1Address : null,
+    l1KeyEpoch: l1WalletLinked ? Number(l1Wallet.keyEpoch || 0) : 0,
+    l1XwingKeyId: l1WalletLinked ? String(l1Wallet.xwingKeyId || "") : "",
+    l1XwingKeyReady: Boolean(l1WalletLinked && l1Wallet.xwingPubkeyHex && l1Wallet.xwingKeyId),
   };
 }

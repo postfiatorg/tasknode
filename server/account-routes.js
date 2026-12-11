@@ -18,6 +18,8 @@ import {
   getAccountHistoryPortStatus,
   runAccountHistoryPort,
 } from "./l1/history-port.js";
+import { handleAccountL1WalletRoute } from "./l1/wallet-link-routes.js";
+import { clearAgentAccountIdentityCache } from "./agent-connect.js";
 
 function safeText(value = "", max = 500) {
   return String(value || "").trim().slice(0, max);
@@ -57,6 +59,7 @@ async function recordProviderUnlinkedForAccountDeletion({
 export async function handleAccountRoute({
   expiredSessionCookie,
   historyPortDeps = null,
+  l1WalletDeps = null,
   json,
   readJson,
   req,
@@ -65,6 +68,9 @@ export async function handleAccountRoute({
   sessionId = "",
   url,
 }) {
+  if (await handleAccountL1WalletRoute({ json, readJson, req, res, session, url, deps: l1WalletDeps })) {
+    return true;
+  }
   if (url.pathname === "/api/account/history-port/status") {
     if (req.method !== "GET") {
       json(res, 405, {
@@ -212,6 +218,7 @@ export async function handleAccountRoute({
           return true;
         }
         await setAccountNetworkMode(session.accountId, payload?.mode);
+        clearAgentAccountIdentityCache(session.accountId);
       }
       const snapshot = await getAccountNetworkModeSnapshot(session.accountId);
       json(res, 200, snapshot);

@@ -144,6 +144,8 @@ export const apiRoutePolicies = [
   { id: "auth_logout_all", path: "/api/auth/logout-all", methods: ["POST"], auth: "optional", rateLimit: { limit: 10, windowMs: tenMinutes }, body: requestBodies.emptyRequestBody },
   { id: "account_password_status", path: "/api/account/password", methods: ["GET"], auth: "session" },
   { id: "account_network_mode", path: "/api/account/network-mode", methods: ["GET", "PUT"], auth: "session", rateLimit: { limit: 60, windowMs: tenMinutes }, body: bodyPolicy(4096, { allowUnknown: false, required: ["mode"], properties: { mode: { type: "string", enum: ["legacy", "l1_testnet_1"] }, expectedAccountId: { type: "string", minLength: 1, maxLength: 180 } } }) },
+  { id: "account_l1_wallet_challenge", path: "/api/account/l1-wallet/challenge", methods: ["POST"], auth: "session", unauthenticatedError: "l1_wallet_login_required", rateLimit: { limit: 30, windowMs: tenMinutes }, body: requestBodies.l1WalletChallengeBody },
+  { id: "account_l1_wallet_link", path: "/api/account/l1-wallet/link", methods: ["POST"], auth: "session", unauthenticatedError: "l1_wallet_login_required", rateLimit: { limit: 30, windowMs: tenMinutes }, body: requestBodies.l1WalletLinkBody },
   { id: "account_history_port_status", path: "/api/account/history-port/status", methods: ["GET"], auth: "session", unauthenticatedError: "history_port_login_required", rateLimit: { limit: 120, windowMs: tenMinutes } },
   { id: "account_history_port_run", path: "/api/account/history-port/run", methods: ["POST"], auth: "session", unauthenticatedError: "history_port_login_required", rateLimit: { limit: 15, windowMs: tenMinutes }, body: requestBodies.historyPortRunBody },
   { id: "account_history_port_confirm_anchor", path: "/api/account/history-port/confirm-anchor", methods: ["POST"], auth: "session", unauthenticatedError: "history_port_login_required", rateLimit: { limit: 30, windowMs: tenMinutes }, body: requestBodies.historyPortConfirmAnchorBody },
@@ -224,6 +226,7 @@ export const apiRoutePolicies = [
   },
   { id: "terminal_auth_revoke", path: "/api/auth/terminal/revoke", methods: ["POST"], auth: "bearer", unauthenticatedError: "terminal_login_required", body: requestBodies.emptyRequestBody },
   { id: "terminal_tasknode_status", path: "/api/terminal/tasknode/status", methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },
+  { id: "terminal_tasknode_network_mode", path: "/api/terminal/tasknode/network-mode", methods: ["GET", "PUT"], auth: "bearer", unauthenticatedError: "terminal_login_required", rateLimit: { limit: 60, windowMs: tenMinutes }, body: requestBodies.terminalNetworkModeBody },
   { id: "terminal_tasknode_tasks", path: "/api/terminal/tasknode/tasks", methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },
   {
     id: "terminal_tasknode_requests",

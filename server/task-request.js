@@ -130,15 +130,17 @@ async function requireSessionWallet(session = null, { env = process.env, deps = 
   const walletRes = await resolveTaskLifecycleWallet({
     accountId: session.accountId,
     env,
+    expectedNetworkMode: deps.expectedNetworkMode || "",
+    expectedWalletAddress: deps.expectedWalletAddress || "",
     ...(deps.getAccountNetworkModeFn ? { getAccountNetworkModeFn: deps.getAccountNetworkModeFn } : {}),
     ...(deps.getLinkedL1WalletFn ? { getLinkedL1WalletFn: deps.getLinkedL1WalletFn } : {}),
     ...(deps.getLinkedWalletFn ? { getLinkedWalletFn: deps.getLinkedWalletFn } : {}),
   });
   if (!walletRes.ok) {
-    if (walletRes.isL1) {
+    if (walletRes.isL1 || walletRes.errorCode === "network_mode_changed" || walletRes.errorCode === "wallet_changed") {
       return {
         error: actionResponse({
-          status: 409,
+          status: walletRes.status || 409,
           error: walletRes.errorCode || "task_l1_wallet_required",
           message: walletRes.message,
           actionRequired: walletRes.actionRequired,
@@ -690,14 +692,14 @@ async function submitTaskRequest({ payload, session, env = process.env, deps = {
   });
 }
 
-export async function terminalTaskRequestAction(payload = {}, method = "POST", session = null) {
+export async function terminalTaskRequestAction(payload = {}, method = "POST", session = null, options = {}) {
   if (method !== "POST") return actionResponse({ status: 405, error: "task_request_method_not_allowed", message: "Task requests require POST." });
-  if (["retry", "dismiss"].includes(payload.phase)) return taskRequestAction(payload, method, session);
+  if (["retry", "dismiss"].includes(payload.phase)) return taskRequestAction(payload, method, session, options);
   if (!safeText(payload.userDetailText || payload.message, 8000)) return actionResponse({
     status: 400, error: "task_request_detail_required", message: "Describe the work you want generated.",
   });
   try {
-    return await submitTaskRequest({ payload, session });
+    return await submitTaskRequest({ payload, session, env: options?.env || process.env, deps: options?.deps || {} });
   } catch (error) {
     return actionResponse({ status: error?.status || 502, error: error?.code || "task_request_failed",
       message: error?.message || "Task request could not be recorded.",

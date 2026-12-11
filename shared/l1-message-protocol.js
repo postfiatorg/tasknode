@@ -902,3 +902,31 @@ export function decodeTextMessageBytes(buf, opts = {}) {
   }
   return out;
 }
+
+// Canonical domain-separated challenge message shared by browser and server
+// for Option D L1 wallet account linking.
+export function buildL1WalletLinkChallengeMessage({
+  accountId = "",
+  l1Address = "",
+  chainId = "",
+  challengeId = "",
+  issuedAt = "",
+  expiresAt = "",
+  keyEpoch = 0,
+  xwingKeyId = "",
+} = {}) {
+  const lines = [
+    "Post Fiat Task Node L1 wallet link",
+    "Purpose: l1_wallet_link",
+    `Chain: ${String(chainId || "").trim()}`,
+    `Account: ${String(accountId || "").trim()}`,
+    `Address: ${String(l1Address || "").trim().toLowerCase()}`,
+    `Challenge: ${String(challengeId || "").trim()}`,
+  ];
+  const epoch = Number(keyEpoch || 0);
+  if (Number.isInteger(epoch) && epoch >= 1) lines.push(`KeyEpoch: ${epoch}`);
+  const cleanKeyId = String(xwingKeyId || "").trim().toLowerCase();
+  if (cleanKeyId) lines.push(`XWingKeyId: ${cleanKeyId}`);
+  lines.push(`Issued: ${String(issuedAt || "").trim()}`, `Expires: ${String(expiresAt || "").trim()}`);
+  return lines.join("\n");
+}
