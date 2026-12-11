@@ -15,15 +15,17 @@ test('tab RPC contract permits reads and quotes while locked, signed submits onl
   for (const method of [
     'mempool_submit_signed_payment_v2_finality', 'mempool_submit_signed_asset_transaction',
     'mempool_submit_signed_asset_transaction_finality', 'mempool_submit_signed_offer_transaction_finality',
-    'mempool_submit_signed_owned_deposit_finality',
-    'owned_sign_v3', 'owned_apply_v3', 'owned_unwrap_sign', 'owned_unwrap_apply',
+    'mempool_submit_fastlane_primary_finality',
+    'owned_sign_v3', 'owned_apply_v3', 'owned_unwrap_sign_v3', 'owned_unwrap_apply_v3',
   ]) {
     assert.ok(L1_SUBMIT_METHODS.has(method));
     assert.throws(() => assertL1CallAllowed(method, false), /Unlock/);
     assert.doesNotThrow(() => assertL1CallAllowed(method, true));
   }
   for (const method of [
-    'mempool_submit_signed_offer_transaction', 'governance_activate', 'wallet_keygen',
+    'mempool_submit_signed_offer_transaction', 'mempool_submit_signed_owned_deposit_finality',
+    'owned_unwrap_sign', 'owned_unwrap_apply',
+    'governance_activate', 'wallet_keygen',
     'wallet_sign_transfer', 'wallet_sign_owned_transfer', 'wallet_sign_owned_unwrap',
     'wrap_owned', 'unwrap_owned', 'unknown',
   ]) {

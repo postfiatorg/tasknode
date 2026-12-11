@@ -16,11 +16,11 @@ export const L1_SUBMIT_METHODS = new Set([
   'mempool_submit_signed_asset_transaction',
   'mempool_submit_signed_asset_transaction_finality',
   'mempool_submit_signed_offer_transaction_finality',
-  'mempool_submit_signed_owned_deposit_finality',
+  'mempool_submit_fastlane_primary_finality',
   'owned_sign_v3',
   'owned_apply_v3',
-  'owned_unwrap_sign',
-  'owned_unwrap_apply',
+  'owned_unwrap_sign_v3',
+  'owned_unwrap_apply_v3',
 ]);
 
 export function assertL1CallAllowed(method, unlocked) {

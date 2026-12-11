@@ -451,6 +451,34 @@ function fastpayDomainFromEnv(env = process.env, chainId = DEFAULT_FASTPAY_CHAIN
   };
 }
 
+function unwrapCommitteeInfo(committee, capabilities = null) {
+  if (committee?.active === false) {
+    throw new Error("fastpay_recovery_committee_inactive");
+  }
+  const innerCommittee = committee?.committee && typeof committee.committee === "object"
+    ? committee.committee
+    : committee;
+  const rawValidators = Array.isArray(innerCommittee?.validators)
+    ? innerCommittee.validators
+    : Array.isArray(innerCommittee?.members)
+      ? innerCommittee.members
+      : Array.isArray(committee?.validators)
+        ? committee.validators
+        : Array.isArray(committee?.members)
+          ? committee.members
+          : [];
+  const validators = rawValidators
+    .map((entry) => ({
+      validatorId: safeText(entry?.validator_id || entry?.node_id || entry?.id, 160),
+      publicKeyHex: safeText(entry?.public_key_hex || entry?.pubkey_hex, 8192).toLowerCase(),
+    }))
+    .filter((entry) => Boolean(entry.validatorId));
+  const policy = (capabilities?.policy && typeof capabilities.policy === "object")
+    ? capabilities.policy
+    : (committee?.policy && typeof committee.policy === "object" ? committee.policy : null);
+  return { innerCommittee, validators, policy };
+}
+
 export function createConfiguredFastPayDriver(env = process.env, db = null, overrides = {}) {
   if (!overrides.forceEnabled && !isFastPayPayoutsEnabled(env) && env?.TASKNODE_L1_ENABLED !== "true") {
     return null;
@@ -471,15 +499,47 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
   const fastpayDomain = overrides.fastpayDomain || fastpayDomainFromEnv(env, chainId);
   const fastpayRecoveryWindow = overrides.fastpayRecoveryWindow || (rpc
     ? async () => {
-        const status = await rpc("status", {});
-        const committee = await rpc("fastpay_recovery_committee", {}).catch(() => null);
-        const height = Number(status?.block_height || status?.height || 1);
-        const committeeEpoch = Number(committee?.committee_epoch || committee?.epoch || env?.TASKNODE_FASTPAY_COMMITTEE_EPOCH || 1);
-        const committeeSize = Number(committee?.committee_size || committee?.members?.length || FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE);
-        const quorum = Number(committee?.quorum || FASTPAY_OPTION_D_QUORUM);
+        const [status, committee, capabilities] = await Promise.all([
+          rpc("status", {}),
+          rpc("fastpay_recovery_committee", {}).catch(() => null),
+          rpc("owned_recovery_capabilities", {}).catch(() => null),
+        ]);
+        const { innerCommittee, validators, policy } = unwrapCommitteeInfo(committee, capabilities);
+        const height = Number(capabilities?.current_height || status?.block_height || status?.height || committee?.height || 1);
+        const committeeEpoch = Number(
+          capabilities?.committee_epoch
+          || innerCommittee?.committee_epoch
+          || committee?.committee_epoch
+          || committee?.epoch
+          || env?.TASKNODE_FASTPAY_COMMITTEE_EPOCH
+          || 1
+        );
+        const committeeSize = Number(
+          validators.length
+          || capabilities?.validator_count
+          || innerCommittee?.committee_size
+          || committee?.committee_size
+          || FASTPAY_OPTION_D_MAX_COMMITTEE_SIZE
+        );
+        const quorum = Number(
+          innerCommittee?.quorum
+          || capabilities?.quorum
+          || committee?.quorum
+          || FASTPAY_OPTION_D_QUORUM
+        );
         validateFastPayCommitteeBounds({ committeeSize, quorum });
-        const validitySpan = Math.min(10_000, Math.max(10, Number(env?.TASKNODE_FASTPAY_VALIDITY_SPAN_BLOCKS || 100)));
-        const recoverySpan = Math.min(10_000, Math.max(10, Number(env?.TASKNODE_FASTPAY_RECOVERY_SPAN_BLOCKS || 100)));
+        const maxValidity = Number(policy?.max_validity_blocks || 0);
+        const maxRecovery = Number(policy?.max_recovery_blocks || 0);
+        const defaultValidity = maxValidity >= 1 ? maxValidity : 100;
+        const defaultRecovery = maxRecovery >= 1 ? maxRecovery : 100;
+        const requestedValidity = Number(env?.TASKNODE_FASTPAY_VALIDITY_SPAN_BLOCKS || defaultValidity);
+        const requestedRecovery = Number(env?.TASKNODE_FASTPAY_RECOVERY_SPAN_BLOCKS || defaultRecovery);
+        const validitySpan = maxValidity >= 1
+          ? Math.min(maxValidity, Math.max(1, requestedValidity))
+          : Math.min(10_000, Math.max(10, requestedValidity));
+        const recoverySpan = maxRecovery >= 1
+          ? Math.min(maxRecovery, Math.max(1, requestedRecovery))
+          : Math.min(10_000, Math.max(10, requestedRecovery));
         return {
           committee_epoch: committeeEpoch,
           committee_size: committeeSize,
@@ -493,9 +553,73 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
 
   const submitFastPayOrder = overrides.submitFastPayOrder || (rpc
     ? async ({ orderHash, signedOrder }) => {
-        const method = safeText(env?.TASKNODE_FASTPAY_SUBMIT_RPC_METHOD || "owned_transfer_submit_v3", 120);
-        const res = await rpc(method, { order_hash: orderHash, signed_order: signedOrder });
-        return res && typeof res === "object" ? res : {};
+        const explicitMethod = safeText(env?.TASKNODE_FASTPAY_SUBMIT_RPC_METHOD, 120);
+        if (explicitMethod) {
+          const res = await rpc(explicitMethod, { order_hash: orderHash, signed_order: signedOrder });
+          return res && typeof res === "object" ? res : {};
+        }
+        const [committee, capabilities] = await Promise.all([
+          rpc("fastpay_recovery_committee", {}),
+          rpc("owned_recovery_capabilities", {}).catch(() => null),
+        ]);
+        const { innerCommittee, validators } = unwrapCommitteeInfo(committee, capabilities);
+        if (validators.length === 0) {
+          throw new Error("fastpay_committee_validators_unavailable");
+        }
+        const committeeSize = validators.length;
+        const quorum = Number(
+          innerCommittee?.quorum
+          || capabilities?.quorum
+          || committee?.quorum
+          || FASTPAY_OPTION_D_QUORUM
+        );
+        validateFastPayCommitteeBounds({ committeeSize, quorum });
+        const wireOrder = {
+          order: signedOrder.order,
+          owner_pubkey_hex: signedOrder.owner_pubkey_hex,
+          owner_signature_hex: signedOrder.owner_signature_hex,
+        };
+        const orderJson = JSON.stringify(wireOrder);
+        const signResponses = await Promise.all(
+          validators.map(async (validator) => {
+            try {
+              const vote = await rpc("owned_sign_v3", {
+                validator_id: validator.validatorId,
+                order_json: orderJson,
+              });
+              return { validatorId: validator.validatorId, vote };
+            } catch (error) {
+              return { validatorId: validator.validatorId, error };
+            }
+          })
+        );
+        const votes = [];
+        const seen = new Set();
+        for (const item of signResponses) {
+          if (item.error || !item.vote?.signature_hex) continue;
+          const voterId = safeText(item.vote.validator_id || item.validatorId, 160);
+          if (!voterId || seen.has(voterId)) continue;
+          seen.add(voterId);
+          votes.push({ validator_id: voterId, signature_hex: item.vote.signature_hex });
+        }
+        if (votes.length < quorum) {
+          throw new Error(`fastpay_quorum_not_met:${votes.length}:${quorum}`);
+        }
+        const certificate = {
+          ...wireOrder,
+          votes: votes.slice(0, quorum),
+        };
+        const applyRes = await rpc("owned_apply_v3", { cert_json: JSON.stringify(certificate) });
+        const certificateDigest = normalizeCertificateDigest(
+          applyRes?.certificate_id || applyRes?.certificate_digest || applyRes?.certificateDigest
+        );
+        return {
+          ...(applyRes && typeof applyRes === "object" ? applyRes : {}),
+          orderHash,
+          certificate,
+          certificateDigest,
+          blockHeight: Number(applyRes?.block_height || applyRes?.blockHeight || 0),
+        };
       }
     : null);
 

@@ -74,15 +74,16 @@ export class L1WalletCore {
     this.#builder = null;
   }
   dispose() { this.lock(); this.#disposed = true; }
-  async call(method, params = {}) {
+  async call(method, params = {}, timeoutMs) {
     const generation = this.#generation;
     this.assertCurrent(generation);
     assertL1CallAllowed(method, this.unlocked);
     this.#rpc ||= new RpcClient();
+    const effectiveTimeout = timeoutMs ?? (method.startsWith('mempool_submit_') && method.endsWith('_finality') ? 180000 : undefined);
     const started = Date.now(), log = (globalThis.__l1Timings ||= []);
     let result;
     for (let attempt = 0; ; attempt++) {
-      try { result = await this.#rpc.call(method, params); break; }
+      try { result = await this.#rpc.call(method, params, effectiveTimeout); break; }
       catch (error) {
         log.push({ method, ms: Date.now() - started, attempt, error: String(error?.message || error).slice(0, 120) }); if (log.length > 80) log.shift();
         if (attempt >= 3 || method.startsWith('mempool_') || L1_SUBMIT_METHODS.has(method) || !/could not connect to RPC server/.test(String(error?.message))) throw error;
@@ -237,7 +238,7 @@ export class L1WalletCore {
     return {
       generation,
       wasm,
-      call: (method, params) => this.call(method, params),
+      call: (method, params, timeoutMs) => this.call(method, params, timeoutMs),
       address: this.address,
       ownerPublicKeyHex: this.#everydayPublicKeyHex,
       everydayBackup: this.#everydayBackup,

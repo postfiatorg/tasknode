@@ -232,7 +232,24 @@ export function validateCommitteeAndCapabilities({ committee, capabilities, chai
   if (!domain || domain.chain_id !== chainId || domain.genesis_hash !== genesisHash || Number(domain.protocol_version) !== Number(protocolVersion)) {
     throw new Error(`FastPay recovery domain does not match ${chainId}`);
   }
-  const rawValidators = Array.isArray(committee?.validators) ? committee.validators : Array.isArray(committee?.members) ? committee.members : [];
+  if (committee?.active === false) {
+    throw new Error('FastPay recovery committee is not active');
+  }
+  const innerCommittee = committee?.committee && typeof committee.committee === 'object'
+    ? committee.committee
+    : committee;
+  if (innerCommittee?.registry_root && domain.registry_id && innerCommittee.registry_root !== domain.registry_id) {
+    throw new Error('FastPay recovery committee registry does not match capability domain');
+  }
+  const rawValidators = Array.isArray(innerCommittee?.validators)
+    ? innerCommittee.validators
+    : Array.isArray(innerCommittee?.members)
+      ? innerCommittee.members
+      : Array.isArray(committee?.validators)
+        ? committee.validators
+        : Array.isArray(committee?.members)
+          ? committee.members
+          : [];
   const validators = rawValidators
     .map(v => ({
       validatorId: v?.validator_id || v?.node_id || v?.id || '',
@@ -243,23 +260,58 @@ export function validateCommitteeAndCapabilities({ committee, capabilities, chai
     throw new Error(`FastPay committee must contain between 1 and ${FASTPAY_MAX_COMMITTEE_SIZE} validators (got ${validators.length})`);
   }
   const minQuorum = fastpayQuorumThreshold(validators.length);
-  const declaredQuorum = Number(committee?.quorum ?? committee?.quorum_threshold ?? minQuorum);
+  const declaredQuorum = Number(
+    innerCommittee?.quorum
+    ?? innerCommittee?.quorum_threshold
+    ?? committee?.quorum
+    ?? committee?.quorum_threshold
+    ?? capabilities?.quorum
+    ?? minQuorum,
+  );
+  if (!Number.isInteger(declaredQuorum) || declaredQuorum < 1) {
+    throw new Error(`FastPay committee quorum is invalid (${declaredQuorum})`);
+  }
   const quorum = Math.max(minQuorum, declaredQuorum);
   if (quorum > validators.length) throw new Error(`FastPay committee quorum (${quorum}) exceeds active validators (${validators.length})`);
 
+  const policy = (capabilities?.policy && typeof capabilities.policy === 'object')
+    ? capabilities.policy
+    : (committee?.policy && typeof committee.policy === 'object' ? committee.policy : null);
+  const validFromHeight = Number(capabilities.valid_from_height ?? capabilities.current_height ?? committee?.height ?? 0);
+  const hasPolicyValidity = policy?.max_validity_blocks !== undefined && policy?.max_validity_blocks !== null;
+  const hasPolicyRecovery = policy?.max_recovery_blocks !== undefined && policy?.max_recovery_blocks !== null;
+  const maxValidityBlocks = hasPolicyValidity ? Number(policy.max_validity_blocks) : null;
+  const maxRecoveryBlocks = hasPolicyRecovery ? Number(policy.max_recovery_blocks) : null;
+  const expiresAtHeight = capabilities.expires_at_height !== undefined && capabilities.expires_at_height !== null
+    ? Number(capabilities.expires_at_height)
+    : (Number.isInteger(validFromHeight) && validFromHeight >= 1 && Number.isInteger(maxValidityBlocks) && maxValidityBlocks >= 0
+      ? validFromHeight + maxValidityBlocks
+      : 0);
+  const recoveryClosesAtHeight = capabilities.recovery_closes_at_height !== undefined && capabilities.recovery_closes_at_height !== null
+    ? Number(capabilities.recovery_closes_at_height)
+    : (Number.isInteger(expiresAtHeight) && expiresAtHeight >= validFromHeight && Number.isInteger(maxRecoveryBlocks) && maxRecoveryBlocks >= 1
+      ? expiresAtHeight + maxRecoveryBlocks
+      : 0);
+  const activationHeight = policy?.activation_height !== undefined && policy?.activation_height !== null
+    ? Number(policy.activation_height)
+    : null;
+
   const recovery = {
     schema: capabilities.recovery_schema || 'postfiat-fastpay-order-recovery-v1',
-    committee_epoch: Number(capabilities.committee_epoch ?? committee?.committee_epoch ?? 0),
+    committee_epoch: Number(capabilities.committee_epoch ?? innerCommittee?.committee_epoch ?? committee?.committee_epoch ?? 0),
     lock_id: '00'.repeat(48),
-    valid_from_height: Number(capabilities.valid_from_height ?? capabilities.current_height ?? 0),
-    expires_at_height: Number(capabilities.expires_at_height ?? 0),
-    recovery_closes_at_height: Number(capabilities.recovery_closes_at_height ?? 0),
+    valid_from_height: validFromHeight,
+    expires_at_height: expiresAtHeight,
+    recovery_closes_at_height: recoveryClosesAtHeight,
   };
   if (
     !Number.isInteger(recovery.committee_epoch) || recovery.committee_epoch < 1
     || !Number.isInteger(recovery.valid_from_height) || recovery.valid_from_height < 1
-    || recovery.expires_at_height < recovery.valid_from_height
-    || recovery.recovery_closes_at_height <= recovery.expires_at_height
+    || !Number.isInteger(recovery.expires_at_height) || recovery.expires_at_height < recovery.valid_from_height
+    || !Number.isInteger(recovery.recovery_closes_at_height) || recovery.recovery_closes_at_height <= recovery.expires_at_height
+    || (activationHeight !== null && (!Number.isInteger(activationHeight) || recovery.valid_from_height < activationHeight))
+    || (maxValidityBlocks !== null && (!Number.isInteger(maxValidityBlocks) || recovery.expires_at_height - recovery.valid_from_height > maxValidityBlocks))
+    || (maxRecoveryBlocks !== null && (!Number.isInteger(maxRecoveryBlocks) || recovery.recovery_closes_at_height - recovery.expires_at_height > maxRecoveryBlocks))
   ) {
     throw new Error('FastPay recovery capability window is invalid');
   }
@@ -316,8 +368,8 @@ export function buildWrapToFastPay({
   const { json, bytes } = assertFastPayPayloadBound(signed, 'Owned deposit');
   return {
     family: 'owned-deposit',
-    method: 'mempool_submit_signed_owned_deposit_finality',
-    params: { signed_owned_deposit_json: json },
+    method: 'mempool_submit_fastlane_primary_finality',
+    params: { fastlane_primary_json: json },
     deposit,
     signed,
     amountAtoms: amount,
@@ -639,14 +691,19 @@ export async function executeWrapToFastPay({
     keyEpoch,
     wasm,
   });
-  const submitRes = rpcResult(await call(built.method, built.params));
+  const submitRes = rpcResult(await call(built.method, built.params, 180_000));
   const txId = submitRes?.tx_id;
   if (typeof txId !== 'string' || !txId) throw new Error('Wrap submission returned no transaction id');
   let receipt = explicitReceipt(txId, submitRes);
   const deadline = Date.now() + 30_000;
   while (!receipt && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 1000));
-    receipt = explicitReceipt(txId, rpcResult(await call('receipts', { tx_id: txId })));
+    try {
+      const receiptsResp = await call('receipts', { tx_id: txId });
+      if (receiptsResp?.ok) receipt = explicitReceipt(txId, receiptsResp.result);
+    } catch {
+      // Transient receipt poll error while block propagates; keep polling until deadline.
+    }
   }
   return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee };
 }
@@ -802,11 +859,14 @@ export async function executeUnwrapFromFastPay({
   keyEpoch = 1,
   wasm,
 }) {
+  const memos = normalizeMemos(memo);
+  const memoBytes = memos.reduce((sum, item) => sum + item.memo_data.length / 2, 0);
   const context = await fetchFastPayContext(call, {
     operation: 'unwrap',
     ownerPublicKeyHex,
     inputsCount: Math.min(FASTPAY_MAX_INPUTS, Math.max(1, ownedObjects?.length || 1)),
     outputsCount: 1,
+    memoBytes,
   });
   const built = buildUnwrapFromFastPay({
     ownerPublicKeyHex,
@@ -816,7 +876,7 @@ export async function executeUnwrapFromFastPay({
     domain: context.domain,
     recovery: context.recovery,
     quoteFeeAtoms: context.quoteFeeAtoms,
-    memo,
+    memo: memos.length ? memos : null,
     everydayBackup,
     keyEpoch,
     wasm,
@@ -824,7 +884,7 @@ export async function executeUnwrapFromFastPay({
   const lockId = built.order?.recovery?.lock_id || '';
   const { votes } = await collectValidatorVotes({
     call,
-    method: 'owned_unwrap_sign',
+    method: 'owned_unwrap_sign_v3',
     signedOrderJson: built.signedOrderJson,
     validators: context.validators,
     quorum: context.quorum,
@@ -837,7 +897,7 @@ export async function executeUnwrapFromFastPay({
     votes,
   };
   const { json: certJson } = assertFastPayPayloadBound(certificate, 'FastPay unwrap certificate');
-  const applyResult = rpcResult(await call('owned_unwrap_apply', { cert_json: certJson }));
+  const applyResult = rpcResult(await call('owned_unwrap_apply_v3', { cert_json: certJson }));
   const txId = typeof wasm?.wallet_fastpay_unwrap_certificate_digest === 'function'
     ? wasm.wallet_fastpay_unwrap_certificate_digest(certJson)
     : lockId;

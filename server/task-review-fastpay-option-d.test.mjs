@@ -760,3 +760,126 @@ test("Daily airdrop issuance and reconciliation operate via Option D FastPay wit
   assert.equal(reconciled.found, true);
   assert.equal(reconciled.orderHash, res.orderHash);
 });
+
+test("createConfiguredFastPayDriver parses live nested committee + policy capabilities and submits via owned_sign_v3 -> owned_apply_v3", async () => {
+  const payoutAccount = optionDAddr("live-wire-payout");
+  const recipientAccount = optionDAddr("live-wire-recipient");
+  const payoutKp = generateMlDsa87Keypair(sha256Buf("seed:live-wire-payout"), { account: payoutAccount });
+  const recipKp = generateMlDsa87Keypair(sha256Buf("seed:live-wire-recipient"), { account: recipientAccount });
+  const recipKem = generateXWingKeypair(sha256Buf("seed:live-wire-recipient-xwing"));
+  const genesisHash = sha384Hex("genesis:live-wire");
+  const registryId = sha384Hex("registry:live-wire");
+
+  const store = new InMemoryFastPayPayoutStore([
+    { objectId: sha384Hex("obj:live-wire:1"), valueAtoms: 100_000_000n, version: 1, nonce: 10 },
+  ]);
+
+  const seenRpc = [];
+  const signedOrders = [];
+  let appliedCert = null;
+  const liveCommittee = {
+    active: true,
+    chain_id: DEFAULT_FASTPAY_CHAIN_ID,
+    genesis_hash: genesisHash,
+    protocol_version: 1,
+    height: 2238,
+    schema: "postfiat-fastpay-recovery-committee-v1",
+    committee: {
+      schema: "postfiat-fastpay-recovery-committee-v2",
+      committee_epoch: 1,
+      quorum: 5,
+      registry_root: registryId,
+      validators: Array.from({ length: 6 }, (_, i) => ({
+        validator_id: `validator-${i}`,
+        algorithm_id: "ML-DSA-87",
+        public_key_hex: sha384Hex(`live-val-${i}`),
+      })),
+    },
+    policy: {
+      activation_height: 1524,
+      max_validity_blocks: 10,
+      max_recovery_blocks: 10,
+    },
+  };
+  const liveCapabilities = {
+    committee_epoch: 1,
+    current_height: 2238,
+    quorum: 5,
+    validator_count: 6,
+    domain: {
+      schema: "postfiat-owned-certificate-domain-v3",
+      chain_id: DEFAULT_FASTPAY_CHAIN_ID,
+      genesis_hash: genesisHash,
+      protocol_version: 1,
+      registry_id: registryId,
+    },
+    policy: {
+      activation_height: 1524,
+      max_validity_blocks: 10,
+      max_recovery_blocks: 10,
+    },
+  };
+
+  const driver = createConfiguredFastPayDriver(
+    {
+      TASKNODE_L1_ONLY: "true",
+      TASKNODE_FASTPAY_GENESIS_HASH: genesisHash,
+      TASKNODE_FASTPAY_REGISTRY_ID: registryId,
+      TASKNODE_FASTPAY_DOMAIN_SCHEMA: "postfiat-owned-certificate-domain-v3",
+    },
+    null,
+    {
+      store,
+      payoutSigner: { ...payoutKp, keyEpoch: 1 },
+      payoutAccount,
+      pinEnvelope: async ({ cid }) => ({ ok: true, cid }),
+      rpc: async (method, params) => {
+        seenRpc.push(method);
+        if (method === "status") return { block_height: 2238 };
+        if (method === "fastpay_recovery_committee") return liveCommittee;
+        if (method === "owned_recovery_capabilities") return liveCapabilities;
+        if (method === "owned_sign_v3") {
+          const parsed = JSON.parse(params.order_json);
+          signedOrders.push(parsed);
+          // Rust SignedOwnedTransferOrderV3 uses #[serde(deny_unknown_fields)]
+          assert.deepEqual(Object.keys(parsed).sort(), ["order", "owner_pubkey_hex", "owner_signature_hex"]);
+          assert.equal(parsed.order.recovery.valid_from_height, 2238);
+          assert.equal(parsed.order.recovery.expires_at_height, 2248);
+          assert.equal(parsed.order.recovery.recovery_closes_at_height, 2258);
+          if (params.validator_id === "validator-5") throw new Error("validator_offline");
+          return { validator_id: params.validator_id, signature_hex: sha384Hex(`sig:${params.validator_id}`) };
+        }
+        if (method === "owned_apply_v3") {
+          appliedCert = JSON.parse(params.cert_json);
+          assert.equal(appliedCert.votes.length, 5);
+          return {
+            certificate_final: true,
+            certificate_id: sha384Hex("live-cert-digest"),
+            block_height: 2239,
+          };
+        }
+        throw new Error(`unexpected rpc ${method}`);
+      },
+    }
+  );
+
+  const receipt = await driver.executePayout({
+    payoutId: "payout-live-wire-1",
+    rewardId: "rew-live-wire-1",
+    taskId: "task-live-wire-1",
+    recipientAccount,
+    recipientPubkeyHex: recipKp.publicKeyHex,
+    recipientXWingPublicKey: recipKem.publicKey,
+    amountAtoms: 5_000_000n,
+    summary: "Live wire parity test",
+  });
+
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.verified, true);
+  assert.equal(receipt.lane, "fastpay");
+  assert.equal(receipt.certificateDigest, sha384Hex("live-cert-digest"));
+  assert.equal(signedOrders.length, 6);
+  assert.ok(appliedCert);
+  assert.ok(seenRpc.includes("owned_sign_v3"));
+  assert.ok(seenRpc.includes("owned_apply_v3"));
+});

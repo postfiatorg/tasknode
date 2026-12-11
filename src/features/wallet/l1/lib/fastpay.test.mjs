@@ -178,8 +178,8 @@ test('buildWrapToFastPay, buildFastPayTransfer (with pf.ptr v5 memo), buildFastP
     wasm: wasmModule,
   });
   assert.equal(wrapped.family, 'owned-deposit');
-  assert.equal(wrapped.method, 'mempool_submit_signed_owned_deposit_finality');
-  assert.ok(wrapped.params.signed_owned_deposit_json);
+  assert.equal(wrapped.method, 'mempool_submit_fastlane_primary_finality');
+  assert.ok(wrapped.params.fastlane_primary_json);
   assert.ok(wrapped.bytes <= FASTPAY_MAX_PAYLOAD_BYTES);
 
   const memo = buildPfPtrV5Memo('0a2401551220' + deriveHex('cid', 16));
@@ -257,8 +257,8 @@ test('executors run wrap, transfer, merge, and unwrap end-to-end and fail closed
       wrapCalls.push({ method, params });
       if (method === 'account') return { ok: true, result: { account: { balance: '5000000', sequence: 3 } } };
       if (method === 'status') return { ok: true, result: { block_height: 150 } };
-      if (method === 'mempool_submit_signed_owned_deposit_finality') {
-        assert.ok(params.signed_owned_deposit_json);
+      if (method === 'mempool_submit_fastlane_primary_finality') {
+        assert.ok(params.fastlane_primary_json);
         return { ok: true, result: { tx_id: 'wrap-tx-1', finality: { receipt: { tx_id: 'wrap-tx-1', accepted: true, code: 'owned_deposit_applied' } } } };
       }
       throw new Error(`unexpected ${method}`);
@@ -280,12 +280,12 @@ test('executors run wrap, transfer, merge, and unwrap end-to-end and fail closed
     if (method === 'owned_recovery_capabilities') return { ok: true, result: { domain, ...recovery } };
     if (method === 'fastpay_recovery_committee') return { ok: true, result: committee };
     if (method === 'fastpay_fee_quote') return { ok: true, result: { minimum_fee: 1050 } };
-    if (method === (unwrapMode ? 'owned_unwrap_sign' : 'owned_sign_v3')) {
+    if (method === (unwrapMode ? 'owned_unwrap_sign_v3' : 'owned_sign_v3')) {
       const idx = Number(String(params.validator_id).split('-')[1]);
       if (idx < okVotes) return { ok: true, result: { validator_id: params.validator_id, signature_hex: deriveHex(`vote-${idx}`, 32) } };
       return { ok: false, error: { code: 'validator_offline', message: 'offline' } };
     }
-    if (method === (unwrapMode ? 'owned_unwrap_apply' : 'owned_apply_v3')) {
+    if (method === (unwrapMode ? 'owned_unwrap_apply_v3' : 'owned_apply_v3')) {
       applied.push({ method, cert: JSON.parse(params.cert_json) });
       return { ok: true, result: { applied: true, acks: okVotes } };
     }
@@ -348,5 +348,177 @@ test('executors run wrap, transfer, merge, and unwrap end-to-end and fail closed
     wasm: wasmModule,
   });
   assert.equal(unwrapRes.status, 'finalized');
-  assert.equal(applied.at(-1).method, 'owned_unwrap_apply');
+  assert.equal(applied.at(-1).method, 'owned_unwrap_apply_v3');
+});
+
+test('live postfiat-testnet-1 nested committee and policy-derived capabilities validate and run transfer + unwrap + wrap receipt polling', async () => {
+  const registryId = deriveHex('live-registry', 48);
+  const liveCommittee = {
+    active: true,
+    chain_id: CHAIN_ID,
+    genesis_hash: GENESIS_HASH,
+    protocol_version: PROTOCOL_VERSION,
+    height: 2238,
+    schema: 'postfiat-fastpay-recovery-committee-v1',
+    committee: {
+      schema: 'postfiat-fastpay-recovery-committee-v2',
+      chain_id: CHAIN_ID,
+      genesis_hash: GENESIS_HASH,
+      protocol_version: PROTOCOL_VERSION,
+      committee_epoch: 1,
+      quorum: 5,
+      registry_root: registryId,
+      valid_from_height: 1524,
+      new_orders_through_height: 501524,
+      validators: Array.from({ length: 6 }, (_, idx) => ({
+        validator_id: `validator-${idx}`,
+        algorithm_id: 'ML-DSA-87',
+        public_key_hex: deriveHex(`live-val-pk-${idx}`, 32),
+      })),
+    },
+    policy: {
+      schema: 'postfiat-fastpay-recovery-policy-v1',
+      activation_height: 1524,
+      max_validity_blocks: 10,
+      max_recovery_blocks: 10,
+    },
+  };
+  const liveCapabilities = {
+    schema: 'postfiat-fastpay-recovery-capabilities-v1',
+    committee_epoch: 1,
+    current_height: 2238,
+    quorum: 5,
+    validator_count: 6,
+    domain: {
+      schema: 'postfiat-owned-certificate-domain-v3',
+      chain_id: CHAIN_ID,
+      genesis_hash: GENESIS_HASH,
+      protocol_version: PROTOCOL_VERSION,
+      registry_id: registryId,
+    },
+    policy: {
+      schema: 'postfiat-fastpay-recovery-policy-v1',
+      activation_height: 1524,
+      max_validity_blocks: 10,
+      max_recovery_blocks: 10,
+    },
+  };
+
+  const validated = validateCommitteeAndCapabilities({ committee: liveCommittee, capabilities: liveCapabilities });
+  assert.equal(validated.validators.length, 6);
+  assert.equal(validated.quorum, 5);
+  assert.equal(validated.recovery.committee_epoch, 1);
+  assert.equal(validated.recovery.valid_from_height, 2238);
+  assert.equal(validated.recovery.expires_at_height, 2248);
+  assert.equal(validated.recovery.recovery_closes_at_height, 2258);
+
+  assert.throws(
+    () => validateCommitteeAndCapabilities({ committee: { ...liveCommittee, active: false }, capabilities: liveCapabilities }),
+    /not active/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: { ...liveCommittee, committee: { ...liveCommittee.committee, registry_root: deriveHex('wrong-reg', 48) } },
+      capabilities: liveCapabilities,
+    }),
+    /registry/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, current_height: 1500 },
+    }),
+    /window is invalid/,
+  );
+  assert.throws(
+    () => validateCommitteeAndCapabilities({
+      committee: liveCommittee,
+      capabilities: { ...liveCapabilities, expires_at_height: 2260, recovery_closes_at_height: 2270 },
+    }),
+    /window is invalid/,
+  );
+
+  const seenMethods = [];
+  const liveStubCall = async (method, params) => {
+    seenMethods.push(method);
+    if (method === 'account') return { ok: true, result: { address: bob.address, public_key_hex: bob.everyday_public_key_hex, balance: 5000000, sequence: 2 } };
+    if (method === 'owned_recovery_capabilities') return { ok: true, result: liveCapabilities };
+    if (method === 'fastpay_recovery_committee') return { ok: true, result: liveCommittee };
+    if (method === 'fastpay_fee_quote') return { ok: true, result: { minimum_fee: 0, fee_v1_active: false } };
+    if (method === 'owned_sign_v3' || method === 'owned_unwrap_sign_v3') {
+      const parsed = JSON.parse(params.order_json);
+      assert.deepEqual(Object.keys(parsed).sort(), ['order', 'owner_pubkey_hex', 'owner_signature_hex']);
+      assert.equal(parsed.order.recovery.expires_at_height, 2248);
+      assert.equal(parsed.order.recovery.recovery_closes_at_height, 2258);
+      return { ok: true, result: { validator_id: params.validator_id, signature_hex: deriveHex(`live-vote-${params.validator_id}`, 32) } };
+    }
+    if (method === 'owned_apply_v3' || method === 'owned_unwrap_apply_v3') {
+      const cert = JSON.parse(params.cert_json);
+      assert.equal(cert.votes.length, 5);
+      return { ok: true, result: { certificate_final: true, certificate_id: deriveHex(`cert-${method}`, 48) } };
+    }
+    throw new Error(`unexpected ${method}`);
+  };
+
+  const txRes = await executeFastPayTransfer({
+    call: liveStubCall,
+    ownerPublicKeyHex: alice.everyday_public_key_hex,
+    recipientAddress: bob.address,
+    amountAtoms: 25_000n,
+    ownedObjects: [makeOwnedObject('live-tx', 50_000n, 1)],
+    everydayBackup: alice.everyday_backup_json,
+    keyEpoch: 1,
+    wasm: wasmModule,
+  });
+  assert.equal(txRes.status, 'finalized');
+  assert.equal(txRes.votes.length, 5);
+  assert.ok(seenMethods.includes('owned_sign_v3'));
+  assert.ok(seenMethods.includes('owned_apply_v3'));
+
+  const uwRes = await executeUnwrapFromFastPay({
+    call: liveStubCall,
+    ownerPublicKeyHex: alice.everyday_public_key_hex,
+    toAddress: alice.address,
+    amountAtoms: 20_000n,
+    ownedObjects: [makeOwnedObject('live-uw', 50_000n, 1)],
+    everydayBackup: alice.everyday_backup_json,
+    keyEpoch: 1,
+    wasm: wasmModule,
+  });
+  assert.equal(uwRes.status, 'finalized');
+  assert.equal(uwRes.votes.length, 5);
+  assert.ok(seenMethods.includes('owned_unwrap_sign_v3'));
+  assert.ok(seenMethods.includes('owned_unwrap_apply_v3'));
+
+  // Wrap without inline finality.receipt polls receipts and tolerates a transient failure.
+  let pollAttempt = 0;
+  let observedTimeout = null;
+  const polledWrap = await executeWrapToFastPay({
+    call: async (method, params, timeoutMs) => {
+      if (method === 'account') return { ok: true, result: { address: alice.address, balance: 100_000, sequence: 1 } };
+      if (method === 'status') return { ok: true, result: { block_height: 2238 } };
+      if (method === 'mempool_submit_fastlane_primary_finality') {
+        observedTimeout = timeoutMs;
+        const payload = JSON.parse(params.fastlane_primary_json);
+        assert.equal(payload.operation.kind, 'owned_deposit');
+        return { ok: true, result: { tx_id: 'wrap-polled-1', block_height: 2239 } };
+      }
+      if (method === 'receipts') {
+        pollAttempt += 1;
+        if (pollAttempt === 1) throw new Error('transient replica lag');
+        return { ok: true, result: [{ tx_id: 'wrap-polled-1', accepted: true, code: 'owned_deposit_applied' }] };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    address: alice.address,
+    ownerPublicKeyHex: alice.everyday_public_key_hex,
+    amountAtoms: 50_000n,
+    everydayBackup: alice.everyday_backup_json,
+    keyEpoch: 1,
+    wasm: wasmModule,
+  });
+  assert.equal(observedTimeout, 180_000);
+  assert.equal(pollAttempt, 2);
+  assert.equal(polledWrap.txId, 'wrap-polled-1');
+  assert.equal(polledWrap.receipt.accepted, true);
 });
