@@ -1,3 +1,4 @@
+import { taskNetworkFields } from "./task-network.js";
 import { requestJson } from "../../api";
 import { buildActorTransitionSignature } from "./task-transition-signature.js";
 
@@ -56,13 +57,13 @@ export async function publishTaskLifecycleAction({
     throw new Error(config.body?.message || "Task action publishing is not configured.");
   }
 
+  const networkFields = taskNetworkFields(config.body, linkedWalletAddress);
   const createdAt = new Date().toISOString();
   const wallets = detail?.wallets || config.body?.wallets || {};
   const basePayload = {
     schema: "pf.task.update.v1",
-    protocol: "tasknode.pftl",
+    ...networkFields,
     created_at: createdAt,
-    chain: "pftl-testnet",
     task_id: taskId,
     actor_wallet: linkedWalletAddress,
     subject_wallet: linkedWalletAddress,

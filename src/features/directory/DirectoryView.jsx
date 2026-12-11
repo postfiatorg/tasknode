@@ -93,7 +93,7 @@ export function OperatorIdentity({ operator }) {
   );
 }
 
-function OperatorRow({ operator, windowDays = 30 }) {
+function OperatorRow({ isL1, operator, windowDays = 30 }) {
   const RowTag = operator.hasPublicProfile ? "a" : "div";
   const rowProps = operator.hasPublicProfile
     ? { href: profileHref(operator.accountId), "aria-label": `Open ${operator.displayName || operator.handle} public profile` }
@@ -118,7 +118,7 @@ function OperatorRow({ operator, windowDays = 30 }) {
           <small>Personal</small>
         </span>
         <span className="directory-stat-cell">
-          {formatCompactPft(operator.rewards)}
+          {isL1 ? formatPft(operator.rewards) : formatCompactPft(operator.rewards)}
           <small>Rewards</small>
         </span>
         <span className="directory-alignment">
@@ -138,7 +138,13 @@ function OperatorRow({ operator, windowDays = 30 }) {
   );
 }
 
-export function DirectoryView() {
+function formatPft(value) {
+  return Number(value ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 });
+}
+
+export function DirectoryView({ isL1 = false }) {
+  const [query, setQuery] = useState("");
+  const search = isL1 ? query.trim().replace(/^@/, "").toLowerCase() : "";
   const [document, setDocument] = useState(null);
   const [status, setStatus] = useState("loading");
   const [refreshing, setRefreshing] = useState(false);
@@ -172,7 +178,9 @@ export function DirectoryView() {
   }, [loadDirectory]);
 
   const operators = useMemo(() => sortOperators(document?.operators || [], sortKey)
-    .filter(operator => !validatorsOnly || operator.validator?.bindings?.length), [document?.operators, sortKey, validatorsOnly]);
+    .filter(operator => !validatorsOnly || operator.validator?.bindings?.length)
+    .filter(operator => !search || [operator.handle, operator.displayName].some(value => value?.toLowerCase().includes(search))),
+  [document?.operators, sortKey, validatorsOnly, search]);
   const totals = document?.totals || {};
   const windowDays = Number(document?.rankFormula?.alignmentWindowDays) || 30;
   const readyWithRows = status === "ready" && operators.length > 0;
@@ -181,7 +189,13 @@ export function DirectoryView() {
     <div className="route-scroll directory-route">
       <div className="directory-shell">
         <header className="directory-header">
-          <div>
+          {isL1 ? <div className="leaderboard-title">
+            <h1>Leaderboard</h1>
+            <details>
+              <summary>How scoring works</summary>
+              <p>Score = 3 × network tasks + personal tasks + PFT earned / 25,000 + alignment. Alignment averages daily work quality over {windowDays} days. Only discoverable public operators appear here.</p>
+            </details>
+          </div> : <div>
             <div className={`directory-live-kicker${readyWithRows ? " is-live" : ""}`}>
               <span />
               {readyWithRows ? "Live" : "Directory"}
@@ -189,12 +203,12 @@ export function DirectoryView() {
             <h1>Directory</h1>
             <p>Public operators ranked by rewarded work, PFT earned and alignment, the average daily work-quality score over the last {windowDays} days.</p>
             <a className="validator-directory-cta" href="#settings/validator"><Server size={16} aria-hidden="true" />Run a validator? Link it</a>
-          </div>
+          </div>}
           <div className="directory-header-actions">
             <div className="directory-stats">
               <HeaderStat label="operators" value={status === "ready" ? totals.operators || 0 : "—"} />
               <HeaderStat label="tasks rewarded" value={status === "ready" ? Number(totals.tasksRewarded || 0).toLocaleString("en-US") : "—"} />
-              <HeaderStat label="PFT distributed" value={status === "ready" ? formatCompactPft(totals.pftDistributed) : "—"} accent />
+              <HeaderStat label="PFT distributed" value={status === "ready" ? (isL1 ? formatPft : formatCompactPft)(totals.pftDistributed) : "—"} accent />
             </div>
             <button
               className="directory-refresh"
@@ -211,15 +225,22 @@ export function DirectoryView() {
 
         <section className="directory-board" aria-label="Operator leaderboard">
           <div className="directory-board-title">
-            <div>
+            {!isL1 && <div>
               <h2>Leaderboard</h2>
               <p>Rank score = 3x network tasks + personal tasks + rewards/25000 + alignment.</p>
               <small>Showing public, discoverable operators only.</small>
-            </div>
+            </div>}
             <div className="validator-filter" aria-label="Filter leaderboard">
               <button type="button" aria-pressed={!validatorsOnly} onClick={() => setValidatorsOnly(false)}>All operators</button>
               <button type="button" aria-pressed={validatorsOnly} onClick={() => setValidatorsOnly(true)}>Validators</button>
+              {isL1 && <a href="#settings/validator">Link validator</a>}
             </div>
+            {isL1 && <div className="leaderboard-search">
+              <select value={sortKey} aria-label="Sort leaderboard" onChange={event => setSortKey(event.target.value)}>
+                {sortColumns(windowDays).map(column => <option key={column.key} value={column.key}>{column.label}</option>)}
+              </select>
+              <input type="search" aria-label="Find operator" placeholder="Find operator" value={query} onChange={event => setQuery(event.target.value)} />
+            </div>}
           </div>
 
           <div className="directory-row directory-row-head" role="row">
@@ -228,6 +249,7 @@ export function DirectoryView() {
             {sortColumns(windowDays).map((column) => (
               <button
                 className={sortKey === column.key ? "is-active" : ""}
+                aria-pressed={sortKey === column.key}
                 key={column.key}
                 onClick={() => setSortKey(column.key)}
                 type="button"
@@ -240,11 +262,12 @@ export function DirectoryView() {
           {operators.length > 0 ? (
             <div className="directory-rows">
               {operators.map((operator) => (
-                <OperatorRow key={operator.accountId} operator={operator} windowDays={windowDays} />
+                <OperatorRow isL1={isL1} key={operator.accountId} operator={operator} windowDays={windowDays} />
               ))}
             </div>
           ) : (
-            validatorsOnly && status === "ready" ? <div className="directory-empty">No publicly listed validators in this leaderboard yet.</div>
+            search && status === "ready" ? <div role="status" className="directory-empty">No matching operators.</div>
+              : validatorsOnly && status === "ready" ? <div className="directory-empty">No publicly listed validators in this leaderboard yet.</div>
               : <DirectoryStatus onRefresh={() => loadDirectory()} status={status} />
           )}
         </section>

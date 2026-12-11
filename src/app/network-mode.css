@@ -1,3 +1,4 @@
+@import "./l1-interface.css";
 .network-mode-switch {
   display: flex;
   align-items: center;

@@ -1,3 +1,4 @@
+import { taskNetworkFields } from "./task-network.js";
 import { requestJson } from "../../api";
 
 export const taskRequestCanonicalText =
@@ -52,6 +53,11 @@ function buildRequestEvent({
   return eventIdFor(basePayload).then((eventId) => ({ ...basePayload, event_id: eventId }));
 }
 
+export function taskRequestRecorded(result) {
+  return ["direct_write", "l1_pq_direct_write"].includes(result?.offchainLifecycle?.writeSource) ||
+    String(result?.txHash || "").startsWith("offchain:");
+}
+
 export async function publishTaskRequest({
   accountId = "",
   linkedWalletAddress = "",
@@ -102,6 +108,7 @@ export async function publishTaskRequest({
   if (!config.ok || (!directConfig && (!config.body?.tasknodeEncryptionPubkey || !config.body?.requestBundle))) {
     throw new Error(config.body?.message || "Task request publishing is not configured.");
   }
+  taskNetworkFields(config.body, linkedWalletAddress);
   const dualWrite = Boolean(config.body?.offchainLifecycle?.enabled && config.body?.offchainLifecycle?.dualWrite);
   const directOffchain = Boolean(config.body?.offchainLifecycle?.enabled && !dualWrite);
 

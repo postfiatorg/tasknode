@@ -28,7 +28,7 @@ function HeroPortrait({ label, nft }) {
   );
 }
 
-export function ProfileHero({ alignment = null, avatarNft = null, rewardHistory = null, rewardRange = "28d", session = null }) {
+export function ProfileHero({ children, showStats = true, alignment = null, avatarNft = null, rewardHistory = null, rewardRange = "28d", session = null }) {
   const handle = String(session?.hiveHandle || "").replace(/^@+/, "");
   const name = session?.publicDisplayName || session?.displayName || (handle ? `@${handle}` : "Your profile");
   const totals = rewardHistory?.totals || {};
@@ -52,7 +52,8 @@ export function ProfileHero({ alignment = null, avatarNft = null, rewardHistory 
           </div>
         </div>
       </div>
-      <dl className="pf-stats">
+      {children}
+      {showStats && <dl className="pf-stats">
         <div className="pf-stat">
           <dt>PFT earned</dt>
           <dd>{fmtPft(totalPft)}</dd>
@@ -73,7 +74,7 @@ export function ProfileHero({ alignment = null, avatarNft = null, rewardHistory 
           <dd>{fmtPft(totals.airdropPft || 0)}</dd>
           <p>{fmtN(totals.airdropCount || 0)} in the last {rangeLabel}</p>
         </div>
-      </dl>
+      </dl>}
     </header>
   );
 }

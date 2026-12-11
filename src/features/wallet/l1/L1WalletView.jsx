@@ -1,7 +1,7 @@
 import { useGallery } from "./gallery/useGallery.js";
 import Profile, { useProfileLocation } from './profile/index.jsx';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowUpRight, ChartCandlestick, Download, Ellipsis, FileKey, HandCoins, History, House, KeyRound, Landmark, LayoutGrid, Lock, ShieldCheck, Wallet } from "lucide-react";
+import { ArrowDownToLine, ArrowUpRight, ChartCandlestick, Download, FileKey, HandCoins, History, House, Landmark, LayoutGrid, Lock } from "lucide-react";
 // Secondary views load on first use so the wallet shell stays small.
 const Bridge = lazy(() => import("./bridge/index.jsx"));
 const Market = lazy(() => import("./market/index.jsx"));
@@ -39,13 +39,13 @@ function WalletMenu({ onBackup, onLock, onOpenLegacyWallet }) {
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, [open]);
   return <div className="l1-menu" ref={root}>
-    <button ref={trigger} type="button" className="l1-btn is-sm" aria-haspopup="true" aria-expanded={open} aria-label="Wallet menu" onClick={() => setOpen(value => !value)}><Ellipsis size={16} aria-hidden /></button>
+    <button ref={trigger} type="button" className="l1-btn is-sm" aria-haspopup="true" aria-expanded={open} aria-label="Wallet menu" onClick={() => setOpen(value => !value)}>Wallet tools</button>
     {open && <div className="l1-menu-pop">
       <button type="button" onClick={() => { setOpen(false); onBackup(); }}><Download size={16} aria-hidden />Download encrypted backup</button>
       <p className="l1-menu-note">The file is encrypted with your passphrase. Keep both; neither is stored by Task Node.</p>
       {onOpenLegacyWallet && <>
         <hr />
-        <button type="button" onClick={() => { setOpen(false); onOpenLegacyWallet(); }}><History size={16} aria-hidden />Current-chain wallet (r…)</button>
+        <button type="button" onClick={() => { setOpen(false); onOpenLegacyWallet(); }}><History size={16} aria-hidden />Legacy wallet (r…)</button>
       </>}
       <hr />
       <button type="button" onClick={() => { setOpen(false); onLock(); }}><Lock size={16} aria-hidden />Lock L1 wallet</button>
@@ -56,41 +56,21 @@ function WalletMenu({ onBackup, onLock, onOpenLegacyWallet }) {
 function Gate({ exists, busy, passphrase, setPassphrase, seed, setSeed, openWallet, restoreBackup }) {
   return <>
     <Card className="l1-gate">
-      <div className="l1-gate-art">
-        <div>
-          <div className="l1-eyebrow">Post Fiat L1 · FastPay</div>
-          <h2>A wallet built for the quantum era.</h2>
-          <p>Send sub-second FastPay PFT, bridge USDC from Solana (Phantom) or Ethereum, and explore NAVCoins on postfiat-testnet-1.</p>
-        </div>
-        <ul className="l1-gate-points">
-          <li><ShieldCheck size={16} aria-hidden /><span>Protected by SLH-DSA root authority and ML-DSA-87 everyday post-quantum keys.</span></li>
-          <li><KeyRound size={16} aria-hidden /><span>Keys are created and encrypted in this browser. Task Node never sees them.</span></li>
-          <li><Wallet size={16} aria-hidden /><span>FastPay objects, consensus balances, and receipts are verified straight from the chain.</span></li>
-        </ul>
-      </div>
-      <form className="l1-gate-form" onSubmit={event => { event.preventDefault(); if (!busy && passphrase) openWallet(false); }}>
-        <div>
-          <div className="l1-eyebrow">{exists ? "Welcome back" : "Get started"}</div>
-          <h2 style={{ marginTop: 4 }}>{exists ? "Unlock your wallet" : "Create your wallet"}</h2>
-        </div>
+      <form className="l1-gate-form" onSubmit={event => { event.preventDefault(); if (!busy && passphrase) openWallet(!exists && Boolean(seed.trim())); }}>
+        <h2>{exists ? "Unlock your wallet" : "Create your wallet"}</h2>
         <p>{exists ? "Enter the passphrase that encrypts this wallet on this device." : "Choose a passphrase. It encrypts your wallet on this device and protects your backup file."}</p>
         <label className="l1-field"><span>Wallet passphrase</span><input aria-label="Wallet passphrase" type="password" autoComplete={exists ? "current-password" : "new-password"} value={passphrase} onChange={e => setPassphrase(e.target.value)} /></label>
-        <button type="button" className="l1-btn is-primary is-lg is-block" disabled={busy} onClick={() => openWallet(false)}>{exists ? "Unlock L1 wallet" : "Create L1 wallet"}</button>
+        <button type="button" className="l1-btn is-primary is-lg is-block" disabled={busy || !passphrase || (!exists && Boolean(seed.trim()))} onClick={() => openWallet(false)}>{exists ? "Unlock L1 wallet" : "Create L1 wallet"}</button>
         {!exists && <div className="l1-restore">
           <div className="l1-or">or restore</div>
           <div className="l1-restore-row">
             <label className="l1-field"><span>Recovery seed</span><input aria-label="Recovery seed" type="password" autoComplete="off" value={seed} onChange={e => setSeed(e.target.value)} /></label>
-            <button type="button" className="l1-btn" style={{ minHeight: 46 }} disabled={busy || !seed} onClick={() => openWallet(true)}>Import recovery seed</button>
+            <button type="button" className="l1-btn" style={{ minHeight: 46 }} disabled={busy || !seed.trim() || !passphrase} onClick={() => openWallet(true)}>Import recovery seed</button>
           </div>
           <label className="l1-file"><FileKey size={18} aria-hidden /><span>Encrypted backup<small>{passphrase ? "Choose the .json backup file to restore." : "Enter the backup passphrase above first."}</small></span><input aria-label="Encrypted backup" type="file" accept=".json,application/json" disabled={busy || !passphrase} onChange={restoreBackup} /></label>
         </div>}
       </form>
     </Card>
-    <div className="l1-howto" aria-label="How it works">
-      <div><span className="l1-step-num">1</span><span><b>Wrap &amp; send via FastPay</b><p>Wrap L1 PFT into owned objects for sub-second FastPay transfers on postfiat-testnet-1.</p></span></div>
-      <div><span className="l1-step-num">2</span><span><b>Bridge USDC (Solana &amp; Ethereum)</b><p>Connect Phantom on Solana or MetaMask on Ethereum to deposit or withdraw PFUSDC.</p></span></div>
-      <div><span className="l1-step-num">3</span><span><b>Choose a NAVCoin</b><p>Use PFUSDC on the order book and review available cash-in options before buying.</p></span></div>
-    </div>
   </>;
 }
 
@@ -182,16 +162,15 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
   if (profileRoute) return <Profile slug={profileRoute.slug || "b24"} epoch={profileRoute.epoch} />;
   if (!accountId) return <div className="route-scroll"><div className="l1w"><Card>
     <ViewHeader eyebrow="Post Fiat L1 · FastPay" title="L1 wallet" subtitle="Sign in to view your available balance in PFT, PFUSDC, and NAVCoins, send FastPay transfers, bridge USDC, and review activity." />
-    {onOpenLegacyWallet && <div className="l1-row" style={{ marginTop: 12 }}><button type="button" className="l1-btn is-sm" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Current-chain wallet (r…)</button></div>}
+    {onOpenLegacyWallet && <div className="l1-row" style={{ marginTop: 12 }}><button type="button" className="l1-btn is-sm" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Legacy wallet (r…)</button></div>}
   </Card></div></div>;
   const Tab = tabs[tab];
   const view = tab === ISSUER.id ? ISSUER : VIEWS.find(item => item.id === tab);
   return <L1WalletContext.Provider value={client}><div className="route-scroll"><div className="l1w">
-    <Experimental />
     <header className="l1-head">
-      <div><div className="l1-eyebrow">Post Fiat · FastPay &amp; quantum-resistant L1</div><h1>L1 wallet</h1></div>
+      <h1>Wallet</h1>
       <div className="l1-head-side">
-        {onOpenLegacyWallet && <button type="button" className="l1-btn is-sm is-ghost" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Current chain</button>}
+        {!address && onOpenLegacyWallet && <button type="button" className="l1-btn is-sm is-ghost" onClick={onOpenLegacyWallet}><History size={14} aria-hidden />Legacy wallet</button>}
         {address && <>
           <span className="l1-network" title="Post Fiat network"><span className="l1-dot" aria-hidden />{client.chainId}</span>
           <IdChip value={address} label="wallet address" testId="l1-address" />
@@ -199,6 +178,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
         </>}
       </div>
     </header>
+    <Experimental />
     {error && <div style={{ marginBottom: 16 }}><Notice tone="danger" role="alert">{error}</Notice></div>}
     {!address ? <Gate {...{ exists, busy, passphrase, setPassphrase, seed, setSeed, openWallet, restoreBackup }} /> : <>
       {backupDue && <div style={{ marginBottom: 18 }}><Notice tone="warning" title="Back up this wallet before adding funds" action={<button type="button" className="l1-btn is-sm" onClick={downloadBackup}><Download size={14} aria-hidden />Back up now</button>}>Download the encrypted backup and keep your passphrase somewhere safe. Without both, a lost browser means lost funds.</Notice></div>}

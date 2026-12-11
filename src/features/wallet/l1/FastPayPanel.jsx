@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Layers, Zap } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, Layers } from 'lucide-react';
 import { pftInputAtoms } from './lib/tx-builder.js';
 import { FASTPAY_MAX_INPUTS, OWNED_DEPOSIT_DEFAULT_FEE_ATOMS } from './lib/fastpay.js';
-import { Amount, Badge, Notice, Skeleton, Spinner } from './ui.jsx';
+import { Amount, Notice, Skeleton, Spinner } from './ui.jsx';
 
-export default function FastPayPanel({ client, balances, loading, onRefresh }) {
+export default function FastPayPanel({ client, balances, loading, onRefresh, children }) {
   const [mode, setMode] = useState(''); // '' | 'wrap' | 'unwrap'
   const [inputAmount, setInputAmount] = useState('');
   const [busy, setBusy] = useState(false);
@@ -13,6 +13,7 @@ export default function FastPayPanel({ client, balances, loading, onRefresh }) {
   const fastpayAtoms = BigInt(balances?.fastpayAtoms ?? 0n);
   const consensusAtoms = BigInt(balances?.consensusAtoms ?? (balances?.pft?.account || balances?.pft)?.balance ?? 0);
   const totalPftAtoms = BigInt(balances?.totalPftAtoms ?? (fastpayAtoms + consensusAtoms));
+  const fastpayShare = totalPftAtoms > 0n ? Number(fastpayAtoms * 10000n / totalPftAtoms) / 100 : 0;
   const objectCount = balances?.ownedObjects?.length ?? 0;
   const needsMerge = Boolean(balances?.needsMerge || objectCount > FASTPAY_MAX_INPUTS);
 
@@ -73,42 +74,42 @@ export default function FastPayPanel({ client, balances, loading, onRefresh }) {
     <div className="l1-fastpay-box" aria-label="Unified PFT balance">
       <div className="l1-fastpay-head">
         <div>
-          <div className="l1-eyebrow">Available balance · Unified PFT</div>
+          <div className="l1-eyebrow">Available balance</div>
           <div className="l1-fastpay-total" data-testid="l1-unified-pft">
-            {loading ? <Skeleton width="180px" height={34} /> : <Amount atoms={totalPftAtoms} unit="PFT" />}
+            {loading ? <Skeleton width="180px" height={34} /> : !balances ? 'Unavailable' : <Amount atoms={totalPftAtoms} unit="PFT" />}
           </div>
         </div>
-        <Badge tone={fastpayAtoms > 0n ? 'accent' : 'neutral'} dot>
-          <Zap size={12} aria-hidden />FastPay {fastpayAtoms > 0n ? 'ready' : 'idle'}
-        </Badge>
+        {children}
       </div>
-
       <div className="l1-fastpay-split">
+        <div className="l1-eyebrow">Balance split</div>
+        {totalPftAtoms > 0n && <div className="l1-balance-track" aria-hidden="true">
+          <div style={{ width: fastpayShare + '%' }} />
+        </div>}
         <div className="l1-fastpay-lane">
           <span className="l1-muted l1-small">FastPay (instant)</span>
-          <strong data-testid="l1-fastpay-pft">{loading ? <Skeleton width="90px" height={18} /> : <Amount atoms={fastpayAtoms} unit="PFT" />}</strong>
-          <small className="l1-muted">{objectCount} {objectCount === 1 ? 'object' : 'objects'} · sub-second finality</small>
+          <strong data-testid="l1-fastpay-pft">{loading ? <Skeleton width="90px" height={18} /> : !balances ? '—' : <Amount atoms={fastpayAtoms} unit="PFT" />}</strong>
+          <small className="l1-muted">{balances && <>{objectCount} {objectCount === 1 ? 'object' : 'objects'}</>}</small>
         </div>
         <div className="l1-fastpay-lane">
           <span className="l1-muted l1-small">L1 Consensus</span>
-          <strong data-testid="l1-consensus-pft">{loading ? <Skeleton width="90px" height={18} /> : <Amount atoms={consensusAtoms} unit="PFT" />}</strong>
-          <small className="l1-muted">Pays L1 fees &amp; wraps to FastPay</small>
+          <strong data-testid="l1-consensus-pft">{loading ? <Skeleton width="90px" height={18} /> : !balances ? '—' : <Amount atoms={consensusAtoms} unit="PFT" />}</strong>
+          <small className="l1-muted">Transfers and network fees</small>
         </div>
-      </div>
-
-      <div className="l1-fastpay-actions">
-        <button type="button" className="l1-btn is-sm is-accent" disabled={busy || consensusAtoms === 0n} onClick={() => openMode('wrap')}>
-          <ArrowDownToLine size={14} aria-hidden />Wrap to FastPay
-        </button>
-        <button type="button" className="l1-btn is-sm" disabled={busy || fastpayAtoms === 0n} onClick={() => openMode('unwrap')}>
-          <ArrowUpFromLine size={14} aria-hidden />Unwrap to L1
-        </button>
-        {objectCount >= 2 && (
-          <button type="button" className={`l1-btn is-sm${needsMerge ? ' is-primary' : ''}`} disabled={busy} onClick={handleMerge}>
-            {busy && !mode ? <Spinner size={14} /> : <Layers size={14} aria-hidden />}
-            {needsMerge ? `Merge fragments (${objectCount})` : `Merge (${objectCount})`}
+        <div className="l1-fastpay-actions">
+          <button type="button" className="l1-btn is-sm is-accent" disabled={busy || consensusAtoms === 0n} onClick={() => openMode('wrap')}>
+            <ArrowDownToLine size={14} aria-hidden />Wrap to FastPay
           </button>
-        )}
+          <button type="button" className="l1-btn is-sm" disabled={busy || fastpayAtoms === 0n} onClick={() => openMode('unwrap')}>
+            <ArrowUpFromLine size={14} aria-hidden />Unwrap to L1
+          </button>
+          {objectCount >= 2 && (
+            <button type="button" className={`l1-btn is-sm${needsMerge ? ' is-primary' : ''}`} disabled={busy} onClick={handleMerge}>
+              {busy && !mode ? <Spinner size={14} /> : <Layers size={14} aria-hidden />}
+              {needsMerge ? `Merge fragments (${objectCount})` : `Merge (${objectCount})`}
+            </button>
+          )}
+        </div>
       </div>
 
       {needsMerge && (

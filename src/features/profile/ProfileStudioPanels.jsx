@@ -326,7 +326,7 @@ export function ProfileStudio({
   );
 }
 
-export function PFTTimeseries({ error = "", history, loading = false, onRangeChange, range = "28d" }) {
+export function PFTTimeseries({ dailyBars = false, error = "", history, loading = false, onRangeChange, range = "28d" }) {
   const points = history?.points || [];
   const rewardPft = Number(history?.totals?.rewardPft || 0);
   const airdropPft = Number(history?.totals?.airdropPft || 0);
@@ -357,7 +357,7 @@ export function PFTTimeseries({ error = "", history, loading = false, onRangeCha
         ) : error ? (
           <p className="pf-error">{error}</p>
         ) : (
-          <RewardsChart data={points} />
+          <RewardsChart dailyBars={dailyBars} data={points} />
         )}
       </div>
     </section>

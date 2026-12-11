@@ -20,7 +20,6 @@ import { useDeepResearchPolling } from "./use-deep-research-polling.js";
 import { replaceDeepResearchAssistant } from "./deep-research-turns.js";
 import { ComposerModeChip } from "./ComposerModeChip.jsx";
 import { ToolMenuRow } from "../shell/ShellControls";
-import { publishTaskRequest } from "../tasks/task-request-actions.js";
 import { evaluateTaskRequestUnlockPolicy } from "../tasks/task-request-unlock-policy.js";
 import { CHAT_MODALITIES, CHAT_PERSONAS, DEFAULT_CHAT_PERSONA, chatPersonaDefinition, chatPersonaIsModality, normalizeChatPersona } from "../../../shared/chat-personas.js";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MAX_COUNT, CHAT_COMPOSER_MAX_HEIGHT, CHAT_PASTE_ATTACHMENT_THRESHOLD, CHAT_PERSONA_ICONS, CHAT_SCROLL_BOTTOM_THRESHOLD, CHAT_STARTER_PROMPTS, HIVE_CHAT_PLACEHOLDER, HIVE_CHAT_TITLE, TASK_REQUEST_CANONICAL_TEXT, TASK_REQUEST_PLACEHOLDER, clientHistoryPayloadFromTurns, serializeChatAttachments } from "../../app/app-shell-shared.jsx";
@@ -500,6 +499,7 @@ export function ChatSurface({
     }
     try {
       if (isTaskRequest) {
+        const { publishTaskRequest, taskRequestRecorded } = await import("../tasks/task-request-actions.js");
         const result = await publishTaskRequest({
           accountId,
           linkedWalletAddress,
@@ -517,8 +517,7 @@ export function ChatSurface({
             setStatusTone("muted");
           },
         });
-        const directRecorded = result?.offchainLifecycle?.writeSource === "direct_write" ||
-          String(result?.txHash || "").startsWith("offchain:");
+        const directRecorded = taskRequestRecorded(result);
         const receipt = directRecorded
           ? "Task request recorded in Task Node."
           : `Task request published to PFT. Transaction ${String(result.txHash || "").slice(0, 12)}...`;

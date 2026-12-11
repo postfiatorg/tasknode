@@ -1,3 +1,4 @@
+import { LEGACY_TASK_FIELDS, taskNetworkFields } from "./task-network.js";
 import { requestJson } from "../../api";
 import { buildActorTransitionSignature } from "./task-transition-signature.js";
 
@@ -183,6 +184,7 @@ export async function processTaskEvidenceFile({
 }
 
 async function buildSubmissionPayload({
+  networkFields = LEGACY_TASK_FIELDS,
   detail = {},
   linkedWalletAddress = "",
   method = "text",
@@ -210,9 +212,8 @@ async function buildSubmissionPayload({
   const artifactType = compactedEvidenceItems.length > 1 ? "mixed" : evidence.artifact_type;
   const basePayload = {
     schema,
-    protocol: "tasknode.pftl",
+    ...networkFields,
     created_at: createdAt,
-    chain: "pftl-testnet",
     task_id: taskId,
     actor_wallet: linkedWalletAddress,
     subject_wallet: linkedWalletAddress,
@@ -278,6 +279,7 @@ export async function publishTaskEvidenceSubmission({
   }
 
   const submissionPayload = await buildSubmissionPayload({
+    networkFields: taskNetworkFields(config.body, linkedWalletAddress),
     detail: {
       ...detail,
       actions: detail?.actions || config.body?.actions || {},

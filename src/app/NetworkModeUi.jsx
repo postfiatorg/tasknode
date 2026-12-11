@@ -64,9 +64,9 @@ export function NetworkModeBanner({
       <div className="network-mode-banner" role="status">
         <Radio size={14} strokeWidth={1.75} aria-hidden />
         <span>
-          <strong>Post Fiat L1 ({chainId})</strong> — Wallet, Tasks (<code>pf.msg.v1</code> / <code>pf.ptr</code> v5),
-          FastPay rewards, and Context Doc are running on the new network.
-          {!l1WalletLinked && " Link your Option D wallet to sign and receive FastPay payouts."}
+          <strong>Post Fiat L1 · {chainId}</strong>
+          {saving && " · Switching…"}
+          {!l1WalletLinked && " · Link a wallet for signing and FastPay rewards."}
           {error && ` ${error}`}
         </span>
         {!l1WalletLinked && typeof onOpenWallet === "function" && (

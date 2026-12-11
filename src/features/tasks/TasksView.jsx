@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Flag, MoreHorizontal, Plus, Trophy } from "lucide-react";
 import { NetworkTaskEligibilityPanel } from "./NetworkTaskEligibilityPanel.jsx";
 import { firstActiveCapacityBlockerTaskId } from "./network-task-eligibility-state.js";
-import { TaskRequestModal } from "./TaskRequestModal.jsx";
 import { TaskRequestQueue } from "./TaskRequestQueue.jsx";
 import { TaskRow } from "./TaskRow.jsx";
 import { settledTaskRequestHasVisibleOutstanding, shouldRevealSettledOutstandingTask, shouldStartTaskRequestSettle, taskRequestSettleDeadline } from "./task-refresh-policy.js";
@@ -10,7 +9,10 @@ import { findTaskById, outstandingTaskKindCounts, reconcileTaskVisibleState } fr
 import { EmptyState } from "../chat/AppChatDialogs.jsx";
 import { EMPTY_TASKS, recordClientObservabilityEvent } from "../../app/app-shell-shared.jsx";
 
+const TaskRequestModal = lazy(() => import("./TaskRequestModal.jsx").then(module => ({ default: module.TaskRequestModal })));
+
 export function TasksView({
+  isL1 = false,
   accountId = "",
   directOffchainTaskLifecycle = false,
   linkedWalletAddress = "",
@@ -293,7 +295,7 @@ export function TasksView({
           <div>
             <h1>Tasks</h1>
             <p>
-              <strong>{outstandingCount} outstanding</strong>
+              <strong>{outstandingCount} {isL1 ? "open" : "outstanding"}</strong>
               {outstandingCount > 0 && (
                 <>
                   <span aria-hidden="true">.</span>
@@ -356,11 +358,12 @@ export function TasksView({
             return (
               <button
                 className={active ? "active" : ""}
+                aria-pressed={active}
                 key={tab.key}
                 onClick={() => setTasksTab(tab.key)}
                 type="button"
               >
-                {tab.label}
+                {isL1 ? ({ outstanding: "Open", verification: "In review" }[tab.key] || tab.label) : tab.label}
                 <span>{tab.count}</span>
               </button>
             );
@@ -386,17 +389,19 @@ export function TasksView({
           />
         )}
         {taskRequestOpen && (
-          <TaskRequestModal
-            accountId={accountId}
-            directOffchain={directOffchainTaskLifecycle}
-            linkedWalletAddress={linkedWalletAddress}
-            onClose={() => setTaskRequestOpen(false)}
-            onRecorded={handleTaskRequestRecorded}
-            onWalletUnlock={onWalletUnlock}
-            walletSecret={walletSecret}
-            walletUnlockPending={walletUnlockPending}
-            walletVault={walletVault}
-          />
+          <Suspense fallback={<div role="status">Loading task request…</div>}>
+            <TaskRequestModal
+              accountId={accountId}
+              directOffchain={directOffchainTaskLifecycle}
+              linkedWalletAddress={linkedWalletAddress}
+              onClose={() => setTaskRequestOpen(false)}
+              onRecorded={handleTaskRequestRecorded}
+              onWalletUnlock={onWalletUnlock}
+              walletSecret={walletSecret}
+              walletUnlockPending={walletUnlockPending}
+              walletVault={walletVault}
+            />
+          </Suspense>
         )}
       </div>
     </div>

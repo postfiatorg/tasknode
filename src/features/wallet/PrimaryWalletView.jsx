@@ -6,6 +6,7 @@ const WalletView = lazy(() => import("./WalletView").then((module) => ({ default
 
 export default function PrimaryWalletView({
   l1Enabled,
+  forcedL1Only = false,
   l1AccountId,
   isAccountCurrent,
   onL1WalletLinked = null,
@@ -21,13 +22,13 @@ export default function PrimaryWalletView({
     );
   }
 
-  if (showLegacy) {
+  if (showLegacy && !forcedL1Only) {
     return (
       <div className="l1-legacy-wrap">
-        <div className="l1-legacy-bar" role="region" aria-label="Current-chain wallet notice">
+        <div className="l1-legacy-bar" role="region" aria-label="Legacy wallet notice">
           <span>
             <History size={14} aria-hidden />
-            <strong>Current-chain wallet</strong> — your <code>r…</code> wallet on <code>postfiatd</code>. It works as before.
+            <strong>Legacy wallet</strong> · <code>postfiatd</code> · Transactions here use your <code>r…</code> address.
           </span>
           <button type="button" className="l1-btn is-sm is-primary" onClick={() => setShowLegacy(false)}>
             <ArrowLeft size={14} aria-hidden />
@@ -47,7 +48,7 @@ export default function PrimaryWalletView({
         key={l1AccountId || "signed-out"}
         accountId={l1AccountId}
         isAccountCurrent={isAccountCurrent}
-        onOpenLegacyWallet={() => setShowLegacy(true)}
+        onOpenLegacyWallet={forcedL1Only ? null : () => setShowLegacy(true)}
         onL1WalletLinked={onL1WalletLinked}
       />
     </Suspense>
