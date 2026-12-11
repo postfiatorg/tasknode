@@ -904,3 +904,25 @@ test("unpinIpfsCid supports Kubo + Pinata and treats 404/not-pinned as alreadyUn
   assert.equal(result.attempts[1].alreadyUnpinned, false);
   assert.equal(calls.length, 2);
 });
+
+test("task archives distinguish offers from actual payouts without rounding", async () => {
+  const store = createInMemoryHistoryPortStore({
+    taskProjectionsByAccount: {
+      user: [
+        { task_id: "open", status: "offered", reward_offer_pft: "125.000000", reward_actual_pft: "0.000000" },
+        { task_id: "paid", status: "rewarded", reward_offer_pft: "125.000000", reward_actual_pft: "105.000001" },
+        { task_id: "zero", status: "completed", reward_offer_pft: "125.000000", reward_actual_pft: "0.000000" },
+        { task_id: "old", status: "rewarded", reward_pft: 15 },
+      ],
+    },
+  });
+  const { items } = await collectAccountLegacyHistory("user", { store, fetchLegacyBlobs: false });
+  const tasks = Object.fromEntries(items.map(({ id, content }) => [id, content]));
+  assert.equal(tasks.open.rewardPft, "125.000000");
+  assert.equal(tasks.open.rewardActualPft, "0.000000");
+  assert.equal(tasks.paid.rewardOfferPft, "125.000000");
+  assert.equal(tasks.paid.rewardActualPft, "105.000001");
+  assert.equal(tasks.paid.rewardPft, "105.000001");
+  assert.equal(tasks.zero.rewardPft, "0.000000");
+  assert.equal(tasks.old.rewardPft, 15);
+});

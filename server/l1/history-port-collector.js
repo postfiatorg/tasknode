@@ -849,7 +849,13 @@ export async function collectAccountLegacyHistory(
       allowUnpin: isTerminalTask,
       sourceKind: "task_projection",
     });
-    const rewardPft = row?.reward_actual_pft ?? row?.reward_offer_pft ?? row?.reward_pft ?? null;
+    // Both Postgres columns default to zero. Keep the exact decimal amounts
+    // separate, including an explicit zero payout on a finished task.
+    const rewardOfferPft = row?.reward_offer_pft ?? null;
+    const rewardActualPft = row?.reward_actual_pft ?? null;
+    const rewardPft = isTerminalTask
+      ? rewardActualPft ?? rewardOfferPft ?? row?.reward_pft ?? null
+      : rewardOfferPft ?? rewardActualPft ?? row?.reward_pft ?? null;
     addItem({
       kind: "task",
       id: cleanText(row?.task_id || `task_proj_${i + 1}`, 180),
@@ -862,6 +868,8 @@ export async function collectAccountLegacyHistory(
         status: row?.status || "",
         taskClass: row?.task_kind || row?.task_class || "",
         rewardPft,
+        rewardOfferPft,
+        rewardActualPft,
         relatedLegacyCids: primaryCid ? [primaryCid] : [],
         source: "task_projection",
         hydrationStatus: hydration.status,
