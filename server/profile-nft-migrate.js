@@ -265,9 +265,6 @@ export async function profileNftMigrate({
       } else {
         newOwnerAccount = addressFromPublicKey(Buffer.from(publicKeyHex, "hex"));
       }
-      if (row?.status === "claim_signed" && row.new_owner_account === newOwnerAccount) {
-        return { status: 200, body: await burnStep({ row, env, prepareBurn }) };
-      }
       const relay = await relayCall(env, "/nft/status", { nftokenId: tokenId }, fetchImpl);
       if (relay.chainId === DEFAULT_L1_CHAIN_ID && !isMlDsa87) {
         throw fail("option_d_ml_dsa_87_key_required");
@@ -286,6 +283,15 @@ export async function profileNftMigrate({
         if (!resolvedHex || resolvedHex !== publicKeyHex || !Number.isInteger(resolvedEpoch) || resolvedEpoch < 1) {
           throw fail("new_owner_everyday_key_mismatch");
         }
+      }
+      // A rotation preserves the account address but requires a fresh claim.
+      // Only resume after checking the currently appointed key above.
+      if (
+        row?.status === "claim_signed" &&
+        row.new_owner_account === newOwnerAccount &&
+        row.new_owner_pubkey_hex?.toLowerCase() === publicKeyHex
+      ) {
+        return { status: 200, body: await burnStep({ row, env, prepareBurn }) };
       }
       const unsigned = buildUnsignedMigrationClaim({
         targetChainId: relay.chainId,
