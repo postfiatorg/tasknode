@@ -5,7 +5,7 @@ import { formatChatContextDocument } from "./chat-account-context.js";
 import { formatChatTaskContext } from "./chat-task-context.js";
 import { formatChatSpiritContext, isChatSpiritEnabled } from "./chat-spirit-context.js";
 import { buildMemoryContextStatus, memoryContextIsEmpty } from "./chat-context-status.js";
-import { formatSelectedChatPersona } from "./chat-persona-prompts.js";
+import { chatPersonaRunsAsWritten, formatSelectedChatPersona } from "./chat-persona-prompts.js";
 import { normalizeChatPersona } from "../shared/chat-personas.js";
 
 function boundedEnvInt(value, fallback, min, max) {
@@ -122,10 +122,10 @@ export function taskNodeInstructions({
 } = {}) {
   const formattedContextDocument = formatChatContextDocument(contextDocument);
   const formattedMemory = formatChatMemoryContext(memoryContext);
-  const formattedTasks = formatChatTaskContext(taskContext);
   const formattedDelivery = formatDeliveryContext(deliveryContext);
   const normalizedPersona = normalizeChatPersona(persona);
   if (!normalizedPersona) throw new Error("unknown_chat_persona");
+  const formattedTasks = formatChatTaskContext(taskContext, { compact: normalizedPersona !== "jobs" });
   const selectedPersona = formatSelectedChatPersona({
     persona: normalizedPersona,
     message,
@@ -134,6 +134,7 @@ export function taskNodeInstructions({
     taskBlock: formattedTasks,
     iChingProfile,
   });
+  if (selectedPersona && chatPersonaRunsAsWritten(normalizedPersona)) return selectedPersona;
   if (selectedPersona) {
     return ["The personality selected below defines who you are, your voice and your framing for every turn. The product rules that follow only limit what you may claim the app has done.",
       taskNodeInstructionsPrompt, formattedDelivery, selectedPersona]

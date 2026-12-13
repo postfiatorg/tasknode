@@ -174,6 +174,11 @@ export function chatPersonaPromptMetadata(persona = "") {
   };
 }
 
+export function chatPersonaRunsAsWritten(persona = "") {
+  const id = normalizeChatPersona(persona);
+  return id === "odv" || id === "odv-lindy";
+}
+
 export function formatSelectedChatPersona({
   persona = "",
   message = "",
@@ -187,11 +192,16 @@ export function formatSelectedChatPersona({
   const definition = promptDefinitions[id];
   if (!definition) throw new Error("unknown_chat_persona");
   const context = personaContext({ contextDocumentBlock, memoryBlock, taskBlock });
-  const personaUser = id === "odv" || id === "odv-lindy"
-    ? definition.prompt.user
-        .replaceAll("final_string", userMessagePointer)
-        .replaceAll("full_user_context", context)
-    : ["trading-coach", "kravis", "basedgpt"].includes(id)
+  // ODV runs exactly as written (founder 2026-12-13): the prompt's own system
+  // and user text with the inquiry and context filled in, nothing appended.
+  if (chatPersonaRunsAsWritten(id)) {
+    const inquiry = String(message || "").trim() || userMessagePointer;
+    return [
+      definition.prompt.system,
+      definition.prompt.user.replaceAll("final_string", () => inquiry).replaceAll("full_user_context", () => context),
+    ].join("\n\n");
+  }
+  const personaUser = ["trading-coach", "kravis", "basedgpt"].includes(id)
       ? [definition.prompt.user, context].filter(Boolean).join("\n\n")
       : legacyModuleUserPrompt({
           id,

@@ -69,8 +69,12 @@ assert.doesNotMatch(odvInstructions, /## Experience Promise/);
 // One identity per request: a selected personality is not also "Task Node".
 assert.ok(jobsInstructions.includes("You are Task Node"));
 assert.ok(!odvInstructions.includes("You are Task Node"));
-assert.ok(odvInstructions.includes("Stay ODV for the whole conversation"));
-assert.ok(odvInstructions.includes("explicitly says they intend or are thinking about harming themselves"));
+// ODV runs as written: no product rules, header or runtime boundary around it.
+assert.ok(odvInstructions.startsWith("You are ODV."));
+assert.ok(!odvInstructions.includes("Selected Task Node personality"));
+assert.ok(!odvInstructions.includes("Product Surface Boundary"));
+assert.ok(!odvInstructions.includes("The personality selected below"));
+assert.ok(taskNodeInstructions({ persona: "odv", message: "ODV_INQUIRY_SENTINEL" }).includes("ODV_INQUIRY_SENTINEL"));
 
 const coachInstructions = taskNodeInstructions({
   persona: "trading-coach",
