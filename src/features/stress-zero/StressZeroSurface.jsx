@@ -23,7 +23,9 @@ const post = (path, body) => requestJson(path, {
   body: JSON.stringify(body),
 });
 
-export function StressZeroSurface({ mode = "Instant", modes = [], onExit, onMode }) {
+export function StressZeroSurface({ mode: chatMode = "Instant", modes = [], onExit, onMode }) {
+  // Help is the signed-out chat mode; it is not offered here.
+  const mode = chatMode === "Help" ? "Instant" : chatMode;
   const [faith, setFaith] = useState(null);
   const [faithDraft, setFaithDraft] = useState("");
   const [loadError, setLoadError] = useState("");

@@ -203,4 +203,18 @@ test("model picker: free default, at-cost models charged, no credit refused", as
   );
   await stressZeroGuide({ ...base, mode: "Instant", complete: async () => reply("Set."), credit: async () => { throw new Error("no credit check"); }, bill: async () => { free += 1; } });
   assert.equal(free, 0);
+  assert.equal(charged.uniqueKey, "stress_zero:r1");
+  let attempts = 0;
+  await stressZeroGuide({ ...base, mode: "Claude Opus 5.5", complete: async () => paid, credit: async () => ({ availableCreditUsd: 1 }), bill: async () => { attempts += 1; if (attempts === 1) throw new Error("db"); } });
+  assert.equal(attempts, 2);
+  let release = null;
+  const slow = stressZeroGuide({ ...base, mode: "Claude Opus 5.5", complete: () => new Promise((resolve) => { release = () => resolve(paid); }), credit: async () => ({ availableCreditUsd: 1 }), bill: async () => {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(stressZeroGuide({ ...base, mode: "Claude Opus 5.5", complete: async () => paid, credit: async () => ({ availableCreditUsd: 1 }), bill: async () => {} }), { code: "stress_zero_busy" });
+  release();
+  await slow;
+  await assert.rejects(
+    stressZeroGuide({ ...base, mode: "Claude Opus 5.5", complete: async () => paid, credit: async () => ({ availableCreditUsd: 0.000001 }), bill: async () => {} }),
+    { code: "stress_zero_credit_required" }
+  );
 });

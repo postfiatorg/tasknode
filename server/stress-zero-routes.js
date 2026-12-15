@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CONTEXT_BRIEFING_MODEL, contextBriefingForAccount, zeroRetention } from "./context-briefing.js";
-import { chatExecutionStatus, chatModeConfig, modelForMode, normalizedChatMode } from "./chat-mode-runtime.js";
+import { actualChatCost, chatExecutionStatus, chatModeConfig, modelForMode, normalizedChatMode } from "./chat-mode-runtime.js";
 import { openRouterUsage } from "./chat-provider-usage.js";
 import { inferenceChatCompletion, outputTextFromInference } from "./inference.js";
 import { recordBillableModelRun } from "./repositories/chat-billing.js";
@@ -37,15 +37,51 @@ export async function stressZeroGuide({
   complete = inferenceChatCompletion, credit = usageSummary, bill = recordBillableModelRun,
 } = {}) {
   const request = stressZeroModelRequest(mode);
-  if (request.billed && Number((await credit({ accountId })).availableCreditUsd || 0) <= 0) {
-    throw fail("stress_zero_credit_required", 402, `${request.label} is charged at cost and needs chat credit. Top up, or choose Instant, which is free here.`);
-  }
   const messages = [
     { role: "system", content: stressZeroSystemPrompt({ faith, context: state.context }) },
     { role: "user", content: stressZeroUserPrompt(kind, state) },
     ...(kind === "talk" ? stressZeroTalkTurns(state) : []),
   ];
-  const result = await complete({
+  const call = () => stressZeroCall({ request, messages, kind, complete });
+  const answer = (result) => {
+    const text = outputTextFromInference(result.body);
+    if (!text) throw Object.assign(new Error("stress_zero_empty_reply"), { status: 502 });
+    return kind === "thought" ? parseStressZeroThought(text) : { text };
+  };
+  if (!request.billed) return answer(await call());
+  // One charged call per account at a time, so two requests cannot both pass
+  // the credit check against the same balance on this server.
+  if (charging.has(accountId)) throw fail("stress_zero_busy", 429, "The coach is still answering. Wait for that reply first.");
+  charging.add(accountId);
+  try {
+    // As in chat: the balance must cover an estimate of this call before it is made.
+    const config = chatModeConfig(request.label);
+    const promptChars = messages.reduce((total, message) => total + message.content.length, 0);
+    const estimateUsd = actualChatCost(request.label, { inputTokens: Math.ceil(promptChars / 3), outputTokens: config.estimatedOutputTokens || 1800 });
+    if (Number((await credit({ accountId })).availableCreditUsd || 0) < estimateUsd) {
+      throw fail("stress_zero_credit_required", 402, `${request.label} is charged at cost and needs chat credit. Top up, or choose Instant, which is free here.`);
+    }
+    const result = await call();
+    // Charged for what the provider billed, whether or not the reply is usable.
+    // The key makes the second attempt a no-op if the first one did land.
+    const id = result.id || result.body?.id || randomUUID();
+    const charge = {
+      accountId, conversationId: "stress-zero", requestMessageId: `sz_req_${id}`, responseMessageId: `sz_res_${id}`,
+      provider: result.provider || "vercel", model: result.model || request.body.model, mode: request.label, responseId: id,
+      usage: openRouterUsage(result.body, request.label), source: "stress_zero_model_run", note: "Stress Zero",
+      metadata: { step: kind }, uniqueKey: `stress_zero:${id}`,
+    };
+    await bill(charge).catch(() => bill(charge));
+    return answer(result);
+  } finally {
+    charging.delete(accountId);
+  }
+}
+
+const charging = new Set();
+
+function stressZeroCall({ request, messages, kind, complete }) {
+  return complete({
     body: {
       ...request.body, messages, max_tokens: 16_000,
       ...(kind === "thought" ? { response_format: { type: "json_object" } } : {}),
@@ -53,18 +89,6 @@ export async function stressZeroGuide({
     capability: request.capability,
     timeoutMs: 280_000,
   });
-  if (request.billed) {
-    // Charged for what the provider billed, whether or not the reply is usable.
-    const id = result.id || result.body?.id || "";
-    await bill({
-      accountId, conversationId: "stress-zero", requestMessageId: `sz_req_${randomUUID()}`, responseMessageId: `sz_res_${randomUUID()}`,
-      provider: result.provider || "vercel", model: result.model || request.body.model, mode: request.label, responseId: id,
-      usage: openRouterUsage(result.body, request.label), source: "stress_zero_model_run", note: "Stress Zero", metadata: { step: kind },
-    });
-  }
-  const text = outputTextFromInference(result.body);
-  if (!text) throw Object.assign(new Error("stress_zero_empty_reply"), { status: 502 });
-  return kind === "thought" ? parseStressZeroThought(text) : { text };
 }
 
 export async function handleStressZeroRoute({ json, readJson, req, res, session, url } = {}) {
