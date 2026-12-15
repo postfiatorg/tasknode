@@ -4,7 +4,7 @@ import { requestEventStream, requestJson } from "../../api";
 import { byteSize, createPastedTextAttachment, formatFileSize, mimeTypeFromFilename, promptForAttachments, readFileAsDataUrl, textFromAttachment } from "../../chat-attachments";
 import { AgentMessage, AssistantMessage, AttachmentTray, UserMessage } from "./ChatMessages.jsx";
 import { IChingSetupDialog } from "./IChingSetupDialog.jsx";
-import { StressZeroSurface } from "../stress-zero/StressZeroSurface.jsx";
+import { StressZeroSurface } from "../stress-zero/StressZeroLazy.jsx";
 import { ComposerSendButton } from "./ComposerSendButton.jsx";
 import { appendAssistantDelta, chatTitleFromPrompt, createErrorAssistantTurn, createPendingAssistantTurn, createRecentPlaceholderThread, createUserTurn, formatElapsedSeconds, newClientConversationId, newClientCorrelationId, normalizeChatMessage, normalizeChatMessages, replaceTurnById, titleFromTurns, updatePendingAssistantProgress } from "./chat-turns";
 import { chatSurfaceDisplayState } from "./chat-ui-state.js";
