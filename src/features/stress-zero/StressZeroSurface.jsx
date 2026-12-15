@@ -191,13 +191,12 @@ export function StressZeroSurface({ onExit }) {
             <div className="sz-row">
               <button className="sz-btn" disabled={!faithDraft.trim()} onClick={() => void saveFaith()} type="button">Save and begin</button>
               <button className="sz-ghost" onClick={() => setFaithDraft(POST_EXAMPLE)} type="button">Use the post&apos;s example</button>
-              <button className="sz-ghost" onClick={onExit} type="button">Exit</button>
             </div>
           </div>
         )}
-        {loadError && <button className="sz-ghost" onClick={onExit} type="button">Exit</button>}
       </article>,
-      null
+      // The mode chip is always there, so the member can leave even if loading hangs.
+      <div className="composer-shell"><div className="composer"><ComposerModeChip exitLabel="Stress Zero" icon={Wind} label="Stress Zero" onExit={onExit} /></div></div>
     );
   }
   const card = (entry, body) => <article className="assistant-message" key={entry.id}>{body}</article>;
