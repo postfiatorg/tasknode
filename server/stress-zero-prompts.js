@@ -47,7 +47,7 @@ ${contextBlock}You are the user's coach. Your goal for every thought is to get t
 function workedThoughts(state = {}) {
   const thoughts = Array.isArray(state.thoughts) ? state.thoughts.slice(0, 40) : [];
   return thoughts.map((thought) =>
-    `- ${str(thought?.text, 2000)} (felt ${num(thought?.from)}/10, set its right size at ${num(thought?.to)}/10, felt ${num(thought?.now)}/10 after working it)`
+    `- ${str(thought?.text)} (felt ${num(thought?.from)}/10, set its right size at ${num(thought?.to)}/10, felt ${num(thought?.now)}/10 after working it)`
   ).join("\n");
 }
 
@@ -133,7 +133,7 @@ export function stressZeroTalkTurns(state = {}) {
   const pains = [num(state.from)];
   const lastUser = chat.findLastIndex((message) => message?.role !== "assistant");
   return chat.map((message, index) => {
-    let text = str(message?.text);
+    let text = str(message?.text, 20_000);
     if (message?.role === "assistant") return { role: "assistant", content: text };
     const pain = num(message?.pain);
     if (pain !== null) pains.push(pain);
@@ -162,7 +162,7 @@ export function parseStressZeroThought(text = "") {
   const helps = ["helps", "partly", "does not help"].includes(data.helps) ? data.helps : "";
   return {
     distortions: (Array.isArray(data.distortions) ? data.distortions : [])
-      .filter((item) => STRESS_ZERO_DISTORTIONS.includes(item?.name))
+      .filter((item, index, list) => STRESS_ZERO_DISTORTIONS.includes(item?.name) && list.findIndex((other) => other?.name === item.name) === index)
       .map((item) => ({ name: item.name, why: str(item.why, 600) })),
     helps,
     helps_why: str(data.helps_why, 600),

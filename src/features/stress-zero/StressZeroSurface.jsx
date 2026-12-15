@@ -68,7 +68,7 @@ export function StressZeroSurface({ onExit }) {
     const s = session.current;
     const state = {
       context: s.context, intent: s.intent, grat: s.grat, start: s.start,
-      thoughts: s.thoughts.map((t) => ({ text: t.text, from: t.from, to: t.to, now: t.now ?? null })),
+      thoughts: s.thoughts.slice(-40).map((t) => ({ text: t.text, from: t.from, to: t.to, now: t.now ?? null })),
       ...extra,
     };
     try {
@@ -93,9 +93,14 @@ export function StressZeroSurface({ onExit }) {
     setBusy(true);
     const reply = await say("talk", {
       thought: t.text, from: t.from, to: t.to, why: t.why, positive: t.positive,
-      dists: t.dists, helps: t.helps, helps_why: t.helpsWhy, chat: t.chat,
+      dists: t.dists, helps: t.helps, helps_why: t.helpsWhy, chat: t.chat.slice(-40),
     });
-    if (reply.text) t.chat.push({ role: "assistant", text: reply.text });
+    if (reply.text) t.chat.push({ role: "assistant", text: reply.text.slice(0, 20000) });
+    else if (text) {
+      // The coach never saw this message: take it back out and hand it back to the member.
+      t.chat.pop();
+      setInput(text);
+    }
     setBusy(false);
   }
   const go = (next) => {
@@ -122,9 +127,10 @@ export function StressZeroSurface({ onExit }) {
     }
     if (step === "intent") s.intent = text; else s.grat = text;
     setBusy(true);
-    await say(step);
+    const reply = await say(step);
     setBusy(false);
-    go(step === "intent" ? "grat" : "thought");
+    if (reply.text) go(step === "intent" ? "grat" : "thought");
+    else setInput(text);
   }
   function begin({ start, minutes, context }) {
     Object.assign(session.current, { start, context });
@@ -173,7 +179,7 @@ export function StressZeroSurface({ onExit }) {
             <div className="sz-card sz-setup">
               <h2>Set up Stress Zero</h2>
               <p className="sz-soft">Stress Zero runs on a belief you actually hold. Write it once. Every session starts from it, and every thought gets sized against it.</p>
-              <textarea className="sz-field" onChange={(event) => setFaithDraft(event.target.value)} placeholder="What do you hold to be true, beyond yourself?" rows={4} value={faithDraft} />
+              <textarea className="sz-field" maxLength={4000} onChange={(event) => setFaithDraft(event.target.value)} placeholder="What do you hold to be true, beyond yourself?" rows={4} value={faithDraft} />
               <p className="sz-muted">Private to your Task Node account. Used only in Stress Zero.</p>
               <div className="sz-row">
                 <button className="sz-btn" disabled={!faithDraft.trim()} onClick={() => void saveFaith()} type="button">Save and begin</button>
@@ -246,6 +252,7 @@ export function StressZeroSurface({ onExit }) {
           )}
           <textarea
             disabled={!typing}
+            maxLength={6000}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); } }}
             placeholder={typing ? PLACEHOLDER[step] : ""}
@@ -254,7 +261,7 @@ export function StressZeroSurface({ onExit }) {
           />
           <div className="sz-bar">
             {step === "talk" && (
-              <button className="sz-btn" disabled={busy} onClick={() => { setStep("check"); push({ kind: "check", thought: s.cur }); }} type="button">Done with this thought →</button>
+              <button className="sz-btn" disabled={busy} onClick={() => { setInput(""); setStep("check"); push({ kind: "check", thought: s.cur }); }} type="button">Done with this thought →</button>
             )}
             <button aria-label="Send" className="sz-send" disabled={!typing || !input.trim()} onClick={() => void submit()} type="button">↑</button>
           </div>

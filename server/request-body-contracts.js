@@ -277,13 +277,13 @@ export const iChingBody = strictBody(16 * KiB, {
   gender: text(20, 1, { enum: ["male", "female"] }),
 }, { required: ["birthDate", "birthTime", "birthLocation", "gender"] });
 const score = { type: ["integer", "null"], minimum: 0, maximum: 10 };
-const stressZeroThought = { type: "object", allowUnknown: false, properties: { text: text(2000), from: score, to: score, now: score } };
+const stressZeroThought = { type: "object", allowUnknown: false, properties: { text: text(6000), from: score, to: score, now: score } };
 const stressZeroState = { type: "object", allowUnknown: false, properties: {
   context: text(20_000), intent: text(6000), grat: text(6000), start: score, thought: text(6000), from: score, to: score,
   why: text(6000), positive: text(2000), helps: text(40), helps_why: text(600),
   thoughts: { type: "array", maxItems: 40, items: stressZeroThought },
   dists: { type: "array", maxItems: 10, items: { type: "object", allowUnknown: false, properties: { name: text(80), why: text(600) } } },
-  chat: { type: "array", maxItems: 80, items: { type: "object", allowUnknown: false, properties: { role: text(20), text: text(6000), pain: score } } },
+  chat: { type: "array", maxItems: 80, items: { type: "object", allowUnknown: false, properties: { role: text(20), text: text(20_000), pain: score } } },
 } };
 export const stressZeroProfileBody = strictBody(16 * KiB, { faith: text(4000, 1) }, { required: ["faith"] });
 export const stressZeroBriefingBody = strictBody(KiB, { action: text(10, 1, { enum: ["get", "make"] }) }, { required: ["action"] });

@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS account_context_briefings (
   briefing text NOT NULL,
   source_hash text NOT NULL,
   source_chars integer NOT NULL DEFAULT 0,
+  source_latest_at timestamptz NOT NULL DEFAULT 'epoch',
   model text NOT NULL DEFAULT '',
   provider_cost_usd numeric(12, 6) NOT NULL DEFAULT 0,
   made_at timestamptz NOT NULL DEFAULT now(),

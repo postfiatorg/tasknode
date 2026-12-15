@@ -1358,7 +1358,7 @@ export function ChatSurface({
       )}
     </div>
   );
-  if (selectedPersona === "stress-zero") return <StressZeroSurface onExit={() => persistChatPersona(DEFAULT_CHAT_PERSONA)} />;
+  if (selectedPersona === "stress-zero") return <StressZeroSurface key={accountId} onExit={() => persistChatPersona(DEFAULT_CHAT_PERSONA)} />;
   return (
     <>
     <div className={displayState === "empty" ? "chat-surface empty" : `chat-surface ${displayState}`}>

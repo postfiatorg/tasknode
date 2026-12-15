@@ -62,8 +62,8 @@ export async function handleStressZeroRoute({ json, readJson, req, res, session,
     json(res, 200, { ok: true, ...reply });
   } catch (error) {
     const status = Number(error?.status) >= 400 && Number(error?.status) < 500 ? Number(error.status) : 502;
-    // Session text is private: log the failure code only, never the request.
-    console.warn("stress_zero_request_failed", { path: url.pathname, code: error?.code || error?.message || "error" });
+    // Session text is private: log the failure code only, never a message or the request.
+    console.warn("stress_zero_request_failed", { path: url.pathname, code: error?.code || "error" });
     json(res, status, { ok: false, error: "stress_zero_failed", message: "The Stress Zero guide did not answer. Try again." });
   }
   return true;

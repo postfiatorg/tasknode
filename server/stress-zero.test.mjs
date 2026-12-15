@@ -107,3 +107,69 @@ test("routes need a session and a saved belief", async () => {
   const saved = await call({ path: "/api/stress-zero/profile", session, payload: { faith: " I hold this. " } });
   assert.deepEqual(saved.body, { ok: true, exists: true, faith: "I hold this." });
 });
+
+test("ordinary chats get the briefing only for enabled accounts, and never wait for one", async () => {
+  const { chatBriefingEnabledFor, memoryContextWithChatBriefing } = await import("./context-briefing.js");
+  const { formatChatMemoryContext } = await import("./chat-memory-context.js");
+  assert.equal(chatBriefingEnabledFor("a", {}), false);
+  assert.equal(chatBriefingEnabledFor("a", { TASKNODE_CHAT_MEMORY_BRIEFING: "b, a" }), true);
+  assert.equal(chatBriefingEnabledFor("c", { TASKNODE_CHAT_MEMORY_BRIEFING: "b,a" }), false);
+  assert.equal(chatBriefingEnabledFor("c", { TASKNODE_CHAT_MEMORY_BRIEFING: "all" }), true);
+
+  const memory = { deepMemories: [], memories: [{ memoryText: "RAW RECORD", createdAt: "2026-12-01T00:00:00Z" }] };
+  const on = { TASKNODE_CHAT_MEMORY_BRIEFING: "all" };
+  const off = await memoryContextWithChatBriefing("a", memory, { env: {}, briefingFor: async () => { throw new Error("must not be called"); } });
+  assert.equal(off, memory);
+  let options = null;
+  const briefed = await memoryContextWithChatBriefing("a", memory, { env: on, briefingFor: async (_id, given) => {
+    options = given;
+    return { state: "current", briefing: "DIGEST TEXT", madeAt: "2026-12-14T00:00:00Z", sourceChars: 10 };
+  } });
+  assert.equal(options.purpose, "chat");
+  assert.equal(options.cachedOnly, true);
+  const block = formatChatMemoryContext(briefed);
+  assert.ok(block.includes("<account_memory_briefing>") && block.includes("DIGEST TEXT") && !block.includes("RAW RECORD"));
+  assert.ok(formatChatMemoryContext(memory).includes("RAW RECORD"));
+  const waiting = await memoryContextWithChatBriefing("a", memory, { env: on, briefingFor: async () => ({ state: "making", briefing: "" }) });
+  assert.equal(waiting, memory);
+  const broken = await memoryContextWithChatBriefing("a", memory, { env: on, briefingFor: async () => { throw new Error("down"); } });
+  assert.equal(broken, memory);
+
+  let made = 0;
+  const first = await contextBriefingForAccount("b1", {
+    purpose: "chat", cachedOnly: true, loadSource: async () => ({ text: "m", hash: "h", chars: 1 }), loadCached: async () => null,
+    complete: async () => { made += 1; return reply("C".repeat(400)); }, save: async (row) => ({ ...row, madeAt: new Date().toISOString() }),
+  });
+  assert.equal(first.state, "making");
+  assert.equal(first.briefing, "");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(made, 1);
+});
+
+test("review fixes: deleted memory clears the cache, digests are keyed by memory, duplicates dropped", async () => {
+  let cleared = 0;
+  const empty = await contextBriefingForAccount("r1", {
+    loadSource: async () => ({ text: "", hash: "", chars: 0 }), loadCached: async () => ({ briefing: "old", sourceHash: "h", madeAt: new Date().toISOString() }),
+    clear: async () => { cleared += 1; },
+  });
+  assert.equal(empty.state, "no_memory");
+  assert.equal(cleared, 1);
+
+  const prompts = [];
+  let release = null;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const deps = (text, hash) => ({
+    force: true, loadSource: async () => ({ text, hash, chars: text.length, latestAt: "2026-12-01T00:00:00.000Z" }), loadCached: async () => null,
+    complete: async (options) => { prompts.push(options.body.messages[0].content); await gate; return reply(`${hash}-`.repeat(100)); },
+    save: async (row) => ({ ...row, madeAt: new Date().toISOString() }),
+  });
+  const older = contextBriefingForAccount("r2", deps("costs $& and $$ here", "old"));
+  const newer = contextBriefingForAccount("r2", deps("new memory", "new"));
+  release();
+  assert.ok((await newer).briefing.startsWith("new-"));
+  assert.ok((await older).briefing.startsWith("old-"));
+  assert.ok(prompts[0].includes("costs $& and $$ here"));
+
+  const parsed = parseStressZeroThought(JSON.stringify({ distortions: Array.from({ length: 14 }, () => ({ name: "Labeling", why: "x" })) }));
+  assert.equal(parsed.distortions.length, 1);
+});

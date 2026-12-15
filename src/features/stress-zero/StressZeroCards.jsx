@@ -24,11 +24,15 @@ export function StressZeroStartCard({ faith, locked, onBegin, post }) {
   const [brief, setBrief] = useState("");
   const [note, setNote] = useState("");
   const [loading, setLoading] = useState(false);
+  const request = useRef(0);
 
   async function load(action) {
+    request.current += 1;
+    const mine = request.current;
     setLoading(true);
     setNote(action === "make" || !brief ? "DeepSeek is reading your memory. This takes about half a minute the first time." : "");
     const result = await post("/api/stress-zero/briefing", { action }).catch(() => null);
+    if (mine !== request.current) return;
     setLoading(false);
     if (!result?.ok) { setNote(result?.body?.message || "The briefing could not be made. Try again."); return; }
     if (result.body.state === "no_memory") { setBrief(""); setNote("Your Task Node memory is empty, so there is nothing to brief the coach with yet."); return; }
@@ -53,7 +57,7 @@ export function StressZeroStartCard({ faith, locked, onBegin, post }) {
       <label className="sz-check">
         <input
           checked={useMemory}
-          disabled={locked}
+          disabled={locked || loading}
           onChange={(event) => { setUseMemory(event.target.checked); if (event.target.checked && !brief) void load("get"); }}
           type="checkbox"
         />
@@ -62,7 +66,7 @@ export function StressZeroStartCard({ faith, locked, onBegin, post }) {
       {useMemory && (
         <>
           <p className="sub" style={{ margin: "8px 0" }}>{note}</p>
-          {brief && <textarea className="sz-field sz-brief" onChange={(event) => setBrief(event.target.value)} readOnly={locked} rows={14} value={brief} />}
+          {brief && <textarea className="sz-field sz-brief" maxLength={20000} onChange={(event) => setBrief(event.target.value)} readOnly={locked} rows={14} value={brief} />}
           <div className="sz-row" style={{ marginTop: 8 }}>
             <button className="sz-ghost" disabled={locked || loading} onClick={() => void load("make")} type="button">Make it again from memory</button>
           </div>
@@ -89,6 +93,7 @@ export function StressZeroWorkCard({ ask, faith, onCrush, thought }) {
   const [found, setFound] = useState(null);
   const [status, setStatus] = useState("Mark how much it hurts now.");
   const [failed, setFailed] = useState(false);
+  const [working, setWorking] = useState(false);
   const asked = useRef(false);
 
   async function work(pain) {
@@ -96,7 +101,9 @@ export function StressZeroWorkCard({ ask, faith, onCrush, thought }) {
     asked.current = true;
     setFailed(false);
     setStatus("The coach is working the thought…");
+    setWorking(true);
     const reply = await ask("thought", { thought: thought.text, from: pain });
+    setWorking(false);
     if (reply.error || !Array.isArray(reply.distortions)) {
       asked.current = false;
       setFailed(true);
@@ -111,7 +118,7 @@ export function StressZeroWorkCard({ ask, faith, onCrush, thought }) {
       <h3>“{thought.text}”</h3>
       <p className={`sub${failed ? " sz-warn" : ""}`}>{status} {failed && <button className="sz-ghost" onClick={() => void work(from)} type="button">Try again</button>}</p>
       <div className="sz-lbl">How much it hurts now</div>
-      <Nums onPick={(value) => { setFrom(value); void work(value); }} value={from} />
+      <Nums disabled={working || Boolean(found)} onPick={(value) => { setFrom(value); void work(value); }} value={from} />
       <div className="sz-lbl">1 · Its distortions <i>found by the coach</i></div>
       <div className="sz-dlist">
         {!found && <span>Shows once you mark how much it hurts.</span>}
@@ -127,16 +134,16 @@ export function StressZeroWorkCard({ ask, faith, onCrush, thought }) {
       <Faith faith={faith} />
       <Nums onPick={setTo} value={to} />
       <div className="sz-size"><b>{from === null ? "–" : `${from}/10 now`}</b>→<span>{to === null ? "–" : `target ${to}/10`}</span></div>
-      <textarea className="sz-field" onChange={(event) => setWhy(event.target.value)} placeholder="Your reason, by what you hold. Why this much and not more." rows={5} style={{ marginTop: 10 }} value={why} />
+      <textarea className="sz-field" maxLength={6000} onChange={(event) => setWhy(event.target.value)} placeholder="Your reason, by what you hold. Why this much and not more." rows={5} style={{ marginTop: 10 }} value={why} />
       <div className="sz-lbl">4 · The positive intention under the thought <i>found by the coach</i></div>
       <p className="sz-soft" style={{ margin: 0 }}>{found ? found.positive_intention || "None found." : "Shows once you mark how much it hurts."}</p>
       <div className="sz-row" style={{ marginTop: 16 }}>
         <button
           className="sz-btn"
-          disabled={from === null || to === null || !why.trim()}
+          disabled={!found || to === null || !why.trim()}
           onClick={() => onCrush({
-            from, to, why: why.trim(), dists: found?.distortions || [], dist: (found?.distortions || []).map((item) => item.name),
-            helps: found?.helps || "", helpsWhy: found?.helps_why || "", positive: found?.positive_intention || "",
+            from, to, why: why.trim(), dists: found.distortions, dist: found.distortions.map((item) => item.name),
+            helps: found.helps, helpsWhy: found.helps_why, positive: found.positive_intention,
           })}
           type="button"
         >
