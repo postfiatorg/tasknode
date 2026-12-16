@@ -683,11 +683,21 @@ export function deriveXWingWrapKekBytes({
   return hkdfSha256Pure(ss, aad, info, 32);
 }
 
+function isAsciiDigits(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return true;
+}
+
 // Preserve the usual numeric API for small epochs, without rounding large u64s.
 export function normalizeSenderKeyEpoch(value = 0) {
   if (typeof value === "number" && !Number.isSafeInteger(value)) throw new Error("invalid_sender_key_epoch");
-  if (typeof value !== "bigint" && typeof value !== "number" &&
-      !(typeof value === "string" && /^\d+$/.test(value))) throw new Error("invalid_sender_key_epoch");
+  if (typeof value !== "bigint" && typeof value !== "number" && !isAsciiDigits(value)) {
+    throw new Error("invalid_sender_key_epoch");
+  }
   const epoch = BigInt(value);
   if (epoch < 0n || epoch > MAX_U64) throw new Error("invalid_sender_key_epoch");
   return epoch <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(epoch) : epoch;
