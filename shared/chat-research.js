@@ -1,5 +1,5 @@
-export const CHAT_RESEARCH_DEFAULT_MAX_USD = 1.5;
-export const CHAT_RESEARCH_DESCRIPTION = "GoodAlexander research, billed at cost (typically $0.50-1.00, about 3 minutes)";
+export const CHAT_RESEARCH_DEFAULT_MAX_USD = 0.15;
+export const CHAT_RESEARCH_DESCRIPTION = "GoodAlexander research with DeepSeek Flash, billed at cost up to $0.15. Use public information only";
 
 export function defaultChatResearchBudget(availableCreditUsd) {
   const available = Number(availableCreditUsd);

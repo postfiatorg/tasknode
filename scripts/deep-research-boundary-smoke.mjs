@@ -71,12 +71,13 @@ assert.equal(captured.options.headers["X-Corbanu-Signature"], expectedSignature)
 
 const configured = { ...env, GA_RESEARCH_URL: "https://research.example.test", GA_RESEARCH_HMAC_SECRET: secret };
 for (const accountId of ["acct_validator", "acct_new_nonvalidator"]) {
-  assert.deepEqual(await chatResearchAccess({ accountId, env: configured }), { provider: "goodalexander", available: true, atCost: true });
+  assert.deepEqual(await chatResearchAccess({ accountId, env: configured, call: async () => ({ ok: true, cap_usd: 0.15 }) }), { provider: "goodalexander", available: true, atCost: true });
+  assert.equal((await chatResearchAccess({ accountId, env: configured, call: async () => { throw Error("offline"); } })).available, false);
   assert.equal((await chatResearchAccess({ accountId, env: { ...configured, CHAT_RESEARCH_PROVIDER: "corbanu" } })).provider, "corbanu");
   assert.equal((await chatResearchAccess({ accountId, env: { ...configured, GA_RESEARCH_URL: "" } })).available, false, "missing GA config cannot silently route to Corbanu");
 }
 assert.equal((await chatResearchAccess({ accountId: "", env: configured })).available, false);
-for (const [balance, budget] of [[20, 1.5], [1.5, 1.5], [1.234567, 1.234567], [.5, .5], [.499999, 1.5], [undefined, 1.5]]) {
+for (const [balance, budget] of [[20, .15], [1.5, .15], [1.234567, .15], [.5, .15], [.499999, .15], [undefined, .15]]) {
   assert.equal(defaultChatResearchBudget(balance), budget);
 }
 for (const [round_status, label] of [["completed", "done"], ["skipped_unaffordable", "skipped"], ["interrupted", "interrupted"], ["running", "running"], ["not_started", null], ["unrecognized", null], [undefined, null]]) {
@@ -92,4 +93,4 @@ const legacy = await fetchChatResearch({ accountId, job: { provider: "corbanu", 
 });
 assert.equal(legacy.result.markdown, "Existing legacy report"); assert.equal(legacyReads, 2);
 
-console.log("deep research boundary smoke ok: all-account GA default, explicit rollback, durable legacy reads, balance-aware 1.50 default, typed round status and signed gateway contract");
+console.log("deep research boundary smoke ok: all-account GA default, explicit rollback, durable legacy reads, Flash 0.15 default, typed round status and signed gateway contract");

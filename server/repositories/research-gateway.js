@@ -34,11 +34,14 @@ export async function authenticateResearchKey(key) {
   return { accountId: result.rows[0].account_id, apiKeyId: result.rows[0].id };
 }
 
-export async function reserveResearchJob({ accountId, apiKeyId = null, question, maxCostUsd, requestKey }) {
+export async function reserveResearchJob({ accountId, apiKeyId = null, question, maxCostUsd, requestKey, readiness }) {
   if (typeof question !== "string" || !question.trim() || question.length > 16000) throw validatorError("research_question_invalid");
   if (maxCostUsd !== undefined && (typeof maxCostUsd !== "number" || !Number.isFinite(maxCostUsd) || maxCostUsd <= 0 || maxCostUsd > 5)) throw validatorError("research_budget_invalid");
   if (typeof requestKey !== "string" || !requestKey || requestKey.length > 180) throw validatorError("research_request_key_invalid");
   const requestHash = hashResearchKey(JSON.stringify({ question, maxCostUsd: maxCostUsd ?? null }));
+  // Avoid any network I/O while holding an account lock. The prior job
+  // still wins on replay during a provider outage.
+  const ready = readiness ? await readiness() : null;
   return transaction(async (client) => {
     // Serialize admission against ledger projection updates and other research reservations.
     await client.query(`INSERT INTO billing_accounts(account_id) VALUES($1) ON CONFLICT DO NOTHING`, [accountId]);
@@ -48,12 +51,14 @@ export async function reserveResearchJob({ accountId, apiKeyId = null, question,
       if (previous.request_hash !== requestHash) throw validatorError("research_request_conflict", 409);
       return previous;
     }
+    if (readiness && !ready) throw validatorError("research_service_unavailable", 503);
     const reserved = (await client.query(`SELECT COALESCE(SUM((request_json->>'max_cost_usd')::numeric),0) AS amount FROM research_gateway_jobs
       WHERE account_id=$1 AND status IN ('submitting','queued','running') AND billed_at IS NULL`, [accountId])).rows[0];
     const available = Number(balance.available) - Number(reserved.amount);
     if (available < 0.5) throw validatorError("research_credit_required", 402);
-    const budget = maxCostUsd ?? Math.min(1, Math.floor(available * 1e12) / 1e12);
-    if (budget > available) throw validatorError("research_budget_exceeds_credit", 402);
+    const requested = maxCostUsd ?? Math.min(1, Math.floor(available * 1e12) / 1e12);
+    if (requested > available) throw validatorError("research_budget_exceeds_credit", 402);
+    const budget = Math.min(requested, ready?.cap_usd ?? requested);
     const id = `rj_${randomUUID()}`;
     return (await client.query(`INSERT INTO research_gateway_jobs(id,account_id,api_key_id,request_key,request_hash,request_json)
       VALUES($1,$2,$3,$4,$5,$6::jsonb) RETURNING *`,
@@ -80,7 +85,14 @@ export async function settleResearchJob(id, upstream, result = null) {
       if (Number(row.cost_usd) !== cost) throw validatorError("research_cost_changed", 502);
       return row;
     }
-    await insertLedgerEntry(client, { kind: "chat_debit", accountId: row.account_id, amountUsd: ledgerAmount,
+    if (row.last_error === "research_billing_review_required") return row;
+    const cap = row.request_json?.max_cost_usd;
+    if (!Number.isFinite(cap) || cost > cap || ledgerAmount > cap) {
+      console.error("research_cost_over_limit", id);
+      return (await client.query(`UPDATE research_gateway_jobs SET status='running',last_error='research_billing_review_required',
+        cost_usd=$2,updated_at=now() WHERE id=$1 RETURNING *`, [id, cost])).rows[0];
+    }
+    if (ledgerAmount > 0) await insertLedgerEntry(client, { kind: "chat_debit", accountId: row.account_id, amountUsd: ledgerAmount,
       source: "validator_research", note: "GoodAlexander research at provider cost", uniqueKey: `research-job:${id}`,
       onConflictUnique: true, providerCostUsd: ledgerAmount, costSource: "provider_cost_ceil_6dp", responseId: row.upstream_id,
       metadata: { researchJobId: id, upstreamJobId: row.upstream_id, rounding: "up_to_usd_microdollar" } });

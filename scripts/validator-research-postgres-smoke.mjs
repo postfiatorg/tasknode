@@ -77,14 +77,34 @@ try {
   await query(`INSERT INTO billing_accounts(account_id,current_credit_usd) VALUES($1,0.49) ON CONFLICT(account_id) DO UPDATE SET current_credit_usd=0.49`, [accountId]);
   await assert.rejects(reserveResearchJob({ ...identity, question: "Question", requestKey: "low-credit" }), /credit_required/);
   await query(`UPDATE billing_accounts SET current_credit_usd=1 WHERE account_id=$1`, [accountId]);
+  const leaseJob = await reserveResearchJob({ ...identity, question: "Lease", maxCostUsd: 0.15, requestKey: "leased" });
+  await query("UPDATE research_gateway_jobs SET refresh_until=now()+interval '90 seconds' WHERE id=$1", [leaseJob.id]);
+  const busy = await refreshResearchJob(leaseJob, async () => { throw Error("another poll owns the lease"); });
+  assert.equal(busy.id, leaseJob.id);
+  await query("UPDATE research_gateway_jobs SET status='failed',billed_at=now(),cost_usd=0 WHERE id=$1", [leaseJob.id]);
   const admitted = await Promise.allSettled(["concurrent-one", "concurrent-two"].map((requestKey) => reserveResearchJob({ ...identity, question: "Q", maxCostUsd: 1, requestKey })));
   assert.equal(admitted.filter((row) => row.status === "fulfilled").length, 1, "concurrent jobs cannot oversubscribe available credit");
   await query(`UPDATE research_gateway_jobs SET status='failed',billed_at=now(),cost_usd=0 WHERE account_id=$1`, [accountId]);
   await query(`UPDATE billing_accounts SET current_credit_usd=10 WHERE account_id=$1`, [accountId]);
-  const fake = async ({ method, path, payload }) => method === "POST" ? { job_id: `upstream-${payload.request_id}`, status: "queued" }
+  const fake = async ({ method, path, payload }) => path === "/v1/research/ready" ? { ok: true, cap_usd: 0.15 } : method === "POST" ? { job_id: `upstream-${payload.request_id}`, status: "queued" }
     : { job_id: path.split("/")[3], status: "completed", usage: { total_cost_usd: 0.123456789 }, ...(path.endsWith("/result") ? { markdown: "Answer with evidence.", sources: [] } : {}) };
+  const outage = async () => { throw Error("offline"); };
+  await assert.rejects(submitResearchJob(identity, { question: "No funds held" }, "offline", outage), /research_service_unavailable/);
+  assert.equal((await query("select 1 from research_gateway_jobs where account_id=$1 and request_key='offline'", [accountId])).rowCount, 0);
+  const lost = await submitResearchJob(identity, { question: "Lost response" }, "lost", async opts => {
+    if (opts.path.endsWith("/ready")) return { ok: true, cap_usd: 0.15 };
+    throw Error("timeout");
+  });
+  assert.equal(lost.billed_at, null);
+  await assert.rejects(refreshResearchJob(lost, async () => { throw Object.assign(Error("rejected"), { status: 422 }); }), /rejected/);
+  const closed = await getResearchJob(accountId, lost.id);
+  assert.ok(closed.billed_at);
+  assert.equal(Number(closed.cost_usd), 0);
+  assert.equal(closed.status, "failed");
   const job = await submitResearchJob(identity, { question: "What changed?", max_cost_usd: 1 }, "integration-job", fake);
   assert.equal(job.status, "completed");
+  assert.equal(job.request_json.max_cost_usd, 0.15);
+  assert.equal((await submitResearchJob(identity, { question: "What changed?", max_cost_usd: 1 }, "integration-job", outage)).id, job.id);
   assert.equal(Number(job.cost_usd), 0.123456789, "exact provider cost is retained on the job");
   assert.equal((await query(`SELECT amount_usd FROM billing_ledger_entries WHERE idempotency_key=$1`, [`research-job:${job.id}`])).rows[0].amount_usd, "0.123457", "ledger rounds up once to six decimals");
   await Promise.all(Array.from({ length: 5 }, () => refreshResearchJob(job, fake)));
@@ -96,6 +116,17 @@ try {
   assert.equal((await usageSummary({ accountId })).currentSpendUsd, 0.123457);
   const failed = await reserveResearchJob({ ...identity, question: "Failed provider question", maxCostUsd: 1, requestKey: "failed-job" });
   await query(`UPDATE research_gateway_jobs SET upstream_id='failed-upstream' WHERE id=$1`, [failed.id]);
+  const held = await submitResearchJob(identity, { question: "Hold" }, "overrun", async opts =>
+    opts.path.endsWith("/ready") ? { ok: true, cap_usd: 0.10 } : fake(opts));
+  assert.equal(held.last_error, "research_billing_review_required");
+  assert.equal(held.billed_at, null);
+  assert.equal((await refreshResearchJob(held, outage)).billed_at, null);
+  const disputed = await submitResearchJob(identity, { question: "Pending" }, "uncertain", async opts => {
+    if (opts.path.endsWith("/ready")) return { ok: true, cap_usd: 0.15 };
+    throw Object.assign(Error("review"), { status: 423 });
+  });
+  assert.equal(disputed.last_error, "research_billing_review_required");
+  assert.equal((await refreshResearchJob(disputed, outage)).billed_at, null);
   await Promise.all(Array.from({ length: 8 }, () => settleResearchJob(failed.id, { job_id: "failed-upstream", status: "failed", usage: { total_cost_usd: 0.01 } })));
   assert.equal((await usageSummary({ accountId })).currentSpendUsd, 0.133457);
   await assert.rejects(settleResearchJob(failed.id, { job_id: "failed-upstream", status: "failed", usage: { total_cost_usd: 0.02 } }), /cost_changed/);
