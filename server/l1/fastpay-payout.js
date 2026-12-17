@@ -460,23 +460,31 @@ export function createFastPayPayoutDriver({
         if (committeeSize !== null || committeeQuorum !== null) {
           validateFastPayCommitteeBounds({ committeeSize, quorum: committeeQuorum });
         }
+        const windowHeights = (w) => {
+          const heights = {
+            committee_epoch: Number(w?.committee_epoch || 0),
+            valid_from_height: Number(w?.valid_from_height || 0),
+            expires_at_height: Number(w?.expires_at_height || 0),
+            recovery_closes_at_height: Number(w?.recovery_closes_at_height || 0),
+          };
+          if (
+            !heights.committee_epoch ||
+            !heights.valid_from_height ||
+            !(heights.expires_at_height >= heights.valid_from_height) ||
+            !(heights.recovery_closes_at_height > heights.expires_at_height)
+          ) {
+            throw new Error("fastpay_recovery_window_invalid");
+          }
+          return heights;
+        };
+        const { committee_epoch: committeeEpoch, ...firstHeights } = windowHeights(window);
         const recoveryBase = {
           schema: FASTPAY_ORDER_RECOVERY_SCHEMA_V1,
           ...(signer.isOptionD ? { owner_key_epoch: signer.keyEpoch } : {}),
-          committee_epoch: Number(window?.committee_epoch || 0),
+          committee_epoch: committeeEpoch,
           lock_id: "00".repeat(48),
-          valid_from_height: Number(window?.valid_from_height || 0),
-          expires_at_height: Number(window?.expires_at_height || 0),
-          recovery_closes_at_height: Number(window?.recovery_closes_at_height || 0),
+          ...firstHeights,
         };
-        if (
-          !recoveryBase.committee_epoch ||
-          !recoveryBase.valid_from_height ||
-          !(recoveryBase.expires_at_height >= recoveryBase.valid_from_height) ||
-          !(recoveryBase.recovery_closes_at_height > recoveryBase.expires_at_height)
-        ) {
-          throw new Error("fastpay_recovery_window_invalid");
-        }
         const memos = [{ memo_type: artifact.memo.memo_type, memo_format: artifact.memo.memo_format, memo_data: artifact.memo.memo_data }];
         const buildOrder = (leasedObj, withChange) => {
           const outputs = [{ owner_pubkey_hex: cleanRecipientPubkey, value: Number(payAtoms), asset: OWNED_NATIVE_ASSET }];
@@ -522,7 +530,17 @@ export function createFastPayPayoutDriver({
             chainAtoms: onChain.reduce((sum, obj) => sum + BigInt(obj.valueAtoms), 0n).toString(),
             added: inserted,
           });
-          if (inserted > 0) leased = await store.leaseObject(leaseArgs);
+          // Reading the chain took time, so the order's heights are read again before anything is leased or signed.
+          const later = await fastpayRecoveryWindow({ chainId: domain.chain_id });
+          const { committee_epoch: laterEpoch, ...laterHeights } = windowHeights(later);
+          if (laterEpoch !== committeeEpoch
+              || (later?.committee_size ?? later?.committeeSize ?? null) !== committeeSize
+              || (later?.quorum ?? later?.committee_quorum ?? null) !== committeeQuorum) {
+            throw new Error("fastpay_committee_changed_during_pool_sync");
+          }
+          Object.assign(recoveryBase, laterHeights);
+          // Another worker may have added the same objects first, so the pool is asked again whatever this one added.
+          leased = await store.leaseObject(leaseArgs);
         }
         if (leased?.alreadyPersisted && leased.existingPayout) {
           persisted = leased.existingPayout;

@@ -139,12 +139,12 @@ export function createL1BalanceRpcClient(
   return null;
 }
 
-export async function fetchOwnedObjectsPaged(callRpc, ownerParams) {
+export async function fetchOwnedObjectsPaged(callRpc, ownerParams, { maxPages = 32, requireAll = false } = {}) {
   for (let restart = 0; restart < 3; restart += 1) {
     const collected = [];
     let cursor = "";
     let changed = false;
-    for (let page = 0; page < 32; page += 1) {
+    for (let page = 0; page < maxPages; page += 1) {
       const params = {
         ...ownerParams,
         asset: FASTPAY_ASSET,
@@ -179,7 +179,10 @@ export async function fetchOwnedObjectsPaged(callRpc, ownerParams) {
         return collected;
       }
     }
-    if (!changed) return collected;
+    if (!changed) {
+      if (requireAll) throw new Error("l1_owned_objects_too_many");
+      return collected;
+    }
   }
   throw new Error("l1_owned_objects_view_changed");
 }

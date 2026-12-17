@@ -759,7 +759,8 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
 
   const listPayoutObjects = overrides.listPayoutObjects || (rpc && isOptionDSigner
     ? async () => {
-        const rows = await fetchOwnedObjectsPaged(rpc, { owner_public_key_hex: payoutSigner.publicKeyHex });
+        const rows = await fetchOwnedObjectsPaged(rpc, { owner_public_key_hex: payoutSigner.publicKeyHex },
+          { maxPages: 256, requireAll: true });
         const objects = [];
         for (const row of rows) {
           const objectId = safeText(row?.id, 200).toLowerCase();

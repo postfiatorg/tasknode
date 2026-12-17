@@ -1027,6 +1027,32 @@ test("an empty payout pool takes in the payout account's FastPay objects from th
   assert.equal(reads, 2);
   assert.equal(sent.length, 1);
 
+  // Another worker adds the same object first, and the chain moves on while this one reads it.
+  const raced = new InMemoryFastPayPayoutStore([]);
+  const racedSent = [];
+  let windows = 0;
+  const racedDriver = createFastPayPayoutDriver({
+    store: raced,
+    payoutSigner: { ...payout, keyEpoch: 1 },
+    env: { TASKNODE_L1_ONLY: "true" },
+    fastpayDomain: { schema: fp.OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2, chain_id: "postfiat-testnet-1", genesis_hash: "11".repeat(48), protocol_version: 1, registry_id: "22".repeat(48) },
+    fastpayRecoveryWindow: async () => {
+      windows += 1;
+      const at = windows === 1 ? 100 : 150;
+      return { committee_epoch: 1, committee_size: 6, quorum: 5, valid_from_height: at, expires_at_height: at + 10, recovery_closes_at_height: at + 20 };
+    },
+    verifyFastPayCertificate: async () => true,
+    listPayoutObjects: async () => {
+      const found = [{ objectId, version: 4, valueAtoms: 100_000_000n, nonce: 0 }];
+      raced.seedObjects(found);
+      return found;
+    },
+    submitFastPayOrder: async (x) => { racedSent.push(x); return { certificateDigest: "a".repeat(96), blockHeight: 155 }; },
+  });
+  assert.equal((await pay(racedDriver, "task-sync-raced")).ok, true);
+  assert.equal(racedSent[0].order.recovery.valid_from_height, 150);
+  assert.equal(racedSent[0].order.recovery.expires_at_height, 160);
+
   const none = [];
   await assert.rejects(pay(make(new InMemoryFastPayPayoutStore([]), async () => [], none), "task-sync-3"), /fastpay_payout_pool_exhausted/);
   assert.equal(none.length, 0);
