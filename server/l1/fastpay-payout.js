@@ -48,6 +48,7 @@ import {
   validateFastPayOrderBounds,
   verifyOwnedTransferV3Signature,
 } from "./fastpay-order.js";
+import { addChainObjectsToPool, recoveryWindowHeights, sameCommitteeHeights } from "./fastpay-pool-sync.js";
 
 export * from "./fastpay-order.js";
 
@@ -460,24 +461,7 @@ export function createFastPayPayoutDriver({
         if (committeeSize !== null || committeeQuorum !== null) {
           validateFastPayCommitteeBounds({ committeeSize, quorum: committeeQuorum });
         }
-        const windowHeights = (w) => {
-          const heights = {
-            committee_epoch: Number(w?.committee_epoch || 0),
-            valid_from_height: Number(w?.valid_from_height || 0),
-            expires_at_height: Number(w?.expires_at_height || 0),
-            recovery_closes_at_height: Number(w?.recovery_closes_at_height || 0),
-          };
-          if (
-            !heights.committee_epoch ||
-            !heights.valid_from_height ||
-            !(heights.expires_at_height >= heights.valid_from_height) ||
-            !(heights.recovery_closes_at_height > heights.expires_at_height)
-          ) {
-            throw new Error("fastpay_recovery_window_invalid");
-          }
-          return heights;
-        };
-        const { committee_epoch: committeeEpoch, ...firstHeights } = windowHeights(window);
+        const { committee_epoch: committeeEpoch, ...firstHeights } = recoveryWindowHeights(window);
         const recoveryBase = {
           schema: FASTPAY_ORDER_RECOVERY_SCHEMA_V1,
           ...(signer.isOptionD ? { owner_key_epoch: signer.keyEpoch } : {}),
@@ -523,25 +507,10 @@ export function createFastPayPayoutDriver({
         const namesOwnInputs = Array.isArray(extraInputs) && extraInputs.length > 0;
         if (!leased && !namesOwnInputs && typeof listPayoutObjects === "function"
             && typeof store.seedObjects === "function") {
-          // The pool holds only what it was told about. Before giving up, add the payout account's FastPay objects
-          // that the chain lists and the pool has never seen. A known object keeps the state the pool gave it.
-          const onChain = await listPayoutObjects();
-          const { inserted } = await store.seedObjects(onChain);
-          console.info("fastpay_payout_pool_sync", {
-            payoutAccount: senderAccount,
-            chainObjects: onChain.length,
-            chainAtoms: onChain.reduce((sum, obj) => sum + BigInt(obj.valueAtoms), 0n).toString(),
-            added: inserted,
-          });
+          await addChainObjectsToPool({ store, listPayoutObjects, payoutAccount: senderAccount });
           // Reading the chain took time, so the order's heights are read again before anything is leased or signed.
-          const later = await fastpayRecoveryWindow({ chainId: domain.chain_id });
-          const { committee_epoch: laterEpoch, ...laterHeights } = windowHeights(later);
-          if (laterEpoch !== committeeEpoch
-              || (later?.committee_size ?? later?.committeeSize ?? null) !== committeeSize
-              || (later?.quorum ?? later?.committee_quorum ?? null) !== committeeQuorum) {
-            throw new Error("fastpay_committee_changed_during_pool_sync");
-          }
-          Object.assign(recoveryBase, laterHeights);
+          Object.assign(recoveryBase, sameCommitteeHeights(
+            await fastpayRecoveryWindow({ chainId: domain.chain_id }), { committeeEpoch, committeeSize, committeeQuorum }));
           // Another worker may have added the same objects first, so the pool is asked again whatever this one added.
           leased = await store.leaseObject(leaseArgs);
         }
