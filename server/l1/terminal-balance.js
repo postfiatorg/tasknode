@@ -172,6 +172,9 @@ export async function fetchOwnedObjectsPaged(callRpc, ownerParams, { maxPages = 
         : Array.isArray(result?.owned_objects)
           ? result.owned_objects
           : [];
+      if (requireAll && !Array.isArray(result?.objects) && !Array.isArray(result?.owned_objects)) {
+        throw new Error("l1_owned_objects_incomplete");
+      }
       collected.push(...rows);
       if (result?.truncated && result?.next_cursor) {
         cursor = String(result.next_cursor);
