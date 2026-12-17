@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { databaseEnabled } from "../db/pool.js";
 import { fetchOwnedObjectsPaged } from "./terminal-balance.js";
-import { readRecipientAccount, recipientKeyNotOnChain } from "./fastpay-pool-sync.js";
+import { noRecipientKeyError, readRecipientAccount, recipientKeyNotOnChain } from "./fastpay-pool-sync.js";
 import { pinRawCidv1Block } from "../context-ipfs.js";
 import {
   findLinkedL1WalletOwner,
@@ -391,12 +391,13 @@ export async function resolveFastPayRecipient({
       const acctResp = await readRecipientAccount(rpcClient, recipientAccount, walletRelinkMismatch
         ? "fastpay_recipient_wallet_relinked_onchain_key_unavailable" : undefined);
       const onchain = extractOnchainAccountEverydayKey(acctResp, recipientAccount);
-      if (!onchain?.everydayPubkeyHex) throw recipientKeyNotOnChain(recipientAccount);
+      if (!onchain?.everydayPubkeyHex) throw noRecipientKeyError(acctResp, recipientAccount);
       if (onchain?.everydayPubkeyHex) {
         if (rowSuppliedPubkey && rowPubkeyHex !== onchain.everydayPubkeyHex) {
           throw Object.assign(new Error("fastpay_recipient_pubkey_onchain_mismatch"), {
             code: "fastpay_recipient_pubkey_onchain_mismatch",
             status: 409,
+            retryable: false,
             submissionAttempted: false,
             recipientAccount,
           });
@@ -449,7 +450,8 @@ export async function resolveFastPayRecipient({
     if (rpcClient && resolutionSource !== "onchain_account_rpc") {
       const answer = await readRecipientAccount(rpcClient, recipientAccount);
       const onChainKey = extractOnchainAccountEverydayKey(answer, recipientAccount)?.everydayPubkeyHex || "";
-      if (!onChainKey || onChainKey !== recipientPubkeyHex) throw recipientKeyNotOnChain(recipientAccount);
+      if (!onChainKey) throw noRecipientKeyError(answer, recipientAccount);
+      if (onChainKey !== recipientPubkeyHex) throw recipientKeyNotOnChain(recipientAccount);
     }
   }
 

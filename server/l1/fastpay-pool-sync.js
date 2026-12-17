@@ -68,3 +68,13 @@ export async function readRecipientAccount(rpc, recipientAccount, code = "fastpa
 export function recipientKeyNotOnChain(recipientAccount) {
   return recipientError("fastpay_recipient_key_not_on_chain", recipientAccount, false);
 }
+
+// For an answer no key could be read from: only an account the chain states has no key is refused. An answer that
+// leaves the key out or garbles it proves nothing, so it is a retry.
+export function noRecipientKeyError(answer, recipientAccount) {
+  const account = answer?.account && typeof answer.account === "object" ? answer.account : answer;
+  const statesNoKey = account?.public_key_hex === null && !account.everyday_public_key_hex && !account.root_authority;
+  return statesNoKey
+    ? recipientKeyNotOnChain(recipientAccount)
+    : recipientError("fastpay_recipient_onchain_key_unavailable", recipientAccount, true);
+}

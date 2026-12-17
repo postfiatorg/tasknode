@@ -151,6 +151,8 @@ test("a reward is refused before any object is taken when the chain does not sho
     async () => { throw new Error("404 Not Found"); },
     async () => null,
     async () => ({}),
+    async () => ({ address: account, balance: 5, sequence: 0 }),
+    async () => ({ address: account, balance: 5, public_key_hex: "abc", sequence: 0 }),
     async () => ({ address: `pf${seed32("someone-else").toString("hex")}`, balance: 5, public_key_hex: key, sequence: 0 }),
   ]) {
     await assert.rejects(resolve(answer), (error) => error.code === "fastpay_recipient_onchain_key_unavailable"
