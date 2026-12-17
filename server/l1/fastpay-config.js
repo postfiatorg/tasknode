@@ -335,7 +335,9 @@ export async function resolveFastPayRecipient({
       linkedWallet = linkedWallet || owner.wallet;
       const ownerPk = safeText(owner.wallet.everydayPubkeyHex, 8192).toLowerCase();
       if (ownerPk) {
-        if (rowSuppliedPubkey && rowPubkeyHex !== ownerPk) {
+        // Two links for one address that name different keys are a conflict, not a choice.
+        if ((rowSuppliedPubkey && rowPubkeyHex !== ownerPk)
+            || (pubkeyVerifiedForAccount && recipientPubkeyHex && recipientPubkeyHex !== ownerPk)) {
           throw Object.assign(new Error("fastpay_recipient_pubkey_mismatch"), {
             code: "fastpay_recipient_pubkey_mismatch",
             status: 409,
