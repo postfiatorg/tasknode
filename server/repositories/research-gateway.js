@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { CHAT_RESEARCH_DEFAULT_MAX_USD } from "../../shared/chat-research.js";
 import { query, transaction } from "../db/pool.js";
 import { hasValidatorBinding } from "./validator-bindings.js";
 import { validatorError } from "../validator-identity.js";
@@ -56,7 +57,7 @@ export async function reserveResearchJob({ accountId, apiKeyId = null, question,
       WHERE account_id=$1 AND status IN ('submitting','queued','running') AND billed_at IS NULL`, [accountId])).rows[0];
     const available = Number(balance.available) - Number(reserved.amount);
     if (available < 0.5) throw validatorError("research_credit_required", 402);
-    const requested = maxCostUsd ?? Math.min(1, Math.floor(available * 1e12) / 1e12);
+    const requested = maxCostUsd ?? CHAT_RESEARCH_DEFAULT_MAX_USD;
     if (requested > available) throw validatorError("research_budget_exceeds_credit", 402);
     const budget = Math.min(requested, ready?.cap_usd ?? requested);
     const id = `rj_${randomUUID()}`;

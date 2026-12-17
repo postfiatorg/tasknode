@@ -88,6 +88,27 @@ try {
   await query(`UPDATE billing_accounts SET current_credit_usd=10 WHERE account_id=$1`, [accountId]);
   const fake = async ({ method, path, payload }) => path === "/v1/research/ready" ? { ok: true, cap_usd: 0.15 } : method === "POST" ? { job_id: `upstream-${payload.request_id}`, status: "queued" }
     : { job_id: path.split("/")[3], status: "completed", usage: { total_cost_usd: 0.123456789 }, ...(path.endsWith("/result") ? { markdown: "Answer with evidence.", sources: [] } : {}) };
+  // A new provider advertises the supported maximum separately from the default.
+  for (const [key, offered, expected] of [["default", undefined, .15], ["small", .035, .035], ["custom", .75, .75], ["largest", 5, 5]]) {
+    const payload = { question: "Adjustable budget", max_cost_usd: offered };
+    const call = async opts => {
+      if (opts.path.endsWith("/ready")) return { ok: true, cap_usd: 5, default_max_cost_usd: .15 };
+      if (opts.method === "POST") {
+        assert.equal(opts.payload.max_cost_usd, expected);
+        return { job_id: "cost-" + key, status: "queued" };
+      }
+      return { job_id: "cost-" + key, status: "completed", usage: { total_cost_usd: 0 },
+        ...(opts.path.endsWith("/result") ? { markdown: "Trial" } : {}) };
+    };
+    const row = await submitResearchJob(identity, payload, key, call);
+    assert.equal(row.status, "completed");
+    assert.equal(row.request_json.max_cost_usd, expected);
+    assert.equal((await submitResearchJob(identity, payload, key, call)).id, row.id);
+    await assert.rejects(submitResearchJob(identity, { ...payload, max_cost_usd: .12 }, key, call), /request_conflict/);
+  }
+  for (const amount of [0, -1, "1", null, Infinity, 5.01]) {
+    await assert.rejects(submitResearchJob(identity, { question: "Invalid", max_cost_usd: amount }, "invalid-cap", fake), /budget_invalid/);
+  }
   const outage = async () => { throw Error("offline"); };
   await assert.rejects(submitResearchJob(identity, { question: "No funds held" }, "offline", outage), /research_service_unavailable/);
   assert.equal((await query("select 1 from research_gateway_jobs where account_id=$1 and request_key='offline'", [accountId])).rowCount, 0);
