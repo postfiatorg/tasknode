@@ -42,3 +42,26 @@ export async function addChainObjectsToPool({ store, listPayoutObjects, payoutAc
   });
   return inserted;
 }
+
+function recipientError(code, recipientAccount, retryable) {
+  return Object.assign(new Error(code), { code, status: retryable ? 503 : 409, submissionAttempted: false, retryable, recipientAccount });
+}
+
+// Refuses a reward whose recipient the chain does not show with this everyday key. A chain that cannot be read is a
+// retry, never a guess. `readKey` turns the chain's account answer into the appointed everyday key, or "".
+export async function assertRecipientKeyOnChain({ rpc, recipientAccount, recipientPubkeyHex, readKey }) {
+  let answer;
+  try {
+    answer = await rpc("account", { address: recipientAccount });
+  } catch (error) {
+    const text = `${error?.code || ""} ${error?.message || ""}`.toLowerCase();
+    if (!/not_found|not found|unknown_account/.test(text)) {
+      throw recipientError("fastpay_recipient_onchain_key_unavailable", recipientAccount, true);
+    }
+    answer = null;
+  }
+  const onChainKey = answer ? readKey(answer) : "";
+  if (!onChainKey || onChainKey !== recipientPubkeyHex) {
+    throw recipientError("fastpay_recipient_key_not_on_chain", recipientAccount, false);
+  }
+}

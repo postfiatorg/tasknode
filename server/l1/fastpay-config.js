@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { databaseEnabled } from "../db/pool.js";
 import { fetchOwnedObjectsPaged } from "./terminal-balance.js";
+import { assertRecipientKeyOnChain } from "./fastpay-pool-sync.js";
 import { pinRawCidv1Block } from "../context-ipfs.js";
 import {
   findLinkedL1WalletOwner,
@@ -432,6 +433,18 @@ export async function resolveFastPayRecipient({
         status: 409,
         submissionAttempted: false,
         recipientAccount,
+      });
+    }
+  }
+
+  // The link Task Node holds may predate a chain reset. Before any reward object is taken, the chain itself must
+  // show this account with this everyday key; validators refuse an output to a key no account has appointed.
+  if (isOptionDAddress(recipientAccount) && resolutionSource !== "onchain_account_rpc") {
+    const rpcClient = typeof rpc === "function" ? rpc : createFastPayL1RpcClient(env, { fetchImpl });
+    if (rpcClient) {
+      await assertRecipientKeyOnChain({
+        rpc: rpcClient, recipientAccount, recipientPubkeyHex,
+        readKey: (resp) => extractOnchainAccountEverydayKey(resp, recipientAccount)?.everydayPubkeyHex || "",
       });
     }
   }
