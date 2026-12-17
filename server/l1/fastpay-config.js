@@ -223,6 +223,14 @@ function extractOnchainAccountEverydayKey(accountResp, expectedAddress = "") {
   };
 }
 
+// A link that could not be read is a retry. Treating it as "no link" would let the chain's key stand unchecked
+// against the key Task Node holds.
+function linkLookupFailed() {
+  throw Object.assign(new Error("fastpay_recipient_link_lookup_failed"), {
+    code: "fastpay_recipient_link_lookup_failed", status: 503, retryable: true, submissionAttempted: false,
+  });
+}
+
 export async function resolveFastPayRecipient({
   row = {},
   accountId = "",
@@ -268,7 +276,7 @@ export async function resolveFastPayRecipient({
 
   const targetAccountId = safeText(accountId || row.account_id, 180);
   if (targetAccountId && typeof getLinkedL1WalletFn === "function") {
-    const linked = await getLinkedL1WalletFn({ accountId: targetAccountId, chainId }).catch(() => null);
+    const linked = await getLinkedL1WalletFn({ accountId: targetAccountId, chainId }).catch(linkLookupFailed);
     if (linked?.status === "linked" && isOptionDAddress(linked.l1Address)) {
       if (!recipientAccount && !subjectWallet && allowUnboundAccountLookup) {
         recipientAccount = linked.l1Address;
@@ -327,7 +335,7 @@ export async function resolveFastPayRecipient({
     && isOptionDAddress(recipientAccount)
     && typeof findLinkedL1WalletOwnerFn === "function"
   ) {
-    const owner = await findLinkedL1WalletOwnerFn({ l1Address: recipientAccount, chainId }).catch(() => null);
+    const owner = await findLinkedL1WalletOwnerFn({ l1Address: recipientAccount, chainId }).catch(linkLookupFailed);
     if (
       owner?.wallet?.status === "linked"
       && safeText(owner.wallet.l1Address, 120).toLowerCase() === recipientAccount.toLowerCase()

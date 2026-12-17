@@ -135,6 +135,12 @@ test("a reward is refused before any object is taken when the chain does not sho
     getLinkedL1WalletFn: async () => linked, findLinkedL1WalletOwnerFn: async () => null,
   });
 
+  await assert.rejects(resolveFastPayRecipient({
+    accountId: "acct-1", walletAddress: account, chainId: "postfiat-testnet-1", env: {},
+    rpc: async () => ({ address: account, balance: 5, public_key_hex: other, sequence: 0 }),
+    getLinkedL1WalletFn: async () => { throw new Error("database timeout"); }, findLinkedL1WalletOwnerFn: async () => null,
+  }), (error) => error.code === "fastpay_recipient_link_lookup_failed" && error.retryable === true);
+
   const ok = await resolve(async () => ({ address: account, balance: 5, public_key_hex: key, sequence: 0 }));
   assert.equal(ok.recipientPubkeyHex, key);
 
