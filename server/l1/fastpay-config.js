@@ -766,7 +766,7 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
           const objectId = safeText(row?.id, 200).toLowerCase();
           const version = typeof row?.version === "number" ? row.version : NaN;
           const value = typeof row?.value === "number" ? row.value : NaN;
-          if (row?.asset !== "PFT" || !objectId || !Number.isSafeInteger(version) || version < 0
+          if (row?.asset !== "PFT" || !/^[0-9a-f]{64}$/.test(objectId) || !Number.isSafeInteger(version) || version < 0
               || !Number.isSafeInteger(value) || value <= 0) continue;
           objects.push({ objectId, version, valueAtoms: BigInt(value), nonce: 0 });
         }
