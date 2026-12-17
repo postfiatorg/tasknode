@@ -220,6 +220,7 @@ export function createFastPayPayoutDriver({
   useRawCidv1Pin = false,
   fastpayDomain = null,
   fastpayRecoveryWindow = null,
+  listPayoutObjects = null,
   signOwnedTransferOrder = null,
   env = process.env,
 } = {}) {
@@ -508,7 +509,21 @@ export function createFastPayPayoutDriver({
         };
 
         const probe = buildOrder({ objectId: "00".repeat(32), version: 0, nonce: 0 }, true);
-        const leased = await store.leaseObject({ payoutId: id, minAtoms: payAtoms + probe.minimum });
+        const leaseArgs = { payoutId: id, minAtoms: payAtoms + probe.minimum };
+        let leased = await store.leaseObject(leaseArgs);
+        if (!leased && typeof listPayoutObjects === "function" && typeof store.seedObjects === "function") {
+          // The pool holds only what it was told about. Before giving up, add the payout account's FastPay objects
+          // that the chain lists and the pool has never seen. A known object keeps the state the pool gave it.
+          const onChain = await listPayoutObjects();
+          const { inserted } = await store.seedObjects(onChain);
+          console.info("fastpay_payout_pool_sync", {
+            payoutAccount: senderAccount,
+            chainObjects: onChain.length,
+            chainAtoms: onChain.reduce((sum, obj) => sum + BigInt(obj.valueAtoms), 0n).toString(),
+            added: inserted,
+          });
+          if (inserted > 0) leased = await store.leaseObject(leaseArgs);
+        }
         if (leased?.alreadyPersisted && leased.existingPayout) {
           persisted = leased.existingPayout;
         } else {

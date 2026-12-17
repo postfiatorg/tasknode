@@ -139,7 +139,7 @@ export function createL1BalanceRpcClient(
   return null;
 }
 
-async function fetchOwnedObjectsPaged(callRpc, ownerParams) {
+export async function fetchOwnedObjectsPaged(callRpc, ownerParams) {
   for (let restart = 0; restart < 3; restart += 1) {
     const collected = [];
     let cursor = "";
