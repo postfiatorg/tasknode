@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { databaseEnabled } from "../db/pool.js";
 import { fetchOwnedObjectsPaged } from "./terminal-balance.js";
-import { assertRecipientKeyOnChain } from "./fastpay-pool-sync.js";
+import { readRecipientAccount, recipientKeyNotOnChain } from "./fastpay-pool-sync.js";
 import { pinRawCidv1Block } from "../context-ipfs.js";
 import {
   findLinkedL1WalletOwner,
@@ -378,6 +378,7 @@ export async function resolveFastPayRecipient({
 
   // Codex P0-7: Require positive same-address verification for EVERY Option D recipient key;
   // if mismatched or unlinked, query on-chain `account` RPC and fail closed if unavailable or conflicting.
+  const storedPubkeyHex = recipientPubkeyHex; // what the row or Task Node's own link said, before the chain is asked
   const needsOnchainLookup = isOptionDAddress(recipientAccount) && (
     !recipientPubkeyHex
     || !pubkeyVerifiedForAccount
@@ -387,8 +388,10 @@ export async function resolveFastPayRecipient({
     const rpcClient = typeof rpc === "function" ? rpc : createFastPayL1RpcClient(env, { fetchImpl });
     let onchainVerified = false;
     if (rpcClient) {
-      const acctResp = await rpcClient("account", { address: recipientAccount }).catch(() => null);
+      const acctResp = await readRecipientAccount(rpcClient, recipientAccount, walletRelinkMismatch
+        ? "fastpay_recipient_wallet_relinked_onchain_key_unavailable" : undefined);
       const onchain = extractOnchainAccountEverydayKey(acctResp, recipientAccount);
+      if (!onchain?.everydayPubkeyHex) throw recipientKeyNotOnChain(recipientAccount);
       if (onchain?.everydayPubkeyHex) {
         if (rowSuppliedPubkey && rowPubkeyHex !== onchain.everydayPubkeyHex) {
           throw Object.assign(new Error("fastpay_recipient_pubkey_onchain_mismatch"), {
@@ -439,13 +442,14 @@ export async function resolveFastPayRecipient({
 
   // The link Task Node holds may predate a chain reset. Before any reward object is taken, the chain itself must
   // show this account with this everyday key; validators refuse an output to a key no account has appointed.
-  if (isOptionDAddress(recipientAccount) && resolutionSource !== "onchain_account_rpc") {
+  // A key Task Node held that the chain no longer shows is refused too, whichever lookup found the difference.
+  if (isOptionDAddress(recipientAccount)) {
+    if (storedPubkeyHex && storedPubkeyHex !== recipientPubkeyHex) throw recipientKeyNotOnChain(recipientAccount);
     const rpcClient = typeof rpc === "function" ? rpc : createFastPayL1RpcClient(env, { fetchImpl });
-    if (rpcClient) {
-      await assertRecipientKeyOnChain({
-        rpc: rpcClient, recipientAccount, recipientPubkeyHex,
-        readKey: (resp) => extractOnchainAccountEverydayKey(resp, recipientAccount)?.everydayPubkeyHex || "",
-      });
+    if (rpcClient && resolutionSource !== "onchain_account_rpc") {
+      const answer = await readRecipientAccount(rpcClient, recipientAccount);
+      const onChainKey = extractOnchainAccountEverydayKey(answer, recipientAccount)?.everydayPubkeyHex || "";
+      if (!onChainKey || onChainKey !== recipientPubkeyHex) throw recipientKeyNotOnChain(recipientAccount);
     }
   }
 

@@ -47,21 +47,24 @@ function recipientError(code, recipientAccount, retryable) {
   return Object.assign(new Error(code), { code, status: retryable ? 503 : 409, submissionAttempted: false, retryable, recipientAccount });
 }
 
-// Refuses a reward whose recipient the chain does not show with this everyday key. A chain that cannot be read is a
-// retry, never a guess. `readKey` turns the chain's account answer into the appointed everyday key, or "".
-export async function assertRecipientKeyOnChain({ rpc, recipientAccount, recipientPubkeyHex, readKey }) {
-  let answer;
+// The chain's own record of an account. Anything but a well-formed answer for this address is a retry, never a
+// guess: an unknown address still answers, with no key.
+export async function readRecipientAccount(rpc, recipientAccount, code = "fastpay_recipient_onchain_key_unavailable") {
+  let answer = null;
   try {
     answer = await rpc("account", { address: recipientAccount });
-  } catch (error) {
-    const text = `${error?.code || ""} ${error?.message || ""}`.toLowerCase();
-    if (!/not_found|not found|unknown_account/.test(text)) {
-      throw recipientError("fastpay_recipient_onchain_key_unavailable", recipientAccount, true);
-    }
+  } catch {
     answer = null;
   }
-  const onChainKey = answer ? readKey(answer) : "";
-  if (!onChainKey || onChainKey !== recipientPubkeyHex) {
-    throw recipientError("fastpay_recipient_key_not_on_chain", recipientAccount, false);
+  const account = answer?.account && typeof answer.account === "object" ? answer.account : answer;
+  const address = typeof account?.address === "string" ? account.address.toLowerCase() : "";
+  if (!account || typeof account !== "object" || address !== recipientAccount.toLowerCase()) {
+    throw recipientError(code, recipientAccount, true);
   }
+  return answer;
+}
+
+// Refuses a reward whose recipient the chain does not show with this everyday key.
+export function recipientKeyNotOnChain(recipientAccount) {
+  return recipientError("fastpay_recipient_key_not_on_chain", recipientAccount, false);
 }

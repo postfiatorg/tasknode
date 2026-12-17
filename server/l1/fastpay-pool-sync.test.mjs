@@ -141,11 +141,19 @@ test("a reward is refused before any object is taken when the chain does not sho
   for (const answer of [
     async () => ({ address: account, balance: 5, public_key_hex: null, sequence: 0 }),
     async () => ({ address: account, balance: 5, public_key_hex: other, sequence: 0 }),
-    async () => { throw new Error("account_not_found"); },
   ]) {
     await assert.rejects(resolve(answer), (error) => error.code === "fastpay_recipient_key_not_on_chain"
       && error.submissionAttempted === false && error.retryable === false);
   }
-  await assert.rejects(resolve(async () => { throw new Error("socket closed"); }),
-    (error) => error.code === "fastpay_recipient_onchain_key_unavailable" && error.retryable === true);
+  // A chain that cannot be read, or an answer that is not this account, is a retry and never a refusal.
+  for (const answer of [
+    async () => { throw new Error("socket closed"); },
+    async () => { throw new Error("404 Not Found"); },
+    async () => null,
+    async () => ({}),
+    async () => ({ address: `pf${seed32("someone-else").toString("hex")}`, balance: 5, public_key_hex: key, sequence: 0 }),
+  ]) {
+    await assert.rejects(resolve(answer), (error) => error.code === "fastpay_recipient_onchain_key_unavailable"
+      && error.submissionAttempted === false && error.retryable === true);
+  }
 });
