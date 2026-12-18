@@ -6,6 +6,7 @@ import { buildOffer, buildCancel, verifyOffer, snapshot } from "./model.js";
 import { prepareAction, submitAction } from "./transaction.js";
 import { buildFund, validateEquityPlan, verifyFund, validateFeeOperation, verifyFee } from "../issuer/model.js";
 import { buildRedeem, redemptionQuote, redeemPreflight, verifyRedeem } from "../redeem/model.js";
+import { NAVCOIN_VAULT_SAFETY_ACTIVATION_FIELD } from "../redeem/rounding.js";
 import { publicEquity, handleNavcoinRoutes } from "../../../../../server/l1/navcoin-routes.js";
 import { config, bob, lines, state, equityPlan } from "./fixtures.mjs";
 const nonce = "1".repeat(64);
@@ -163,4 +164,111 @@ test("review snapshot bounds simultaneous RPC reads and retries only transient r
   client.getBalances = async () => { balanceReads++; throw new Error("Wallet changed"); };
   await assert.rejects(snapshot(client, config), /Wallet changed/);
   assert.equal(balanceReads, 3, "permanent errors must not retry");
+});
+
+test("two-credit redemption rounding follows vault safety activation height across pre, boundary and post states", () => {
+  const withNav = (activationHeight, height = 100) => {
+    const s = state();
+    s.nav.nav_per_unit = 1_000_001;
+    s.proof.current_height = height;
+    if (activationHeight !== undefined) s.pool[NAVCOIN_VAULT_SAFETY_ACTIVATION_FIELD] = activationHeight;
+    return s;
+  };
+  // (a) Unset / null / 0 activation: ceil quote and ceil min (was previously hardcoded floor).
+  for (const activation of [undefined, null, 0]) {
+    const s = withNav(activation, 100);
+    const { quote, intent } = buildRedeem(config, bob, s, "1.000001", nonce);
+    assert.equal(quote.baseRounding, "ceil");
+    assert.equal(quote.gross, 1_000_003);
+    assert.equal(quote.holder, 998_002);
+    assert.equal(quote.minHolder, 998_002);
+    assert.equal(quote.management, 2_001);
+    assert.equal(intent.operation.min_settlement_value_atoms, 998_002);
+  }
+  // (b) Scheduled H before activation (current_height + 1 < H): ceil quote and floor min.
+  {
+    const s = withNav(105, 100);
+    const { quote, intent } = buildRedeem(config, bob, s, "1.000001", nonce);
+    assert.equal(quote.baseRounding, "ceil");
+    assert.equal(quote.gross, 1_000_003);
+    assert.equal(quote.holder, 998_002);
+    assert.equal(quote.minHolder, 998_001);
+    assert.equal(intent.operation.min_settlement_value_atoms, 998_001);
+  }
+  // (c) Boundary-crossing tx quoted before H=105 and executed at block 105 verifies with floor.
+  {
+    const before = withNav(105, 100);
+    const { intent } = buildRedeem(config, bob, before, "1.000001", nonce);
+    const after = withNav(105, 105);
+    after.balances.assets = lines(100_000_000 - 1_000_001, 200_000_000 + 998_001);
+    after.managementLines = lines(0, 2_001);
+    after.supply -= 1_000_001;
+    after.pool.settlement_reserve_atoms -= 1_000_002;
+    const receipt = { block_height: 105, redemption_settlement: { settlement_asset_id: config.pfusdc_asset_id, settlement_recipient: bob, spread_recipient: config.management_address, settlement_value_atoms: 998_001, spread_value_atoms: 2_001 } };
+    assert.match(verifyRedeem(config, intent, before, after, receipt).message, /verified/);
+    assert.throws(() => verifyRedeem(config, intent, before, after, { ...receipt, block_height: null }), /block height is unavailable/);
+  }
+  // Pre-activation execution at block 104 < H=105 verifies with ceil even if after.proof is at 105.
+  {
+    const before = withNav(105, 100);
+    const { intent } = buildRedeem(config, bob, before, "1.000001", nonce);
+    const after = withNav(105, 105);
+    after.balances.assets = lines(100_000_000 - 1_000_001, 200_000_000 + 998_002);
+    after.managementLines = lines(0, 2_001);
+    after.supply -= 1_000_001;
+    after.pool.settlement_reserve_atoms -= 1_000_003;
+    const receipt = { block_height: 104, redemption_settlement: { settlement_asset_id: config.pfusdc_asset_id, settlement_recipient: bob, spread_recipient: config.management_address, settlement_value_atoms: 998_002, spread_value_atoms: 2_001 } };
+    assert.match(verifyRedeem(config, intent, before, after, receipt).message, /verified/);
+  }
+  // Effective activation across before.pool and after.pool: unset in before, set in after (and vice versa).
+  {
+    const before = withNav(undefined, 100);
+    const { intent } = buildRedeem(config, bob, before, "1.000001", nonce);
+    intent.operation.min_settlement_value_atoms = 998_001;
+    const after = withNav(105, 105);
+    after.balances.assets = lines(100_000_000 - 1_000_001, 200_000_000 + 998_001);
+    after.managementLines = lines(0, 2_001);
+    after.supply -= 1_000_001;
+    after.pool.settlement_reserve_atoms -= 1_000_002;
+    const receipt = { block_height: 105, redemption_settlement: { settlement_asset_id: config.pfusdc_asset_id, settlement_recipient: bob, spread_recipient: config.management_address, settlement_value_atoms: 998_001, spread_value_atoms: 2_001 } };
+    assert.match(verifyRedeem(config, intent, before, after, receipt).message, /verified/);
+    const beforeWithH = withNav(105, 100);
+    const afterOmittingH = structuredClone(after);
+    delete afterOmittingH.pool[NAVCOIN_VAULT_SAFETY_ACTIVATION_FIELD];
+    assert.match(verifyRedeem(config, intent, beforeWithH, afterOmittingH, receipt).message, /verified/);
+  }
+  // Dust redemption where ceil holder === 1n and floor minHolder === 0n must reject when H is scheduled.
+  {
+    const s = withNav(105, 100);
+    assert.throws(() => redemptionQuote(config, s, "0.000001"), /too small to settle/);
+    assert.throws(() => buildRedeem(config, bob, s, "0.000001", nonce), /too small to settle/);
+    delete s.pool[NAVCOIN_VAULT_SAFETY_ACTIVATION_FIELD];
+    const dustBeforeSchedule = redemptionQuote(config, s, "0.000001");
+    assert.equal(dustBeforeSchedule.holder, 1);
+    assert.equal(dustBeforeSchedule.minHolder, 1);
+  }
+  // (d) Active H (current_height + 1 >= H): floor quote and floor min.
+  {
+    const s = withNav(105, 104);
+    const { quote, intent } = buildRedeem(config, bob, s, "1.000001", nonce);
+    assert.equal(quote.baseRounding, "floor");
+    assert.equal(quote.gross, 1_000_002);
+    assert.equal(quote.holder, 998_001);
+    assert.equal(quote.minHolder, 998_001);
+    assert.equal(intent.operation.min_settlement_value_atoms, 998_001);
+  }
+  // (f) redeemPreflight rejects activation change between review and sign, or output below signed min.
+  {
+    const prepared = withNav(undefined, 100);
+    const { intent } = buildRedeem(config, bob, prepared, "1.000001", nonce);
+    const activated = withNav(105, 100);
+    assert.throws(() => redeemPreflight(config, intent, activated, prepared), /activation changed/);
+    const rescheduled = withNav(104, 100);
+    const { intent: scheduledIntent } = buildRedeem(config, bob, activated, "1.000001", nonce);
+    assert.throws(() => redeemPreflight(config, scheduledIntent, rescheduled, activated), /activation changed/);
+    const inflatedMin = structuredClone(scheduledIntent);
+    inflatedMin.operation.min_settlement_value_atoms = 998_002;
+    const atActivation = withNav(105, 104);
+    assert.throws(() => redeemPreflight(config, inflatedMin, atActivation, activated), /below signed minimum/);
+  }
 });
