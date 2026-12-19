@@ -126,7 +126,9 @@ export async function readStoredOrderFate({ persisted, rpc, listPayoutObjects } 
   };
 }
 
-// For the payout driver: a cancellation proved by the input's move to a higher version, or nothing.
+// For the payout driver: a cancellation proved by the input's move to a higher version, or nothing. The driver asks
+// for a payout still marked as being sent only once that send was abandoned (submissionAbandoned), and takes a
+// confirmation from the store only for the row that still holds the order.
 export async function cancellationFromOrderFate(readOrderFate, persisted) {
   if (typeof readOrderFate !== "function") return null;
   const fate = await Promise.resolve().then(() => readOrderFate(persisted)).catch(() => null);
@@ -134,6 +136,14 @@ export async function cancellationFromOrderFate(readOrderFate, persisted) {
   if (fate.recoveredObject.objectId !== persisted.objectId) return null;
   if (!(Number(fate.recoveredObject.version) > Number(persisted.objectVersion))) return null;
   return { kind: CANCELLATION_KIND_VERSION_ADVANCED, recoveredObject: { ...fate.recoveredObject, version: Number(fate.recoveredObject.version) } };
+}
+
+// A send still marked as in progress long after any send could be: the worker that claimed it is gone. A worker
+// that is merely slow keeps its claim, so its own bookkeeping is never pulled from under it.
+export const SUBMISSION_ABANDONED_AFTER_MS = 10 * 60 * 1000;
+export function submissionAbandoned(persisted, nowMs = Date.now()) {
+  const updated = Date.parse(persisted?.updatedAt || "");
+  return Number.isFinite(updated) && nowMs - updated > SUBMISSION_ABANDONED_AFTER_MS;
 }
 
 // The orders a payout row has already had cancelled, kept when the reward is issued again in the same row.
@@ -272,8 +282,9 @@ export async function collectCancelAttestations({ rpc, signedOrder, committeeRep
     const validatorId = safeText(validator.validator_id, 256);
     let answer = null;
     try {
+      // The epoch of the attesting committee goes with the request: a proxy routes by it, a node ignores it.
       answer = await rpc("owned_cancel_attest_v3", {
-        validator_id: validatorId, order_json: orderJson, ...(attestingEpoch ? { attesting_epoch: Number(attestingEpoch) } : {}),
+        validator_id: validatorId, order_json: orderJson, attesting_epoch: Number(attestingEpoch || committee.committee_epoch),
       });
     } catch (error) {
       refusals.push({ validatorId, error: safeText(error?.message || error, 300) });

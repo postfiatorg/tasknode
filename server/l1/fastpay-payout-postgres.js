@@ -458,7 +458,7 @@ export class PostgresFastPayPayoutStore {
           active_worker_claimed_at = CASE WHEN $7::boolean THEN NULL ELSE active_worker_claimed_at END,
           record_json = $8::jsonb,
           updated_at = now()
-        WHERE payout_id = $1 AND order_hash = $9 AND status NOT IN ('confirmed', 'cancelled')
+        WHERE payout_id = $1 AND order_hash = $9 AND status NOT IN ('confirmed', 'cancelled', 'fallback_unknown')
         RETURNING *
       `,
       [
@@ -566,7 +566,7 @@ export class PostgresFastPayPayoutStore {
       // row that is closed; a worker left behind by an earlier order of this payout stops here.
       const current = await client.query("SELECT order_hash, status FROM l1_fastpay_payouts WHERE payout_id = $1 FOR UPDATE", [id]);
       if (current.rows[0]?.order_hash !== safeText(record?.orderHash, 128).toLowerCase()
-          || ["confirmed", "cancelled"].includes(current.rows[0].status)) {
+          || ["confirmed", "cancelled", "fallback_unknown"].includes(current.rows[0].status)) {
         throw Object.assign(new Error("fastpay_fallback_payout_superseded"), { submissionAttempted: false });
       }
       await client.query(
@@ -745,6 +745,8 @@ export class PostgresFastPayPayoutStore {
   async releaseObjectLease({ objectId, objectVersion = null, payoutId, replaceObject = null } = {}) {
     this.assertDatabaseReady();
     return this.db.transaction(async (client) => {
+      // Taken with the payout's own lock, so a release cannot interleave with the commit of that payout's order.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('tasknode:fastpay:payout'), hashtext($1))", [safeText(payoutId, 180)]);
       const targetFilter = objectVersion !== null && objectVersion !== undefined
         ? { sql: "object_id = $1 AND version = $2 AND leased_by_payout_id = $3", params: [objectId, Number(objectVersion), payoutId] }
         : { sql: "object_id = $1 AND status = 'leased' AND leased_by_payout_id = $2", params: [objectId, payoutId] };

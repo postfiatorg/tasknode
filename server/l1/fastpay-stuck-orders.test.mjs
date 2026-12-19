@@ -281,6 +281,26 @@ test("reward reconciliation requeues a reward whose order the chain cancelled, a
   assert.equal(paidRun.outcomes[0].state, "paid_reconciled");
   assert.equal((await paidOne.store.getPayout(paidOne.id)).status, "confirmed");
 
+  // A guard left failed by a fence-only pass, with the store not cancelled, is written again (which stamps the
+  // time of this pass) and still not requeued.
+  let rewrites = 0;
+  const waitingRun = await reconcileRewardPayments({ apply: true, env: {} }, {
+    fastpayDriver: fenced.driver,
+    queryFastPayOrder: async () => ({ confirmed: false, cancellation: { kind: "cancelled_fence", lockId: fenced.stored.lockId } }),
+    verifyFastPayLockCancellation: async () => true,
+    loadPendingRows: async () => [{ task_id: fenced.id, guard: { ...fencedGuard, status: "failed_validated", reconciliation: { cancelled: true, paid: false, txHash: fenced.stored.orderHash } } }],
+    applyFastPayUpdate: async () => { rewrites += 1; return true; },
+    touchReconciliationTimestamp: async () => {},
+    requeueCancelledReward: async () => { throw new Error("must not be called"); },
+  });
+  assert.deepEqual([waitingRun.outcomes[0].state, rewrites], ["failed_payment_requires_retry", 1]);
+
+  // A confirmation for an order the payout row no longer holds is refused by the driver, not reported as paid.
+  const moved = await stuckPayout("superseded");
+  moved.store.confirmPayout = async ({ record }) => ({ ...record, status: "confirmed", orderHash: "ab".repeat(48) });
+  moved.state.fail = false;
+  await assert.rejects(moved.pay(), (error) => error.message === "fastpay_payout_superseded" && error.submissionAttempted === true);
+
   // A guard write that did not take (another worker moved it) means no requeue from this pass.
   const other = await stuckPayout("requeue-lost");
   other.state.chain.height = 5000;
@@ -419,7 +439,7 @@ test("cancelling a stored order: dry run asks no validator, a quorum of verified
   assert.deepEqual([refusedReceipt.action, refusedReceipt.reason], ["not_cancelled", "receipt_refused:rejected:NotYetValid"]);
   assert.equal(compact.filings[0].compact, true);
   assert.deepEqual(compact.chain.committeeAsked, [{ epoch: 1 }, { epoch: 1 }]);
-  assert.ok(attestParams.every((params) => params.attesting_epoch === 1));
+  assert.ok(attestParams.length === 5 && attestParams.every((params) => params.attesting_epoch === 1));
   const fallback = await arrange("cancel-own-committee");
   fallback.chain.noActiveCommittee = true;
   fallback.chain.onSubmit = () => { fallback.chain.objects = [{ objectId: fallback.stuck.objectId, version: 41, valueAtoms: OBJECT_VALUE }]; return {}; };

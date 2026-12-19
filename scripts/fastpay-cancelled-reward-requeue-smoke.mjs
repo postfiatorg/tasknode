@@ -149,6 +149,9 @@ try {
   await store.claimSubmission(d.taskId, "worker-that-died");
   assert.equal((await d.driver.reconcilePayout({ payoutId: d.taskId })).state, "submitting");
   d.cancelOnChain();
+  // While the claim is recent the worker may still be at it, so even a cancelled order waits.
+  assert.equal((await d.driver.reconcilePayout({ payoutId: d.taskId })).state, "submitting");
+  await query("UPDATE l1_fastpay_payouts SET updated_at=now()-interval '11 minutes' WHERE payout_id=$1", [d.taskId]);
   assert.equal((await d.driver.reconcilePayout({ payoutId: d.taskId })).state, "cancelled");
 
   // 6. The chain lists a cancelled object's new version before the payout is reconciled: filling the pool skips it
@@ -161,7 +164,17 @@ try {
   const versions = (await query("SELECT version,status FROM l1_fastpay_payout_objects WHERE object_id=$1 ORDER BY version", [e.objectId])).rows;
   assert.deepEqual(versions.map((row) => [Number(row.version), row.status]), [[40, "retired"], [41, "available"]]);
 
-  // 7. A paid reward is confirmed, never requeued.
+  // 7. A payout whose consensus fallback has started is closed to the order's leftover writes and to a second start.
+  const h = await stuck("h");
+  h.cancelOnChain();
+  const fallbackArgs = { payoutId: h.taskId, record: h.stored, objectId: h.objectId, objectVersion: 40, recoveredObject: { objectId: h.objectId, version: 41, valueAtoms: VALUE.toString() }, cancellationKind: "cancelled_fence", fallbackAttemptId: "attempt-1" };
+  assert.equal((await store.beginConsensusFallback(fallbackArgs)).status, "fallback_unknown");
+  await assert.rejects(store.beginConsensusFallback({ ...fallbackArgs, fallbackAttemptId: "attempt-2" }), /fastpay_fallback_payout_superseded/);
+  assert.equal((await store.savePayout(h.taskId, { ...h.stored, status: "submit_unknown" })).status, "fallback_unknown");
+  assert.equal((await h.driver.reconcilePayout({ payoutId: h.taskId })).state, "fallback_unknown");
+  assert.deepEqual((await h.reconcile({ requeueCancelledReward: async () => { throw new Error("must not requeue"); } })).outcomes.map((o) => o.state), ["held"]);
+
+  // 8. A paid reward is confirmed, never requeued.
   const g = await stuck("g");
   g.chain.payments.add(g.stored.orderHash);
   g.chain.objects = [];

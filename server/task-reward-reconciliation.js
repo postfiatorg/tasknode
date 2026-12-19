@@ -395,7 +395,7 @@ export async function reconcileRewardPayments(
         let requeued = false;
         if (apply) {
           // A guard already marked failed for this cancelled order is a pass that stopped before its requeue.
-          changed = requeueStillOwed(guard, evidence) || await applyFastPayUpdate({ row, guard, evidence });
+          changed = (storeCancelled && requeueStillOwed(guard, evidence)) || await applyFastPayUpdate({ row, guard, evidence });
           if (evidence.paid) {
             await syncConfirmedFastPayStore({ store: activeStore, taskId: row.task_id, evidence });
           } else if (changed && storeCancelled) {
