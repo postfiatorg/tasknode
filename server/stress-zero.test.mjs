@@ -55,7 +55,8 @@ test("coaching adapts to complex questions and preserves long responses", async 
 
 test("the talk prompt states the target is not yet felt", () => {
   const prompt = stressZeroUserPrompt("talk", { thought: "I am late.", from: 8, to: 2, why: "Because.", dists: [{ name: "Labeling", why: "It labels." }] });
-  assert.ok(prompt.includes("coach the user down from 8/10 to 2/10"));
+  assert.ok(prompt.includes("Last recorded pain: 8/10"));
+  assert.ok(prompt.includes("Their chosen level is 2/10"));
   assert.ok(prompt.includes("This is the TARGET"));
   assert.ok(prompt.includes("- Labeling: It labels."));
   assert.throws(() => stressZeroUserPrompt("other", {}), { message: "stress_zero_kind_unknown" });
@@ -87,7 +88,7 @@ test("feedback distinguishes a drop, a plateau, a rebound and reaching zero", ()
       { role: "user", text: "More context", pain: ratings.at(-1) }];
     return stressZeroTalkTurns({ from: 8, ratings, to, chat }).at(-1).content;
   }
-  assert.match(feedback([8, 5]), /8 → 5.*Pain eased/);
+  assert.match(feedback([8, 5]), /8 → 5.*Pain eased.*Do not request a check-in/);
   assert.match(feedback([8, 5, 5]), /Pain stayed the same. Change approach/);
   assert.match(feedback([8, 5, 5, 7]), /5 → 7.*Pain rose.*2 consecutive ratings/);
   assert.match(feedback([8, 0], 0), /0\/10.*Goal reached/);
@@ -460,7 +461,8 @@ test("thought analysis separates a higher-order aim from the positive intention 
     dists: out.distortions, chat, ratings: [8, 6], to: 2 }, complete: async ({ body }) => {
     const prompt = body.messages[1].content;
     assert.ok(prompt.includes("8 → 6"));
-    assert.ok(prompt.includes("coach the user down from 6/10 to 2/10"));
+    assert.ok(prompt.includes("Last recorded pain: 6/10"));
+    assert.ok(prompt.includes("Their chosen level is 2/10"));
     assert.ok(prompt.includes(reading.positive_intention));
     assert.equal(body.messages.at(-1).content, chat[1].text);
     return reply("Which part of that was avoidable?");
