@@ -225,14 +225,20 @@ const L1_NFT_SUBMIT_METHODS = ["mempool_submit_signed_nft_transaction_finality",
 // quoted and affordable, and a submit method served. The relay asks this before it tells anyone
 // a claim is good, because the next thing the owner does is destroy the old copy.
 // `operation` is the nft_mint operation with `serial` as a decimal string.
-export async function queryL1NftMintReady({ l1Tool, rpcUrls = [], chainId = "", issuerWalletDir = "", operation = null, timeoutMs = 60_000 } = {}) {
-  if (!l1Tool || !issuerWalletDir || !Array.isArray(rpcUrls) || !rpcUrls.length || !operation) {
+// `issuerPublicKeyHex` is the key this relay signs metadata with: the answer is yes only if the
+// tool's signer holds that same key and the chain has it appointed for the issuer.
+export async function queryL1NftMintReady({
+  l1Tool, rpcUrls = [], chainId = "", issuerWalletDir = "", operation = null, issuerPublicKeyHex = "", signerBin = "", timeoutMs = 60_000,
+} = {}) {
+  if (!l1Tool || !issuerWalletDir || !Array.isArray(rpcUrls) || !rpcUrls.length || !operation || !issuerPublicKeyHex) {
     return { ok: false, error: "nft_mint_readiness_unconfigured" };
   }
+  const issuerKeyDigest = createHash("sha256").update(Buffer.from(String(issuerPublicKeyHex), "hex")).digest("hex");
   const operationJson = JSON.stringify({ ...operation, serial: "__SERIAL__" }).replace('"__SERIAL__"', String(BigInt(operation.serial)));
   const args = [
     ...(chainId ? ["--chain-id", String(chainId)] : []),
     "--rpc-urls", rpcUrls.join(","),
+    ...(signerBin ? ["--signer-bin", String(signerBin)] : []),
     "mint-ready", "--wallet-dir", issuerWalletDir, "--operation-json", operationJson,
   ];
   let out;
@@ -242,6 +248,7 @@ export async function queryL1NftMintReady({ l1Tool, rpcUrls = [], chainId = "", 
     return { ok: false, error: "nft_mint_readiness_unknown" };
   }
   if (out.ok === true && L1_NFT_SUBMIT_METHODS.includes(out.submit_method) && (!chainId || out.chain_id === chainId)) {
+    if (out.issuer_public_key_sha256 !== issuerKeyDigest) return { ok: false, error: "issuer_signer_key_is_not_the_relay_key" };
     return { ok: true, submitMethod: out.submit_method };
   }
   return { ok: false, error: out.ok === false ? String(out.error || "nft_mint_readiness_unknown").slice(0, 80) : "nft_mint_readiness_unknown" };

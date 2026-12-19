@@ -1,6 +1,6 @@
 import { isAsciiDigit, isHex, splitWhitespace } from "./inference-text.js";
 import https from "node:https";
-import { Client, Wallet, decode, isValidClassicAddress, xrpToDrops } from "xrpl";
+import { Client, Wallet, decode, hashes, isValidClassicAddress, xrpToDrops } from "xrpl";
 import { pftlWssRejectUnauthorized } from "./pftl-wss-tls.js";
 
 const DEFAULT_PFTL_NETWORK_ID = 2025;
@@ -798,6 +798,14 @@ export async function preparePftNftBurnTransaction({ account, nftokenId, memoTyp
       // Disconnect errors are non-actionable after prepare.
     }
   }
+}
+
+// The hash a signed transaction will have on the old chain, computed without sending it.
+// Throws if the blob is not a signed transaction.
+export function signedPftTransactionHash(signedTxBlob) {
+  const blob = String(signedTxBlob || "").trim();
+  if (!isHex(blob)) throw new Error("signed_transaction_blob_invalid");
+  return String(hashes.hashSignedTx(blob)).toUpperCase();
 }
 
 export async function submitSignedPftNftBurnTransaction({

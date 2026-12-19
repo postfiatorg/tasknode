@@ -1,4 +1,5 @@
 import test from "node:test";
+import { migrationStore, testBurnHash } from "../profile-nft-migrate-test-kit.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -268,7 +269,7 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
         `    and after('--rpc-urls') == ${JSON.stringify(rpcUrl)} and op.get('operation') == 'nft_mint' and op.get('issuer') == ${JSON.stringify(issuerAccount)}`,
         `    and op.get('owner') == ${JSON.stringify(ownerAccount)} and op.get('collection_id') == ${JSON.stringify(DEFAULT_OFFICIAL_COLLECTION_ID)}`,
         "    and isinstance(op.get('serial'), int) and op['serial'] >= 2**63)",
-        `print(json.dumps({'ok': True, 'submit_method': 'mempool_submit_signed_nft_transaction_finality', 'chain_id': ${JSON.stringify(CHAIN_ID)}} if good else {'ok': False, 'error': 'unexpected_arguments'}))`,
+        `print(json.dumps({'ok': True, 'submit_method': 'mempool_submit_signed_nft_transaction_finality', 'chain_id': ${JSON.stringify(CHAIN_ID)}, 'issuer_public_key_sha256': ${JSON.stringify(createHash("sha256").update(Buffer.from(issuer.publicKeyHex, "hex")).digest("hex"))}} if good else {'ok': False, 'error': 'unexpected_arguments'}))`,
         "sys.exit(0 if good else 1)",
       ].join("\n") + "\n",
       { mode: 0o755 }
@@ -450,14 +451,8 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
           submittedBurns.push(f);
           return { txHash: "AB".repeat(32), ledgerIndex: 8800001 };
         },
-        store: {
-          get: async (id) => rows.get(id) || null,
-          save: async (id, patch) => {
-            const next = { nftoken_id: id, ...(rows.get(id) || {}), ...patch, updated_at: "now" };
-            rows.set(id, next);
-            return next;
-          },
-        },
+        hashBurn: testBurnHash,
+        store: migrationStore(rows),
       });
       return { ok: res.status < 300, status: res.status, body: res.body };
     };

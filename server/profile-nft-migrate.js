@@ -18,7 +18,7 @@ import { assembleSignedMigrationClaim, buildUnsignedMigrationClaim } from "./l1/
 import { DEFAULT_L1_CHAIN_ID, LEGACY_SOURCE_CHAIN } from "./l1/nft-inventory.js";
 import { CLAIM_MEMO_TYPE_HEX, createL1EverydayKeyResolver } from "./l1/nft-migration-transports.js";
 import { relaySettings } from "./l1/release-config.js";
-import { preparePftNftBurnTransaction, submitSignedPftNftBurnTransaction } from "./pftl-submit.js";
+import { preparePftNftBurnTransaction, signedPftTransactionHash, submitSignedPftNftBurnTransaction } from "./pftl-submit.js";
 import { getNftMigration, saveNftMigration } from "./repositories/profile-nft-migrations.js";
 import { getProfileNft } from "./repositories/profile-nfts.js";
 
@@ -39,24 +39,32 @@ const CLOSED_MESSAGE =
   "Moving NFTs to the new chain is paused until the new chain is live. Nothing was changed. "
   + "NFTs you have already moved are safe and finish on their own.";
 const OWED_STATUSES = ["burn_submitted", "minting", "minted"];
-// Everything that identifies the claim a burn was made for.
-const BURNED_CLAIM_FIELDS = [
-  "account_id", "profile_nft_id", "old_owner", "new_owner_account", "new_owner_pubkey_hex", "target_chain_id",
-  "target_collection_id", "migration_issuer_account", "migrated_serial", "target_nft_id", "claim_header_hex",
-  "claim_body_hex", "claim_envelope_b64", "claim_cid", "claim_hash_hex",
-];
 const L1_TESTNET_1_MODE = "l1_testnet_1";
 const LEGACY_MODE = "legacy";
 const LEGACY_RELAY_PATH = "/nft";
+// The network the first relay mints on. With two relays configured, "/nft" serves this chain only.
+const FIRST_RELAY_CHAIN_ID = "postfiat-wan-devnet-2";
+// What the relay reports while it has not found the owner's burn on the old chain.
+const BURN_NOT_SEEN = "old_chain_burn_not_validated";
 
 // The relay for postfiat-testnet-1 is a second service beside the first one, mounted under its own
 // path on the same relay origin. NFT_MIGRATION_TESTNET_1_RELAY_PATH names that path (for example
-// "/nft-testnet-1"). Unset, every account uses "/nft" exactly as before.
-export function nftMigrationTestnet1RelayPath(env = process.env) {
-  const path = String(env.NFT_MIGRATION_TESTNET_1_RELAY_PATH || "").trim();
-  if (path.length < 2 || path.length > 41 || path[0] !== "/" || path === LEGACY_RELAY_PATH) return "";
+// "/nft-testnet-1"): one lower-case segment. Three cases:
+//   single   the variable is not set: every account uses "/nft" exactly as before;
+//   dual     a usable path: accounts on the new chain use it;
+//   invalid  set but not usable: no new move is opened for anyone, rather than quietly sending
+//            accounts on the new chain to the first relay.
+export function nftMigrationRouting(env = process.env) {
+  const raw = String(env.NFT_MIGRATION_TESTNET_1_RELAY_PATH ?? "").trim();
+  if (!raw) return { mode: "single", path: "" };
   const allowed = "abcdefghijklmnopqrstuvwxyz0123456789-";
-  return [...path.slice(1)].every((ch) => allowed.includes(ch)) ? path : "";
+  const usable = raw.length >= 2 && raw.length <= 41 && raw[0] === "/" && raw !== LEGACY_RELAY_PATH
+    && [...raw.slice(1)].every((ch) => allowed.includes(ch));
+  return usable ? { mode: "dual", path: raw } : { mode: "invalid", path: "" };
+}
+
+export function nftMigrationTestnet1RelayPath(env = process.env) {
+  return nftMigrationRouting(env).path;
 }
 
 // Which relay a move belongs to. A move whose old copy is already destroyed stays with the chain it
@@ -77,19 +85,29 @@ export function nftMigrationRelayPath({ row = null, networkMode = "", env = proc
 // With two relays configured the account's setting must be known: a setting that could not be
 // read opens nothing, on either route.
 export function nftMigrationOpen(env = process.env, { networkMode = "" } = {}) {
-  if (nftMigrationTestnet1RelayPath(env)) {
+  const routing = nftMigrationRouting(env);
+  if (routing.mode === "invalid") return false;
+  if (routing.mode === "dual") {
     if (networkMode === L1_TESTNET_1_MODE) return String(env.NFT_MIGRATION_TESTNET_1_OPEN || "").toLowerCase() === "true";
     if (networkMode !== LEGACY_MODE) return false;
   }
   return String(env.NFT_MIGRATION_OPEN || "").toLowerCase() === "true";
 }
 
-// With two relays configured each path serves one chain: the postfiat-testnet-1 path serves
-// postfiat-testnet-1 and the first path serves anything else. A missing chain id serves neither.
+// Once the second relay is named (even unusably), each path serves exactly one chain: its path
+// serves postfiat-testnet-1 and "/nft" serves the first relay's network. No other chain, and no
+// missing chain id, is served by either.
 function relayPathServesChain(relayPath, chainId, env) {
-  if (!nftMigrationTestnet1RelayPath(env)) return true;
-  if (!chainId) return false;
-  return (relayPath === LEGACY_RELAY_PATH) !== (chainId === DEFAULT_L1_CHAIN_ID);
+  if (nftMigrationRouting(env).mode === "single") return true;
+  return relayPath === LEGACY_RELAY_PATH ? chainId === FIRST_RELAY_CHAIN_ID : chainId === DEFAULT_L1_CHAIN_ID;
+}
+
+// The server saw the burn validated itself when it has its ledger index. Until then, a relay that
+// reports it cannot find the burn means the burn may be offered again for the same claim.
+function burnMayBeRetried(row) {
+  return ["burn_submitted", "minting"].includes(row?.status)
+    && !(Number(row.burn_ledger_index) > 0)
+    && String(row.last_error || "").includes(BURN_NOT_SEEN);
 }
 
 export function publicNftMigration(row) {
@@ -220,24 +238,46 @@ async function refreshFromRelay({ nft, row, env, fetchImpl, store }) {
   ) {
     throw fail("nft_migration_relay_mismatch", 503);
   }
-  if (relay.item?.status === "minted" && Number(relay.item.mintedHeight) > 0) {
+  const item = relay.item;
+  if (item?.status === "minted" && Number(item.mintedHeight) > 0) {
+    // "Minted" is recorded only for this move: the relay's record must be for this NFT and must
+    // not contradict the claim, owner, serial or target that were signed. A move to the new chain
+    // must also be positively identified by its claim and owner.
+    const given = (value) => value !== undefined && value !== null && value !== "";
+    const contradicts = (mine, theirs) => given(mine) && given(theirs) && String(mine).toLowerCase() !== String(theirs).toLowerCase();
+    const toNewChain = row.target_chain_id === DEFAULT_L1_CHAIN_ID;
+    if (
+      contradicts(row.nftoken_id, relay.nftokenId) ||
+      contradicts(row.claim_hash_hex, item.claimHashHex) ||
+      contradicts(row.new_owner_account, item.newOwnerAccount) ||
+      contradicts(row.migrated_serial, item.migratedSerial) ||
+      contradicts(row.target_nft_id, item.targetNftId) ||
+      contradicts(row.migration_issuer_account, item.migrationIssuerAccount) ||
+      contradicts(row.target_collection_id, item.targetCollectionId) ||
+      (toNewChain && !(given(relay.nftokenId) && given(row.claim_hash_hex) && given(item.claimHashHex) && given(item.newOwnerAccount)))
+    ) {
+      throw fail("nft_migration_relay_mismatch", 503);
+    }
     return store.save(row.nftoken_id, {
       status: "minted",
-      burn_ledger_index: Number(relay.item.burnLedgerIndex || 0),
-      metadata_uri: relay.item.metadataUri || "",
-      metadata_hash: relay.item.metadataHash || "",
-      mint_tx_hash: relay.item.mintTxHash || "",
-      minted_height: Number(relay.item.mintedHeight),
-      target_nft_id: relay.item.targetNftId || row.target_nft_id,
+      burn_ledger_index: Number(item.burnLedgerIndex || row.burn_ledger_index || 0),
+      metadata_uri: item.metadataUri || "",
+      metadata_hash: item.metadataHash || "",
+      mint_tx_hash: item.mintTxHash || "",
+      minted_height: Number(item.mintedHeight),
+      // The target signed in the claim is never replaced by a different one.
+      target_nft_id: row.target_nft_id || item.targetNftId || "",
       last_error: "",
     });
   }
+  // A refresh that started earlier must not turn a finished move back into a pending one.
+  const unlessMinted = { unlessStatus: ["minted"] };
   if (!relay.running) {
     // Not finished and not running: (re)start it. The relay never mints the same NFT twice.
     await relayCall(env, "/migrate", relayJob(nft, row), fetchImpl, relayPath);
-    return store.save(row.nftoken_id, { status: "minting", last_error: relay.error || "" });
+    return store.save(row.nftoken_id, { status: "minting", last_error: relay.error || "" }, unlessMinted);
   }
-  return row.status === "minting" ? row : store.save(row.nftoken_id, { status: "minting" });
+  return row.status === "minting" ? row : store.save(row.nftoken_id, { status: "minting" }, unlessMinted);
 }
 
 // The gallery calls this when it loads, so a move whose window was closed still gets recorded
@@ -280,6 +320,7 @@ export async function profileNftMigrate({
   fetchImpl = fetch,
   prepareBurn = preparePftNftBurnTransaction,
   submitBurn = submitSignedPftNftBurnTransaction,
+  hashBurn = signedPftTransactionHash,
   loadNft = getProfileNft,
   resolveEverydayKey = null,
   networkMode = "",
@@ -343,6 +384,13 @@ export async function profileNftMigrate({
       if (row?.status === "minted") return { status: 200, body: { ok: true, phase: "minted", migration: publicNftMigration(row) } };
       if (row && ["burn_submitted", "minting"].includes(row.status)) {
         row = await refreshFromRelay({ nft, row, env, fetchImpl, store });
+        // The burn was recorded before it was sent, and the relay cannot find it on the old chain:
+        // it may never have got there. The same claim's burn is offered again. The claim itself
+        // stays fixed, so nothing can be minted for anyone else if the first burn did land.
+        if (burnMayBeRetried(row)) {
+          if (needsRelayPreflight(row)) await preflightStoredClaim(row);
+          return { status: 200, body: await burnStep({ row, env, prepareBurn }) };
+        }
         return { status: 200, body: { ok: true, phase: row.status, migration: publicNftMigration(row) } };
       }
       const publicKeyHex = String(payload?.newOwnerPublicKeyHex || "").trim().toLowerCase();
@@ -480,20 +528,35 @@ export async function profileNftMigrate({
       }
       // The signed claim is stored and pinned before the user is given anything to burn.
       await pinClaim({ bytes: signed.rawEnvelopeBytes, cid: signed.cid.multibaseCid, env, fetchImpl });
-      row = await saveUnlessOwed({
-        status: "claim_signed",
-        claim_envelope_b64: signed.rawEnvelopeBytes.toString("base64"),
-        claim_cid: signed.cid.multibaseCid,
-        claim_hash_hex: signed.claimHashHex,
-      });
-      if (OWED_STATUSES.includes(row.status)) return owedAnswer(row);
-      // Another request may have started a different claim while this one was being checked.
-      if (row.status !== "claim_signed" || row.claim_hash_hex !== signed.claimHashHex) throw fail("profile_nft_migration_wrong_step");
+      // The signature is stored only onto the claim it was made for. If another request began a
+      // different claim meanwhile (other key, issuer or collection), this write does nothing.
+      const pending = { claim_header_hex: row.claim_header_hex, claim_body_hex: row.claim_body_hex, new_owner_pubkey_hex: row.new_owner_pubkey_hex };
+      const stored = await store.save(
+        tokenId,
+        {
+          status: "claim_signed",
+          claim_envelope_b64: signed.rawEnvelopeBytes.toString("base64"),
+          claim_cid: signed.cid.multibaseCid,
+          claim_hash_hex: signed.claimHashHex,
+        },
+        { onlyIf: { status: "claim_pending", ...pending } }
+      );
+      if (stored && OWED_STATUSES.includes(stored.status)) return owedAnswer(stored);
+      if (
+        !stored || stored.status !== "claim_signed" || stored.claim_hash_hex !== signed.claimHashHex ||
+        stored.claim_header_hex !== pending.claim_header_hex || stored.claim_body_hex !== pending.claim_body_hex
+      ) {
+        throw fail("profile_nft_migration_wrong_step", 409);
+      }
+      row = stored;
       return { status: 200, body: await burnStep({ row, env, prepareBurn }) };
     }
 
     if (phase === "burn") {
-      if (row.status !== "claim_signed") throw fail("profile_nft_migration_wrong_step");
+      // A burn is taken for a signed claim, or again for the same claim when the first attempt was
+      // recorded but the relay cannot find it on the old chain.
+      const retry = burnMayBeRetried(row);
+      if (row.status !== "claim_signed" && !retry) throw fail("profile_nft_migration_wrong_step");
       if (claimForOtherChain()) throw fail("profile_nft_migration_restart_required", 409);
       // Pre-burn safety guard: validate the persisted claim envelope & Option D everyday key binding BEFORE any irreversible XRPL NFTokenBurn.
       const claimRaw = Buffer.from(String(row.claim_envelope_b64 || ""), "base64");
@@ -519,29 +582,63 @@ export async function profileNftMigrate({
           relayPath,
         });
       }
-      // The checks above took time. If the claim was replaced meanwhile, the burn is not sent.
-      const latest = await store.get(tokenId);
-      if (latest?.status !== "claim_signed" || latest.claim_hash_hex !== row.claim_hash_hex || latest.claim_envelope_b64 !== row.claim_envelope_b64) {
-        throw fail("profile_nft_migration_wrong_step");
+      const signedTxBlob = String(payload?.signedTxBlob || "").slice(0, 100000);
+      let burnTxHash = "";
+      try {
+        burnTxHash = String(hashBurn(signedTxBlob) || "").toUpperCase();
+      } catch {
+        burnTxHash = "";
       }
-      const submitted = await submitBurn({
-        signedTxBlob: String(payload?.signedTxBlob || "").slice(0, 100000),
-        expectedAccount: row.old_owner,
-        expectedNftokenId: tokenId,
-        expectedMemoDataHex: row.claim_hash_hex,
-        env,
-      });
-      // The burn carries this claim's hash, so this claim is the one that is owed. It is written
-      // back whole with the burn: a request that began a different claim in the meantime cannot
-      // leave the row describing anything but what was burned for.
-      row = await store.save(tokenId, {
-        ...Object.fromEntries(BURNED_CLAIM_FIELDS.filter((key) => row[key] !== undefined && row[key] !== null).map((key) => [key, row[key]])),
-        status: "burn_submitted",
-        burn_tx_hash: String(submitted.txHash || "").toUpperCase(),
-        burn_ledger_index: Number(submitted.ledgerIndex || 0),
-      });
+      if (burnTxHash.length !== 64 || !isHex(burnTxHash)) throw fail("signed_transaction_blob_invalid");
+      // The move is recorded as owed BEFORE the burn is sent, with the hash the burn will have, in
+      // one write that applies only if the claim is still the one checked above. From here the
+      // claim cannot be replaced, and if this process stops after the burn reaches the old chain
+      // the record already says so: the relay finds the burn by that hash, or by the claim in its memo.
+      const statusBefore = row.status;
+      const reserved = await store.save(
+        tokenId,
+        { status: "burn_submitted", burn_tx_hash: burnTxHash, burn_ledger_index: 0, last_error: "" },
+        { onlyIf: { status: statusBefore, claim_hash_hex: row.claim_hash_hex, claim_envelope_b64: row.claim_envelope_b64 } }
+      );
+      if (!reserved || reserved.status !== "burn_submitted" || reserved.burn_tx_hash !== burnTxHash || reserved.claim_hash_hex !== row.claim_hash_hex) {
+        throw fail("profile_nft_migration_wrong_step", 409);
+      }
+      row = reserved;
+      let submitted;
+      try {
+        submitted = await submitBurn({
+          signedTxBlob,
+          expectedAccount: row.old_owner,
+          expectedNftokenId: tokenId,
+          expectedMemoDataHex: row.claim_hash_hex,
+          env,
+        });
+      } catch (error) {
+        if (statusBefore === "claim_signed" && error?.status === 400) {
+          // Refused before it was sent, or included in a validated ledger with a failure code:
+          // this first burn did not destroy the NFT and cannot later. The claim is open again.
+          await store.save(
+            tokenId,
+            { status: "claim_signed", burn_tx_hash: "", last_error: "" },
+            { onlyIf: { status: "burn_submitted", burn_tx_hash: burnTxHash } }
+          );
+        } else {
+          // Not known (connection lost, timed out), or a repeat of an earlier attempt that may have
+          // landed: the move stays owed. The relay decides from the old chain itself.
+          await store.save(tokenId, { last_error: String(error?.message || error).slice(0, 300) }, { unlessStatus: ["minted"] }).catch(() => null);
+        }
+        throw error;
+      }
+      row = await store.save(
+        tokenId,
+        {
+          burn_tx_hash: String(submitted.txHash || burnTxHash).toUpperCase(),
+          burn_ledger_index: Number(submitted.ledgerIndex || 0),
+        },
+        { unlessStatus: ["minted"] }
+      );
       row = await refreshFromRelay({ nft, row, env, fetchImpl, store }).catch(async (error) =>
-        store.save(tokenId, { last_error: String(error?.message || error).slice(0, 300) })
+        store.save(tokenId, { last_error: String(error?.message || error).slice(0, 300) }, { unlessStatus: ["minted"] })
       );
       return { status: 200, body: { ok: true, phase: row.status, migration: publicNftMigration(row) } };
     }

@@ -2,7 +2,7 @@ import { profileNftGenerateStart } from "./profile-nft-generation.js";
 import { profileNftMintStart } from "./profile-nft-mint.js";
 import {
   nftMigrationOpen,
-  nftMigrationTestnet1RelayPath,
+  nftMigrationRouting,
   profileNftMigrate,
   publicNftMigration,
   refreshPendingNftMigrations,
@@ -45,11 +45,14 @@ import { getLinkedWallet } from "./repositories/account-wallets.js";
 import { recordUserObservabilityEvent } from "./repositories/user-observability.js";
 import { evaluateExpertBadge } from "./expert-badge.js";
 
-// The account's network setting decides which NFT relay a new move uses. It is read only when the
-// postfiat-testnet-1 relay is configured. A read that fails is reported as "unknown", which opens
-// no new move on either relay; a move whose old copy is already destroyed still finishes.
+// The account's network setting decides which NFT relay a new move uses. It is read only when a
+// second relay is named in the settings. A read that fails, or a second relay named unusably, is
+// reported as "unknown", which opens no new move on either relay; a move whose old copy is
+// already destroyed still finishes.
 async function accountNetworkModeForNftMigration(accountId) {
-  if (!accountId || !nftMigrationTestnet1RelayPath(process.env)) return "";
+  const routing = nftMigrationRouting(process.env).mode;
+  if (routing === "single") return "";
+  if (!accountId || routing !== "dual") return "unknown";
   return getAccountNetworkMode(accountId).catch(() => "unknown");
 }
 

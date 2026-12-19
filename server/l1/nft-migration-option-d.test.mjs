@@ -1,7 +1,8 @@
 import test from "node:test";
+import { migrationStore, testBurnHash } from "../profile-nft-migrate-test-kit.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,7 +28,9 @@ import {
 } from "./message-protocol.js";
 import {
   NFT_MIGRATED_SERIAL_BIT,
+  assembleSignedMigrationClaim,
   buildSignedNftMetadataEnvelope,
+  buildUnsignedMigrationClaim,
   computeL1NftId,
   computeMigratedSerial,
   decodeNftMetadata,
@@ -200,14 +203,8 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
       loadNft: async () => ({ id: "nft_1", nftTokenId: TOKEN_A, walletAddress: oldOwner, title: "ZOZ #1", imageCid: "bafyimg" }),
       prepareBurn: async (f) => ({ txJson: { TransactionType: "NFTokenBurn", Account: f.account, NFTokenID: f.nftokenId, Memos: [{ Memo: { MemoType: f.memoTypeHex, MemoData: f.memoDataHex } }] } }),
       submitBurn: async () => ({ txHash: "AB".repeat(32), ledgerIndex: 8739000 }),
-      store: {
-        get: async (id) => rows.get(id) || null,
-        save: async (id, patch) => {
-          const next = { nftoken_id: id, ...(rows.get(id) || {}), ...patch, updated_at: "now" };
-          rows.set(id, next);
-          return next;
-        },
-      },
+      hashBurn: testBurnHash,
+      store: migrationStore(rows),
     });
 
   // Rejects legacy ML-DSA-65 pubkey when target chain is postfiat-testnet-1.
@@ -296,15 +293,17 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
     let validatorsReady = false;
     let readinessAsked = 0;
     let askedOperation = null;
+    let askedIssuerKey = "";
     const gated = createNftMigrationRelay(
       { chainId: POSTFIAT_TESTNET_1_CHAIN_ID, collectionId: DEFAULT_OFFICIAL_COLLECTION_ID, ledgerFile: path.join(tmpDir, "gated.json") },
       {
         issuer,
         ledgerStore: new FileMigrationLedgerStore(path.join(tmpDir, "gated.json")),
         resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed.publicKeyHex : ""),
-        checkMintReady: async (operation) => {
+        checkMintReady: async (operation, issuerPublicKeyHex) => {
           readinessAsked += 1;
           askedOperation = operation;
+          askedIssuerKey = issuerPublicKeyHex;
           return validatorsReady ? { ok: true } : { ok: false, error: "nft_submit_not_enabled_on_validators" };
         },
         connect: async () => { throw new Error("not reached"); },
@@ -320,6 +319,8 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
       { operation: askedOperation.operation, issuer: askedOperation.issuer, collection_id: askedOperation.collection_id, owner: askedOperation.owner, serial: askedOperation.serial },
       { operation: "nft_mint", issuer: issuer.account, collection_id: DEFAULT_OFFICIAL_COLLECTION_ID, owner: ownerAccount, serial: computeMigratedSerial(LEGACY_SOURCE_CHAIN, TOKEN_A).toString() }
     );
+    // ...and it carries the key this relay signs metadata with, so the tool can refuse a different one.
+    assert.equal(askedIssuerKey, issuer.publicKeyHex);
     validatorsReady = true;
     assert.equal((await gated.preflight(preflightBody)).verified, true);
     assert.equal(gated.status({ nftokenId: TOKEN_A }).item.status, "claim_signed_and_pinned");
@@ -334,6 +335,73 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
     );
     await assert.rejects(() => unconfigured.preflight(preflightBody), /nft_mint_readiness_unconfigured/);
     assert.equal(unconfigured.status({ nftokenId: TOKEN_A }).item, null);
+
+    // ---- A recorded claim gives way to a new one only if nothing was ever burned for it. ----
+    // The owner's first claim passed preflight, but they never burned (their pin failed, or they
+    // changed key and signed again). A second valid claim for the same NFT:
+    const secondUnsigned = buildUnsignedMigrationClaim({
+      targetChainId: POSTFIAT_TESTNET_1_CHAIN_ID, sourceChain: LEGACY_SOURCE_CHAIN, nftokenId: TOKEN_A, oldOwner,
+      newOwnerAccount: ownerAccount, targetCollectionId: DEFAULT_OFFICIAL_COLLECTION_ID, migrationIssuerAccount: issuer.account,
+      nowMs: Date.now() + 60_000,
+    });
+    const secondSigned = assembleSignedMigrationClaim({
+      headerBytes: secondUnsigned.headerBytes, bodyBytes: secondUnsigned.bodyBytes, publicKey: Buffer.from(appointed.publicKeyHex, "hex"),
+      signature: ml_dsa87.sign(secondUnsigned.preimage, rotated.secretKey), expectedSenderAccount: ownerAccount,
+      expectedSenderPubkeyHex: appointed.publicKeyHex, expectedChainId: POSTFIAT_TESTNET_1_CHAIN_ID,
+    });
+    const secondBody = { ...preflightBody, claimEnvelopeBase64: secondSigned.rawEnvelopeBytes.toString("base64") };
+    const firstClaimHash = gated.status({ nftokenId: TOKEN_A }).item.claimHashHex;
+    assert.notEqual(secondSigned.claimHashHex, firstClaimHash);
+    const replaceable = (name, { burnOnOldChain = null, unreadable = false } = {}) => {
+      const file = path.join(tmpDir, `${name}.json`);
+      const lookups = [];
+      const relayUnderTest = createNftMigrationRelay(
+        { chainId: POSTFIAT_TESTNET_1_CHAIN_ID, collectionId: DEFAULT_OFFICIAL_COLLECTION_ID, ledgerFile: file },
+        {
+          issuer,
+          ledgerStore: new FileMigrationLedgerStore(file),
+          resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed.publicKeyHex : ""),
+          checkMintReady: async () => ({ ok: true }),
+          connect: async () => {
+            if (unreadable) throw new Error("old chain unreachable");
+            return { findOldChainBurn: async (query) => { lookups.push(query); return burnOnOldChain; }, close: async () => {} };
+          },
+        }
+      );
+      return { relay: relayUnderTest, lookups, file };
+    };
+    // Nothing on the old chain for the first claim: the second takes its place, and the first is kept on record.
+    const free = replaceable("replace-free");
+    await free.relay.preflight(preflightBody);
+    const replaced = await free.relay.preflight(secondBody);
+    assert.equal(replaced.claimHashHex, secondSigned.claimHashHex);
+    assert.equal(free.relay.status({ nftokenId: TOKEN_A }).item.claimHashHex, secondSigned.claimHashHex);
+    assert.deepEqual(free.lookups.map((q) => [q.nftokenId, q.oldOwner, q.claimHashHex]), [[TOKEN_A, oldOwner, firstClaimHash]]);
+    const kept = new FileMigrationLedgerStore(free.file).getItem(TOKEN_A);
+    assert.equal(kept.replacedClaims.length, 1);
+    assert.equal(kept.replacedClaims[0].claimHashHex, firstClaimHash);
+    assert.equal(kept.replacedClaims[0].claimEnvelopeBase64, preflightBody.claimEnvelopeBase64);
+    // The old chain holds a burn carrying the first claim: it is owed, and the second is refused.
+    const burned = replaceable("replace-burned", { burnOnOldChain: { validated: true, account: oldOwner, nftokenId: TOKEN_A, claimHashHex: firstClaimHash, txHash: "AB".repeat(32), ledgerIndex: 9 } });
+    await burned.relay.preflight(preflightBody);
+    await assert.rejects(() => burned.relay.preflight(secondBody), /preflight_claim_conflict/);
+    assert.equal(burned.relay.status({ nftokenId: TOKEN_A }).item.claimHashHex, firstClaimHash);
+    // The old chain cannot be read: not knowing is not "no burn". The first claim stands.
+    const blind = replaceable("replace-blind", { unreadable: true });
+    await blind.relay.preflight(preflightBody);
+    await assert.rejects(() => blind.relay.preflight(secondBody), /preflight_claim_conflict/);
+    assert.equal(blind.relay.status({ nftokenId: TOKEN_A }).item.claimHashHex, firstClaimHash);
+    // A burn was already reported for the first claim: it stands without the old chain being asked.
+    const reported = replaceable("replace-reported");
+    await reported.relay.preflight(preflightBody);
+    const reportedStore = new FileMigrationLedgerStore(reported.file);
+    reportedStore.saveItem(TOKEN_A, { ...reportedStore.getItem(TOKEN_A), status: "burn_submitted", burnTxHash: "AB".repeat(32) });
+    const reportedAgain = createNftMigrationRelay(
+      { chainId: POSTFIAT_TESTNET_1_CHAIN_ID, collectionId: DEFAULT_OFFICIAL_COLLECTION_ID, ledgerFile: reported.file },
+      { issuer, ledgerStore: reportedStore, resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed.publicKeyHex : ""), checkMintReady: async () => ({ ok: true }), connect: async () => { throw new Error("must not be asked"); } }
+    );
+    await assert.rejects(() => reportedAgain.preflight(secondBody), /preflight_claim_conflict/);
+    assert.equal(reportedAgain.status({ nftokenId: TOKEN_A }).item.claimHashHex, firstClaimHash);
 
     // Relay rejects legacy 42-char pf<40-hex> account on postfiat-testnet-1.
     assert.throws(
@@ -753,9 +821,22 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       "unsigned = json.loads(open(sys.argv[5]).read())",
       "signed = {'unsigned': unsigned, 'algorithm_id': 'ML-DSA-87', 'public_key_hex': 'ab'*2592, 'signature_hex': 'cd'*4627}",
       "open(sys.argv[6], 'w').write(json.dumps(signed))",
+      `open(${JSON.stringify(path.join(tmpDir, "signer-saw.jsonl"))}, 'a').write(json.dumps({'genesis_hash': unsigned.get('genesis_hash')}) + '\\n')`,
     ].join("\n") + "\n"
   );
   chmodSync(mockSigner, 0o755);
+  const signerSaw = () => readFileSync(path.join(tmpDir, "signer-saw.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const otherKeySigner = path.join(tmpDir, "other-key-signer.py");
+  writeFileSync(
+    otherKeySigner,
+    [
+      "#!/usr/bin/env python3",
+      "import json, sys",
+      "signed = {'unsigned': json.loads(open(sys.argv[5]).read()), 'algorithm_id': 'ML-DSA-87', 'public_key_hex': 'ee'*2592, 'signature_hex': 'cd'*4627}",
+      "open(sys.argv[6], 'w').write(json.dumps(signed))",
+    ].join("\n") + "\n"
+  );
+  chmodSync(otherKeySigner, 0o755);
 
   const opJson = JSON.stringify({
     operation: "nft_mint",
@@ -782,6 +863,8 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
   let height = 50;
   let acceptReceipt = true;
   let submitNotAllowed = false;
+  let finalitySubmitAnswer = { ok: false, error: "unknown method" };
+  let receiptTxId = "tx_optd_1";
   // What the mock validator answers when a submit method is called with no transaction.
   const emptyAnswers = {
     mempool_submit_signed_nft_transaction_finality: { ok: false, error: "unknown method" },
@@ -829,7 +912,7 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
         return reply(emptyAnswers[body.method]);
       }
       if (body.method === "mempool_submit_signed_nft_transaction_finality") {
-        return reply({ ok: false, error: "unknown method" });
+        return reply(finalitySubmitAnswer);
       }
       if (body.method === "mempool_submit_signed_nft_transaction") {
         height += 1;
@@ -839,7 +922,7 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
         return reply({
           ok: true,
           result: {
-            receipts: [{ tx_id: "tx_optd_1", accepted: acceptReceipt, block_height: height, ...(acceptReceipt ? {} : { reject_reason: "serial_already_used" }) }],
+            receipts: [{ tx_id: receiptTxId, accepted: acceptReceipt, block_height: height, ...(acceptReceipt ? {} : { reject_reason: "serial_already_used" }) }],
           },
         });
       }
@@ -885,7 +968,8 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
 
     // ---- Is this mint possible now? Asked without signing or submitting anything. ----
     const mintOperation = { ...JSON.parse(opJson), serial: "10324154210382092850" };
-    const mintReady = () => queryL1NftMintReady({ l1Tool: scriptPath, rpcUrls: [url], chainId: POSTFIAT_TESTNET_1_CHAIN_ID, issuerWalletDir: walletDir, operation: mintOperation });
+    const readyQuery = { l1Tool: scriptPath, rpcUrls: [url], chainId: POSTFIAT_TESTNET_1_CHAIN_ID, issuerWalletDir: walletDir, operation: mintOperation, issuerPublicKeyHex: pubHex, signerBin: mockSigner };
+    const mintReady = (over = {}) => queryL1NftMintReady({ ...readyQuery, ...over });
     const toolAnswer = (args) => execFileAsync("python3", [scriptPath, "--rpc-urls", url, "--signer-bin", mockSigner, ...args], { encoding: "utf8" })
       .then((done) => ({ code: 0, out: JSON.parse(done.stdout) }), (err) => ({ code: err.code, out: JSON.parse(err.stdout) }));
     const dryRun = ["submit", "--dry-run", "--wallet-dir", walletDir, "--operation-json", opJson];
@@ -894,6 +978,18 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
     assert.deepEqual(await mintReady(), { ok: true, submitMethod: "mempool_submit_signed_nft_transaction" });
     assert.equal(height, heightBefore, "nothing was submitted");
     assert.deepEqual(methodsSeen, ["status", "account", "nft_fee_quote", "mempool_submit_signed_nft_transaction_finality", "mempool_submit_signed_nft_transaction"]);
+    // The signer was tried, on a transaction bound to a genesis no chain has.
+    assert.deepEqual(signerSaw().at(-1), { genesis_hash: "00".repeat(48) });
+
+    // The signer a real mint would use must run and must hold the key the chain has appointed,
+    // and that key must be the one this relay signs metadata with.
+    assert.deepEqual(await mintReady({ signerBin: path.join(tmpDir, "no-such-signer") }), { ok: false, error: "issuer_signer_unusable:FileNotFoundError" });
+    assert.deepEqual(await mintReady({ signerBin: otherKeySigner }), { ok: false, error: "issuer_signer_key_is_not_the_appointed_key" });
+    assert.deepEqual(await mintReady({ issuerPublicKeyHex: "ee".repeat(2592) }), { ok: false, error: "issuer_signer_key_is_not_the_relay_key" });
+    assert.deepEqual(await mintReady({ issuerPublicKeyHex: "" }), { ok: false, error: "nft_mint_readiness_unconfigured" });
+    writeFileSync(path.join(walletDir, "everyday.backup.json"), JSON.stringify({ profile: 1, scheme: "ML-DSA-87", seed: new Array(32).fill(7) }));
+    assert.deepEqual(await mintReady(), { ok: false, error: "issuer_wallet_public_key_required" });
+    writeFileSync(path.join(walletDir, "everyday.backup.json"), JSON.stringify({ profile: 1, scheme: "ML-DSA-87", seed: new Array(32).fill(7), public_hex: pubHex }));
     assert.deepEqual((await toolAnswer(["submit-ready"])).out, { ok: true, submit_method: "mempool_submit_signed_nft_transaction" });
 
     // Only the exact answer of a served method counts. An error that merely mentions the parameter,
@@ -907,6 +1003,10 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       { error: { code: "rpc_protocol_error", message: "missing or empty signed_nft_transaction_json" } },
       { ok: true, result: { tx_id: "x" } },
       { ok: false, error: "missing or empty signed_nft_transaction_json" },
+      // Words that look like "no such method" in the wrong place: a success, or another failure.
+      { ok: true, result: { warning: "unknown method in configuration" } },
+      { ok: false, error: { code: "rpc_permission_denied", message: "unknown method for this caller" } },
+      { error: "unknown method" },
     ]) {
       emptyAnswers.mempool_submit_signed_nft_transaction_finality = misleading;
       methodsSeen.length = 0;
@@ -928,12 +1028,11 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
     Object.assign(emptyAnswers, originalEmpty);
 
     // A mint for another issuer than this wallet's is not this relay's to make.
-    assert.deepEqual(
-      await queryL1NftMintReady({ l1Tool: scriptPath, rpcUrls: [url], chainId: POSTFIAT_TESTNET_1_CHAIN_ID, issuerWalletDir: walletDir, operation: { ...mintOperation, issuer: ownerAccount } }),
-      { ok: false, error: "mint_issuer_is_not_this_wallet" }
-    );
+    assert.deepEqual(await mintReady({ operation: { ...mintOperation, issuer: ownerAccount } }), { ok: false, error: "mint_issuer_is_not_this_wallet" });
     // Without validator addresses, a wallet or a tool, the answer is no.
-    assert.deepEqual(await queryL1NftMintReady({ l1Tool: scriptPath, rpcUrls: [], issuerWalletDir: walletDir, operation: mintOperation }), { ok: false, error: "nft_mint_readiness_unconfigured" });
+    for (const missing of [{ rpcUrls: [] }, { issuerWalletDir: "" }, { l1Tool: "" }, { operation: null }]) {
+      assert.deepEqual(await mintReady(missing), { ok: false, error: "nft_mint_readiness_unconfigured" }, JSON.stringify(missing));
+    }
 
     // ---- The account answer of the current chain: appointments in root_authority.epochs, active key at the top. ----
     acceptReceipt = true;
@@ -959,6 +1058,8 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       ["not the active key", currentShape(pubHex, { top: "ee".repeat(2592) })],
       ["another scheme", currentShape(pubHex, { rootOver: { everyday_scheme: "SLH-DSA-SHAKE-256s" } })],
       ["contradicting named key", currentShape(pubHex, { rootOver: { everyday_public_key_hex: "ee".repeat(2592) } })],
+      ["contradicting named key, other spelling", currentShape(pubHex, { rootOver: { everydayPubkeyHex: "ee".repeat(2592) } })],
+      ["epoch given as true", currentShape(pubHex, { epochs: [{ ...epochRow, epoch: true, public_key_hex: pubHex }] })],
     ]) {
       currentAccountAnswer = answer;
       const refusedKey = await toolAnswer(dryRun);
@@ -966,11 +1067,34 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       assert.equal(refusedKey.out.error, "option_d_everyday_key_unresolved_on_chain", label);
       assert.deepEqual(await mintReady(), { ok: false, error: "option_d_everyday_key_unresolved_on_chain" }, label);
     }
+    // An answer about another account, even one with the right key appointed, is not this issuer's.
+    currentAccountAnswer = { ...currentShape(pubHex), address: ownerAccount };
+    assert.equal((await toolAnswer(dryRun)).out.error, "option_d_account_answer_is_for_another_account");
+    assert.deepEqual(await mintReady(), { ok: false, error: "option_d_account_answer_is_for_another_account" });
+    currentAccountAnswer = { ...currentShape(pubHex), address: undefined };
+    assert.equal((await toolAnswer(dryRun)).out.error, "option_d_account_answer_is_for_another_account");
     // The oldest answer, with the key only as root_authority.public_key_hex, is still read.
     currentAccountAnswer = { address: issuerAccount, root_authority: { epoch: 1, public_key_hex: pubHex } };
     assert.equal((await toolAnswer(dryRun)).out.key_epoch, 1);
     assert.deepEqual(parseEverydayKeyFromAccountRpc({ ok: true, result: currentAccountAnswer }, issuerAccount), { account: issuerAccount, publicKeyHex: pubHex, epoch: 1 });
     currentAccountAnswer = currentShape(pubHex);
+
+    // ---- A finality submit that times out was admitted and stays pending: its receipt is awaited. ----
+    const pendingTx = "9c".repeat(48);
+    finalitySubmitAnswer = { ok: false, result: null, error: { code: "rpc_finality_timeout", message: `transaction \`${pendingTx}\` was admitted but is not final after 30000 ms; it stays pending` } };
+    receiptTxId = pendingTx;
+    methodsSeen.length = 0;
+    const waited = await toolAnswer(["submit", "--wallet-dir", walletDir, "--operation-json", opJson]);
+    assert.equal(waited.code, 0, JSON.stringify(waited.out));
+    assert.equal(waited.out.tx_id, pendingTx);
+    assert.equal(waited.out.submit_method, "mempool_submit_signed_nft_transaction_finality");
+    assert.equal(waited.out.receipt.accepted, true);
+    assert.ok(!methodsSeen.includes("mempool_submit_signed_nft_transaction"), "no second transaction is submitted");
+    // A timeout answer that does not name a transaction is an error like any other.
+    finalitySubmitAnswer = { ok: false, result: null, error: { code: "rpc_finality_timeout", message: "timed out" } };
+    assert.equal((await toolAnswer(["submit", "--wallet-dir", walletDir, "--operation-json", opJson])).code, 1);
+    finalitySubmitAnswer = { ok: false, error: "unknown method" };
+    receiptTxId = "tx_optd_1";
 
     // ---- Validators that do not take NFT transactions over RPC: a plain named refusal, nothing submitted. ----
     submitNotAllowed = true;
@@ -1001,15 +1125,16 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
       return file;
     };
-    const yes = '{"ok": true, "submit_method": "mempool_submit_signed_nft_transaction_finality", "chain_id": "postfiat-testnet-1"}';
-    const askWith = (l1Tool, timeoutMs = 60_000) => queryL1NftMintReady({ l1Tool, rpcUrls: [url], chainId: POSTFIAT_TESTNET_1_CHAIN_ID, issuerWalletDir: walletDir, operation: mintOperation, timeoutMs });
+    const keyDigest = createHash("sha256").update(Buffer.from(pubHex, "hex")).digest("hex");
+    const yes = `{"ok": true, "submit_method": "mempool_submit_signed_nft_transaction_finality", "chain_id": "postfiat-testnet-1", "issuer_public_key_sha256": "${keyDigest}"}`;
+    const askWith = (l1Tool, timeoutMs = 60_000) => mintReady({ l1Tool, timeoutMs });
     assert.deepEqual(await askWith(fakeTool("yes.sh", `echo '${yes}'`)), { ok: true, submitMethod: "mempool_submit_signed_nft_transaction_finality" });
     assert.deepEqual(await askWith(fakeTool("yes-but-failed.sh", `echo '${yes}'; exit 3`)), { ok: false, error: "nft_mint_readiness_unknown" });
     assert.deepEqual(await askWith(fakeTool("yes-then-hang.sh", `echo '${yes}'; sleep 30`), 300), { ok: false, error: "nft_mint_readiness_unknown" });
     assert.deepEqual(await askWith(fakeTool("garbage.sh", "echo not-json")), { ok: false, error: "nft_mint_readiness_unknown" });
     assert.deepEqual(await askWith(fakeTool("silent.sh", "true")), { ok: false, error: "nft_mint_readiness_unknown" });
-    assert.deepEqual(await askWith(fakeTool("other-method.sh", `echo '{"ok": true, "submit_method": "something_else", "chain_id": "postfiat-testnet-1"}'`)), { ok: false, error: "nft_mint_readiness_unknown" });
-    assert.deepEqual(await askWith(fakeTool("other-chain.sh", `echo '{"ok": true, "submit_method": "mempool_submit_signed_nft_transaction", "chain_id": "postfiat-wan-devnet-2"}'`)), { ok: false, error: "nft_mint_readiness_unknown" });
+    assert.deepEqual(await askWith(fakeTool("other-method.sh", `echo '{"ok": true, "submit_method": "something_else", "chain_id": "postfiat-testnet-1", "issuer_public_key_sha256": "${keyDigest}"}'`)), { ok: false, error: "nft_mint_readiness_unknown" });
+    assert.deepEqual(await askWith(fakeTool("other-chain.sh", `echo '{"ok": true, "submit_method": "mempool_submit_signed_nft_transaction", "chain_id": "postfiat-wan-devnet-2", "issuer_public_key_sha256": "${keyDigest}"}'`)), { ok: false, error: "nft_mint_readiness_unknown" });
     assert.deepEqual(await askWith(path.join(tmpDir, "no-such-tool")), { ok: false, error: "nft_mint_readiness_unknown" });
     // The same holds for the mint itself: "ok" beside a failed exit is a failure, with no command line in it.
     const failing = await connectNftMigrationTransports({

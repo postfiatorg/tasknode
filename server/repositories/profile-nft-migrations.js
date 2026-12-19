@@ -43,25 +43,38 @@ export async function listNftMigrationsForAccount(accountId) {
 }
 
 // Creates the row, or updates the named columns of an existing one. Returns the row.
-// `unlessStatus` names statuses that must not be overwritten: if the row is in one of them when
-// the update runs, nothing is written and the row is returned as it stands. The check and the
-// write are one statement, so a request that read the row earlier cannot undo a later one.
-export async function saveNftMigration(nftokenId, patch = {}, { unlessStatus = [] } = {}) {
+// Two guards make an update conditional. `unlessStatus` names statuses that must not be
+// overwritten. `onlyIf` names columns that must still hold the given values. If a guard fails
+// when the update runs, nothing is written and the row is returned as it stands; the caller
+// compares it with what it meant to write. The check and the write are one statement, so a
+// request that read the row earlier cannot undo or mix into a later one.
+export async function saveNftMigration(nftokenId, patch = {}, { unlessStatus = [], onlyIf = null } = {}) {
   const tokenId = String(nftokenId || "").toUpperCase();
   const keys = COLUMNS.filter((key) => key in patch);
   const guarded = Array.isArray(unlessStatus) ? unlessStatus.map(String) : [];
+  const required = onlyIf && typeof onlyIf === "object" ? COLUMNS.filter((key) => key in onlyIf) : [];
+  if (onlyIf && typeof onlyIf === "object" && required.length !== Object.keys(onlyIf).length) {
+    throw new Error("profile_nft_migration_unknown_guard_column");
+  }
   const existing = await getNftMigration(tokenId);
   if (existing) {
     if (!keys.length) return existing;
+    const params = [tokenId, ...keys.map((key) => patch[key])];
     const sets = [...keys.map((key, i) => `${key} = $${i + 2}`), "updated_at = now()"].join(", ");
-    const guard = guarded.length ? ` AND NOT (status = ANY($${keys.length + 2}::text[]))` : "";
-    const res = await query(`UPDATE profile_nft_migrations SET ${sets} WHERE nftoken_id = $1${guard} RETURNING *`, [
-      tokenId,
-      ...keys.map((key) => patch[key]),
-      ...(guarded.length ? [guarded] : []),
-    ]);
+    let where = "nftoken_id = $1";
+    if (guarded.length) {
+      params.push(guarded);
+      where += ` AND NOT (status = ANY($${params.length}::text[]))`;
+    }
+    for (const key of required) {
+      params.push(onlyIf[key]);
+      where += ` AND ${key} = $${params.length}`;
+    }
+    const res = await query(`UPDATE profile_nft_migrations SET ${sets} WHERE ${where} RETURNING *`, params);
     return res.rows[0] || getNftMigration(tokenId);
   }
+  // No row yet: a write that requires existing values has nothing to apply to.
+  if (required.length) return null;
   const values = [tokenId, ...keys.map((key) => patch[key])];
   const res = await query(
     `INSERT INTO profile_nft_migrations(${["nftoken_id", ...keys].join(", ")})

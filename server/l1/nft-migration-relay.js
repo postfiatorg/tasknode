@@ -55,9 +55,9 @@ export function createNftMigrationRelay(
   const mintReady = !mintReadinessRequired
     ? null
     : checkMintReady
-      || ((operation) => queryL1NftMintReady({
+      || ((operation, issuerPublicKeyHex) => queryL1NftMintReady({
         l1Tool: settings.l1Tool, rpcUrls: settings.rpcUrls || [], chainId: settings.chainId,
-        issuerWalletDir: settings.issuerWalletDir, operation,
+        issuerWalletDir: settings.issuerWalletDir, operation, issuerPublicKeyHex,
       }));
   const store = ledgerStore || new FileMigrationLedgerStore(settings.ledgerFile);
   const signer = issuer || signerFromKeyFile(settings.issuerKeyFile, { account: settings.issuerAccount || '' });
@@ -65,6 +65,23 @@ export function createNftMigrationRelay(
   const running = new Set();
   const lastError = new Map();
   let chain = Promise.resolve();
+
+  // Looks on the old chain for the owner's burn of this NFT carrying this claim. Returns the proof,
+  // or null when the chain was read and holds none. Throws if the old chain cannot be read: not
+  // knowing is not the same as "no burn".
+  async function findBurnForClaim({ nftokenId, oldOwner, claimHashHex }) {
+    const t = await connect({
+      oldChainWss: settings.oldChainWss, pinataKeysFile: settings.pinataKeysFile,
+      l1Tool: settings.l1Tool, issuerWalletDir: settings.issuerWalletDir,
+      rpcUrls: settings.rpcUrls || [], chainId: settings.chainId, env,
+    });
+    try {
+      if (typeof t.findOldChainBurn !== 'function') throw Error('old_chain_burn_lookup_required');
+      return (await t.findOldChainBurn({ nftokenId, oldOwner, expectedOldOwner: oldOwner, claimHashHex, expectedClaimHashHex: claimHashHex })) || null;
+    } finally {
+      await t.close();
+    }
+  }
 
   function parseClaimRequest(body, { requireBurnTxHash = true } = {}) {
     const entry = body?.entry || {};
@@ -126,18 +143,55 @@ export function createNftMigrationRelay(
         operation: 'nft_mint', issuer: signer.account, collection_id: settings.collectionId,
         serial: expectedSerial.toString(), owner: parsed.newOwnerAccount,
         metadata_hash: '00'.repeat(48), metadata_uri: `ipfs://${'b'.repeat(59)}`, flags: 1,
-      });
+      }, Buffer.from(signer.publicKey).toString('hex'));
       if (ready?.ok !== true) throw Error(text(ready?.error || 'nft_mint_readiness_unknown', 80));
     }
     const cid = computeRawCidV1(parsed.claim);
     const claimHashHex = sha256Bytes(parsed.claim).toString('hex');
-    const existing = store.getItem(parsed.nftokenId);
+    let existing = store.getItem(parsed.nftokenId);
     if (existing?.claimHashHex) {
-      if (
-        String(existing.claimHashHex).toLowerCase() !== claimHashHex ||
-        (existing.newOwnerAccount && existing.newOwnerAccount !== parsed.newOwnerAccount)
-      ) {
-        throw Error('preflight_claim_conflict');
+      const sameClaim = String(existing.claimHashHex).toLowerCase() === claimHashHex
+        && (!existing.newOwnerAccount || existing.newOwnerAccount === parsed.newOwnerAccount);
+      if (!sameClaim) {
+        // A different claim is already recorded for this NFT. It gives way only if it is still a
+        // bare reservation (nothing was ever reported or found burned for it) AND the old chain
+        // shows no burn carrying it. Then the owner never destroyed anything for the earlier claim
+        // (their pin failed, or they changed key), and the new claim takes its place. The earlier
+        // one is kept in the record. In every other case the earlier claim stands.
+        const bare = existing.status === 'claim_signed_and_pinned' && !existing.burnTxHash && existing.burnValidated !== true
+          && !existing.metadataCid && !existing.mintTxHash;
+        if (!bare || !existing.oldOwner) throw Error('preflight_claim_conflict');
+        // If the old chain cannot be read, it is not known that nothing was burned: the earlier claim stands.
+        const burnedForEarlier = await findBurnForClaim({
+          nftokenId: parsed.nftokenId, oldOwner: existing.oldOwner, claimHashHex: String(existing.claimHashHex).toLowerCase(),
+        }).catch(() => undefined);
+        if (burnedForEarlier !== null) throw Error('preflight_claim_conflict');
+        const latest = store.getItem(parsed.nftokenId);
+        if (!latest || latest.status !== 'claim_signed_and_pinned' || latest.burnTxHash || latest.claimHashHex !== existing.claimHashHex || running.has(parsed.nftokenId)) {
+          throw Error('preflight_claim_conflict');
+        }
+        const replaced = [...(Array.isArray(latest.replacedClaims) ? latest.replacedClaims : []), {
+          claimHashHex: latest.claimHashHex, claimCid: latest.claimCid || '', claimEnvelopeBase64: latest.claimEnvelopeBase64 || '',
+          newOwnerAccount: latest.newOwnerAccount || '', replacedAt: new Date().toISOString(),
+        }].slice(-8);
+        store.saveItem(parsed.nftokenId, {
+          sourceChain: LEGACY_SOURCE_CHAIN,
+          oldOwner: parsed.entry.oldOwner || latest.oldOwner || '',
+          newOwnerAccount: parsed.newOwnerAccount,
+          targetChainId: settings.chainId,
+          targetCollectionId: settings.collectionId,
+          migrationIssuerAccount: signer.account,
+          migratedSerial: expectedSerial.toString(),
+          status: 'claim_signed_and_pinned',
+          claimCid: cid.multibaseCid,
+          claimCidBinHex: cid.cidBinHex,
+          claimByteLength: cid.byteLength,
+          claimHashHex,
+          claimEnvelopeBase64: parsed.claim.toString('base64'),
+          preflightVerifiedAt: new Date().toISOString(),
+          replacedClaims: replaced,
+        });
+        existing = store.getItem(parsed.nftokenId);
       }
     }
     if (!existing) {

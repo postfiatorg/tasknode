@@ -1,7 +1,10 @@
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { TEST_BURN_TX_HASH, migrationStore, testBurnHash } from "./profile-nft-migrate-test-kit.mjs";
 import assert from "node:assert/strict";
-import { nftMigrationOpen, nftMigrationRelayPath, nftMigrationTestnet1RelayPath, profileNftMigrate, refreshPendingNftMigrations } from "./profile-nft-migrate.js";
+import {
+  nftMigrationOpen, nftMigrationRelayPath, nftMigrationRouting, nftMigrationTestnet1RelayPath, profileNftMigrate, refreshPendingNftMigrations,
+} from "./profile-nft-migrate.js";
 import { deriveL1AccountFromSeedPhrase, deriveOptionDAccountFromSeedPhrase, signL1Bytes, signOptionDBytes } from "../shared/l1-unified-kdf.js";
 
 const TOKEN = "00090000FA2BB13BA1C9DA4F153670D4F67DD7871F2F5DD1258BA1B300000018";
@@ -12,14 +15,7 @@ const openEnv = { NFT_MIGRATION_OPEN: "true", L1_RELAY_URL: "https://relay.examp
 function harness(env = openEnv) {
   const rows = new Map();
   const relay = { jobs: [], minted: false, pins: [], urls: [] };
-  const store = {
-    get: async (id) => rows.get(id) || null,
-    save: async (id, patch) => {
-      const next = { nftoken_id: id, ...(rows.get(id) || {}), ...patch, updated_at: "now" };
-      rows.set(id, next);
-      return next;
-    },
-  };
+  const store = migrationStore(rows);
   const fetchImpl = async (url, init) => {
     const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
     if (String(url).includes("pinata")) {
@@ -57,6 +53,7 @@ function harness(env = openEnv) {
       env,
       fetchImpl,
       store,
+      hashBurn: testBurnHash,
       loadNft: async ({ accountId }) =>
         accountId === "acct_1" || accountId === "acct_2"
           ? { id: "nft_1", nftTokenId: TOKEN, walletAddress: OLD_OWNER, title: "Logit Stream Purifier", imageCid: "bafyimg" }
@@ -201,27 +198,18 @@ function twoRelayHarness(env, { networkMode = "" } = {}) {
   const burns = [];
   const pins = [];
   const prepared = [];
-  const hooks = { onRelayCall: null, onSubmitBurn: null };
+  const hooks = { onRelayCall: null, onSubmitBurn: null, onPin: null };
   const relays = {
     "/nft": { chainId: "postfiat-wan-devnet-2", issuer: ISSUER, minted: false, preflight: false, refuse: "" },
     "/nft-testnet-1": { chainId: "postfiat-testnet-1", issuer: `pf${"3c".repeat(32)}`, minted: false, preflight: true, refuse: "" },
   };
-  // Like the Postgres repository: a guarded save writes nothing when the row is in a named status.
-  const store = {
-    get: async (id) => (rows.has(id) ? { ...rows.get(id) } : null),
-    save: async (id, patch, { unlessStatus = [] } = {}) => {
-      const current = rows.get(id);
-      if (current && unlessStatus.includes(current.status)) return { ...current };
-      const next = { nftoken_id: id, ...(current || {}), ...patch, updated_at: "now" };
-      rows.set(id, next);
-      return { ...next };
-    },
-  };
+  const store = migrationStore(rows);
   const fetchImpl = async (url, init) => {
     const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
     if (String(url).includes("pinata")) {
       const name = init.body.get("file").name;
       pins.push(name);
+      if (hooks.onPin) await hooks.onPin(name);
       return reply(200, { IpfsHash: name.slice("nft-claim-".length, -".bin".length) });
     }
     const path = new URL(url).pathname;
@@ -247,15 +235,22 @@ function twoRelayHarness(env, { networkMode = "" } = {}) {
       });
     }
     return reply(200, {
-      ok: true, nftokenId: body.nftokenId, running: false, error: "", issuer: relay.issuer, chainId: relay.chainId,
+      ok: true, nftokenId: relay.answerForToken || body.nftokenId, running: false, error: relay.statusError || "", issuer: relay.issuer, chainId: relay.chainId,
       collectionId: relay.collectionId || "TASKNODE-PROFILE-V1",
-      item: relay.minted ? { status: "minted", mintedHeight: 1600, mintTxHash: "MINT", metadataUri: "ipfs://meta", metadataHash: "aa", targetNftId: rows.get(TOKEN)?.target_nft_id } : null,
+      item: relay.minted
+        ? {
+          status: "minted", mintedHeight: 1600, mintTxHash: "MINT", metadataUri: "ipfs://meta", metadataHash: "aa",
+          targetNftId: rows.get(TOKEN)?.target_nft_id, claimHashHex: rows.get(TOKEN)?.claim_hash_hex,
+          newOwnerAccount: rows.get(TOKEN)?.new_owner_account, migratedSerial: rows.get(TOKEN)?.migrated_serial,
+          ...(relay.mintedItem || {}),
+        }
+        : null,
     });
   };
   const call = (payload, { mode = networkMode, resolveEverydayKey = null } = {}) =>
     profileNftMigrate({
       method: "POST", payload, session: { accountId: "acct_1" }, linkedWalletAddress: OLD_OWNER, env, fetchImpl, store,
-      networkMode: mode, resolveEverydayKey,
+      networkMode: mode, resolveEverydayKey, hashBurn: testBurnHash,
       loadNft: async () => ({ id: "nft_1", nftTokenId: TOKEN, walletAddress: OLD_OWNER, title: "Logit Stream Purifier", imageCid: "bafyimg" }),
       prepareBurn: async (fields) => {
         prepared.push(fields);
@@ -522,53 +517,232 @@ test("A move whose old copy is destroyed is finished only by the relay it was si
   assert.equal(l1.relays["/nft-testnet-1"].jobs.length, jobsBefore);
 });
 
-test("Two requests for one NFT cannot leave a burned claim replaced, or a burn sent for a replaced claim", async () => {
+test("The burn is recorded as owed before it is sent, so a lost answer or a second request cannot orphan it", async () => {
   const owner = l1Owner();
   const rotated = deriveOptionDAccountFromSeedPhrase("legal winner thank year wave sausage worth useful legal winner thank yellow", { newOwnerAccount: owner.account });
   const rotatedHex = Buffer.from(rotated.publicKey).toString("hex");
+  const rotatedStart = { phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: rotatedHex, newOwnerAccount: owner.account };
+  const rotatedKey = { resolveEverydayKey: async () => ({ publicKeyHex: rotatedHex, epoch: 2 }) };
 
-  // 1. Another request starts a new claim while the burn is being sent. The burn carried the first
-  //    claim's hash, so the record that remains is the first claim, whole, with the burn.
+  // 1. At the moment the burn is sent, the row already says so, with the hash the burn will have.
+  //    A request that tries to start another claim at that moment is told the old copy is destroyed
+  //    and changes nothing.
   const racing = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
   const { resolveEverydayKey } = await racing.signClaim(owner);
-  const burnedFor = { ...racing.rows.get(TOKEN) };
-  racing.hooks.onSubmitBurn = () => {
-    racing.rows.set(TOKEN, { ...racing.rows.get(TOKEN), status: "claim_pending", new_owner_pubkey_hex: rotatedHex, claim_header_hex: "00", claim_body_hex: "00", claim_envelope_b64: "", claim_cid: "", claim_hash_hex: "", target_nft_id: "other" });
+  const claim = { ...racing.rows.get(TOKEN) };
+  let seenWhileSending = null;
+  let otherRequest = null;
+  racing.hooks.onSubmitBurn = async () => {
+    seenWhileSending = { ...racing.rows.get(TOKEN) };
+    otherRequest = await racing.call(rotatedStart, rotatedKey);
   };
   const burned = await racing.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey });
   assert.equal(burned.body.phase, "minting", JSON.stringify(burned.body));
+  assert.equal(seenWhileSending.status, "burn_submitted");
+  assert.equal(seenWhileSending.burn_tx_hash, TEST_BURN_TX_HASH);
+  assert.equal(seenWhileSending.claim_hash_hex, claim.claim_hash_hex);
+  assert.equal(otherRequest.body.claimPreimageHex, undefined);
+  assert.ok(["burn_submitted", "minting"].includes(otherRequest.body.phase), JSON.stringify(otherRequest.body));
   const after = racing.rows.get(TOKEN);
-  for (const key of ["new_owner_pubkey_hex", "claim_header_hex", "claim_body_hex", "claim_envelope_b64", "claim_cid", "claim_hash_hex", "target_nft_id", "target_chain_id", "migration_issuer_account"]) {
-    assert.equal(after[key], burnedFor[key], key);
+  for (const key of ["new_owner_pubkey_hex", "claim_header_hex", "claim_body_hex", "claim_envelope_b64", "claim_cid", "claim_hash_hex", "target_nft_id", "target_chain_id"]) {
+    assert.equal(after[key], claim[key], key);
   }
-  assert.equal(racing.burns[0].expectedMemoDataHex, burnedFor.claim_hash_hex);
-  assert.equal(racing.relays["/nft-testnet-1"].jobs.at(-1).claimEnvelopeBase64, burnedFor.claim_envelope_b64);
+  assert.equal(racing.relays["/nft-testnet-1"].jobs.at(-1).claimEnvelopeBase64, claim.claim_envelope_b64);
 
-  // 2. A request that read the row before the burn tries to start a new claim after it. Its write is
-  //    refused in the same statement that would have made it; it is told the old copy is destroyed.
-  const late = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
-  await late.signClaim(owner);
-  const signedRow = { ...late.rows.get(TOKEN) };
-  late.hooks.onRelayCall = (path) => {
-    if (path.endsWith("/status")) late.rows.set(TOKEN, { ...signedRow, status: "burn_submitted", burn_tx_hash: "CD".repeat(32) });
-  };
-  const lateStart = await late.call(
-    { phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: rotatedHex, newOwnerAccount: owner.account },
-    { resolveEverydayKey: async () => ({ publicKeyHex: rotatedHex, epoch: 2 }) }
-  );
-  assert.equal(lateStart.status, 200);
-  assert.equal(lateStart.body.phase, "burn_submitted");
-  assert.equal(lateStart.body.claimPreimageHex, undefined);
-  assert.equal(late.rows.get(TOKEN).claim_hash_hex, signedRow.claim_hash_hex);
-  assert.equal(late.rows.get(TOKEN).new_owner_pubkey_hex, signedRow.new_owner_pubkey_hex);
+  // 2. The burn reaches the old chain but its answer is lost (connection dropped, process stopped).
+  //    The row is still owed with the burn's hash. Later, with nothing but the stored row, the
+  //    relay is given that hash and that claim and the move finishes.
+  const lost = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const lostKeys = await lost.signClaim(owner);
+  const lostClaim = { ...lost.rows.get(TOKEN) };
+  lost.hooks.onSubmitBurn = () => { throw new Error("socket hang up"); };
+  const noAnswer = await lost.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: lostKeys.resolveEverydayKey });
+  assert.equal(noAnswer.status, 500);
+  const stranded = lost.rows.get(TOKEN);
+  assert.equal(stranded.status, "burn_submitted");
+  assert.equal(stranded.burn_tx_hash, TEST_BURN_TX_HASH);
+  assert.equal(stranded.claim_hash_hex, lostClaim.claim_hash_hex);
+  // The claim cannot be replaced while it is in this state.
+  assert.equal((await lost.call(rotatedStart, rotatedKey)).body.claimPreimageHex, undefined);
+  assert.equal(lost.rows.get(TOKEN).claim_hash_hex, lostClaim.claim_hash_hex);
+  // "After restart": a fresh harness over the same stored row and the same relay.
+  const restarted = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  restarted.rows.set(TOKEN, { ...lost.rows.get(TOKEN) });
+  const picked = await restarted.call({ phase: "status", nftId: "nft_1" });
+  assert.equal(picked.body.phase, "minting", JSON.stringify(picked.body));
+  const job = restarted.relays["/nft-testnet-1"].jobs.at(-1);
+  assert.equal(job.burnTxHash, TEST_BURN_TX_HASH);
+  assert.equal(job.claimEnvelopeBase64, lostClaim.claim_envelope_b64);
+  restarted.relays["/nft-testnet-1"].minted = true;
+  assert.equal((await restarted.call({ phase: "status", nftId: "nft_1" })).body.phase, "minted");
 
-  // 3. The claim is replaced while the burn request is still being checked: the burn is not sent.
+  // 3. The old chain refuses the first burn outright (a validated failure, or refused before it
+  //    was sent): nothing was destroyed, so the claim is open again and can be burned for later.
+  const refusedBurn = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const refusedKeys = await refusedBurn.signClaim(owner);
+  refusedBurn.hooks.onSubmitBurn = () => { throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 }); };
+  assert.equal((await refusedBurn.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: refusedKeys.resolveEverydayKey })).status, 400);
+  assert.equal(refusedBurn.rows.get(TOKEN).status, "claim_signed");
+  assert.equal(refusedBurn.rows.get(TOKEN).burn_tx_hash, "");
+  refusedBurn.hooks.onSubmitBurn = null;
+  assert.equal((await refusedBurn.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: refusedKeys.resolveEverydayKey })).body.phase, "minting");
+
+  // 4. An owed burn the relay cannot find on the old chain may never have got there. The same
+  //    claim's burn is offered again; the claim itself is never reopened from this state, even if
+  //    the repeat is refused, because the first attempt may have landed.
+  const unseen = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const unseenKeys = await unseen.signClaim(owner);
+  const unseenClaim = { ...unseen.rows.get(TOKEN) };
+  unseen.hooks.onSubmitBurn = () => { throw new Error("timeout"); };
+  await unseen.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: unseenKeys.resolveEverydayKey });
+  unseen.relays["/nft-testnet-1"].statusError = "old_chain_burn_not_validated";
+  await unseen.call({ phase: "status", nftId: "nft_1" });
+  assert.match(unseen.rows.get(TOKEN).last_error, /old_chain_burn_not_validated/);
+  const offered = await unseen.call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: unseenKeys.publicKeyHex, newOwnerAccount: owner.account }, { resolveEverydayKey: unseenKeys.resolveEverydayKey });
+  assert.equal(offered.body.phase, "burn_ready", JSON.stringify(offered.body));
+  assert.equal(offered.body.txJson.Memos[0].Memo.MemoData, unseenClaim.claim_hash_hex);
+  unseen.hooks.onSubmitBurn = () => { throw Object.assign(new Error("tecNO_ENTRY"), { status: 400 }); };
+  assert.equal((await unseen.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: unseenKeys.resolveEverydayKey })).status, 400);
+  assert.equal(unseen.rows.get(TOKEN).status, "burn_submitted", "a refused repeat does not reopen the claim");
+  assert.equal(unseen.rows.get(TOKEN).claim_hash_hex, unseenClaim.claim_hash_hex);
+  // The refusal is what the row now says; the burn is taken again only after the relay has again
+  // reported that it cannot find one.
+  assert.equal((await unseen.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: unseenKeys.resolveEverydayKey })).body.error, "profile_nft_migration_wrong_step");
+  await unseen.call({ phase: "status", nftId: "nft_1" });
+  unseen.hooks.onSubmitBurn = null;
+  assert.equal((await unseen.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: unseenKeys.resolveEverydayKey })).body.phase, "minting");
+  // Once the server has itself seen the burn validated, it is never offered again, whatever the relay says.
+  assert.equal(unseen.rows.get(TOKEN).burn_ledger_index, 77);
+  unseen.rows.set(TOKEN, { ...unseen.rows.get(TOKEN), last_error: "old_chain_burn_not_validated" });
+  const notOffered = await unseen.call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: unseenKeys.publicKeyHex, newOwnerAccount: owner.account }, { resolveEverydayKey: unseenKeys.resolveEverydayKey });
+  assert.equal(notOffered.body.txJson, undefined);
+  assert.equal((await unseen.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: unseenKeys.resolveEverydayKey })).body.error, "profile_nft_migration_wrong_step");
+
+  // 5. The claim is replaced while the burn request is still being checked: the burn is not sent.
   const replaced = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
   const second = await replaced.signClaim(owner);
   replaced.hooks.onRelayCall = (path) => {
     if (path.endsWith("/preflight")) replaced.rows.set(TOKEN, { ...replaced.rows.get(TOKEN), status: "claim_pending", claim_envelope_b64: "", claim_hash_hex: "" });
   };
   const refused = await replaced.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: second.resolveEverydayKey });
+  assert.equal(refused.status, 409);
   assert.equal(refused.body.error, "profile_nft_migration_wrong_step");
   assert.equal(replaced.burns.length, 0);
+
+  // 6. A blob that is not a signed transaction has no hash to record: nothing is reserved or sent.
+  const noHash = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const noHashKeys = await noHash.signClaim(owner);
+  const bad = await profileNftMigrate({
+    method: "POST", payload: { phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, session: { accountId: "acct_1" }, linkedWalletAddress: OLD_OWNER,
+    env: testnet1Env, networkMode: "l1_testnet_1", resolveEverydayKey: noHashKeys.resolveEverydayKey, store: migrationStore(noHash.rows),
+    fetchImpl: async (url, init) => ({ ok: true, status: 200, json: async () => ({
+      ok: true, verified: true, nftokenId: TOKEN, newOwnerAccount: owner.account, issuer: noHash.relays["/nft-testnet-1"].issuer,
+      chainId: "postfiat-testnet-1", collectionId: "TASKNODE-PROFILE-V1",
+      claimHashHex: createHash("sha256").update(Buffer.from(JSON.parse(init.body).claimEnvelopeBase64, "base64")).digest("hex"),
+    }) }),
+    loadNft: async () => ({ id: "nft_1", nftTokenId: TOKEN, walletAddress: OLD_OWNER }),
+    submitBurn: async () => { throw new Error("must not be sent"); },
+  });
+  assert.equal(bad.body.error, "signed_transaction_blob_invalid");
+  assert.equal(noHash.rows.get(TOKEN).status, "claim_signed");
+});
+
+test("A signature is stored only on the claim it was made for", async () => {
+  const owner = l1Owner();
+  const publicKeyHex = Buffer.from(owner.publicKey).toString("hex");
+  const resolveEverydayKey = async (account) => (account === owner.account ? { publicKeyHex, epoch: 1 } : null);
+  const l1 = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const started = await l1.call({ phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex, newOwnerAccount: owner.account }, { resolveEverydayKey });
+  const signatureHex = Buffer.from(signOptionDBytes(owner.secretKey, new Uint8Array(Buffer.from(started.body.claimPreimageHex, "hex")))).toString("hex");
+  // While this signature is being pinned, another request starts a different claim (another
+  // issuer and so another header and body). The signature must not land on that claim.
+  const other = { claim_header_hex: "0a01", claim_body_hex: "0a02", migration_issuer_account: `pf${"7e".repeat(32)}`, target_nft_id: "other" };
+  l1.hooks.onPin = () => { l1.rows.set(TOKEN, { ...l1.rows.get(TOKEN), ...other }); };
+  const claimed = await l1.call({ phase: "claim", nftId: "nft_1", signatureHex }, { resolveEverydayKey });
+  assert.equal(claimed.status, 409);
+  assert.equal(claimed.body.error, "profile_nft_migration_wrong_step");
+  const row = l1.rows.get(TOKEN);
+  assert.equal(row.status, "claim_pending");
+  assert.equal(row.claim_envelope_b64, "");
+  assert.equal(row.claim_hash_hex, "");
+  assert.equal(row.claim_header_hex, other.claim_header_hex);
+  assert.equal(l1.prepared.length, 0, "no burn is offered for a mixed record");
+});
+
+test("Minted is recorded only for this move, and a finished move is never turned back", async () => {
+  const owner = l1Owner();
+  const l1 = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const { resolveEverydayKey } = await l1.signClaim(owner);
+  await l1.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey });
+  const owed = { ...l1.rows.get(TOKEN) };
+  const relay = l1.relays["/nft-testnet-1"];
+  relay.minted = true;
+
+  // The right relay, but its record for this NFT is another claim's, owner's, serial's or target's
+  // (a ledger file that outlived a change of settings): not recorded, and nothing is restarted.
+  for (const wrong of [
+    { claimHashHex: "ee".repeat(32) }, { newOwnerAccount: `pf${"1b".repeat(32)}` }, { migratedSerial: "9223372036854775809" },
+    { targetNftId: "ff".repeat(48) }, { claimHashHex: "" }, { newOwnerAccount: "" },
+  ]) {
+    relay.mintedItem = wrong;
+    l1.calls.length = 0;
+    const answer = await l1.call({ phase: "status", nftId: "nft_1" });
+    assert.equal(answer.body.error, "nft_migration_relay_mismatch", JSON.stringify(wrong));
+    assert.deepEqual(l1.rows.get(TOKEN), owed, JSON.stringify(wrong));
+    assert.deepEqual(l1.calls, ["/nft-testnet-1/status"]);
+  }
+  // An answer about another NFT altogether.
+  relay.mintedItem = null;
+  relay.answerForToken = "AB".repeat(32);
+  assert.equal((await l1.call({ phase: "status", nftId: "nft_1" })).body.error, "nft_migration_relay_mismatch");
+  relay.answerForToken = "";
+
+  // A refresh that began before the mint finished comes back after another one recorded "minted":
+  // its late write does nothing.
+  relay.minted = false;
+  l1.hooks.onRelayCall = (path) => {
+    if (path.endsWith("/migrate")) l1.rows.set(TOKEN, { ...owed, status: "minted", minted_height: 1600, mint_tx_hash: "MINT" });
+  };
+  const late = await l1.call({ phase: "status", nftId: "nft_1" });
+  assert.equal(late.body.phase, "minted");
+  assert.equal(l1.rows.get(TOKEN).status, "minted");
+  assert.equal(l1.rows.get(TOKEN).minted_height, 1600);
+  l1.hooks.onRelayCall = null;
+
+  // The matching record is recorded, and the target signed in the claim is kept as it was.
+  l1.rows.set(TOKEN, { ...owed });
+  relay.minted = true;
+  const done = await l1.call({ phase: "status", nftId: "nft_1" });
+  assert.equal(done.body.phase, "minted");
+  assert.equal(l1.rows.get(TOKEN).target_nft_id, owed.target_nft_id);
+});
+
+test("A second relay named unusably opens nothing; with two relays the first path serves only its own network", async () => {
+  const owner = l1Owner();
+  const publicKeyHex = Buffer.from(owner.publicKey).toString("hex");
+  const resolveEverydayKey = async (account) => (account === owner.account ? { publicKeyHex, epoch: 1 } : null);
+  const start = { phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: publicKeyHex, newOwnerAccount: owner.account };
+
+  assert.deepEqual(nftMigrationRouting({}), { mode: "single", path: "" });
+  assert.deepEqual(nftMigrationRouting({ NFT_MIGRATION_TESTNET_1_RELAY_PATH: "  " }), { mode: "single", path: "" });
+  assert.deepEqual(nftMigrationRouting({ NFT_MIGRATION_TESTNET_1_RELAY_PATH: "/nft-testnet-1" }), { mode: "dual", path: "/nft-testnet-1" });
+  for (const bad of ["/nft-testnet-1/", "nft-testnet-1", "/nft", "/a/b", "/A", "https://relay.example/nft-testnet-1"]) {
+    const env = { ...openEnv, NFT_MIGRATION_OPEN: "true", NFT_MIGRATION_TESTNET_1_OPEN: "true", NFT_MIGRATION_TESTNET_1_RELAY_PATH: bad };
+    assert.deepEqual(nftMigrationRouting(env), { mode: "invalid", path: "" }, bad);
+    // Both switches are on, and still nothing new is opened for any account: a mistyped path must
+    // not send accounts on the new chain to the first relay.
+    for (const mode of ["l1_testnet_1", "legacy", "unknown", ""]) {
+      assert.equal(nftMigrationOpen(env, { networkMode: mode }), false, `${bad} ${mode}`);
+      const attempt = twoRelayHarness(env, { networkMode: mode });
+      const answer = await attempt.call(start, { resolveEverydayKey });
+      assert.equal(answer.body.error, "nft_migration_closed", `${bad} ${mode}`);
+      assert.deepEqual(attempt.calls, []);
+    }
+  }
+
+  // Two relays configured: "/nft" answered by some third network is not accepted either.
+  const third = twoRelayHarness({ ...testnet1Env, NFT_MIGRATION_OPEN: "true" }, { networkMode: "legacy" });
+  third.relays["/nft"].chainId = "postfiat-some-other-net";
+  assert.equal((await third.call(start, { resolveEverydayKey })).body.error, "nft_migration_relay_mismatch");
+  assert.equal(third.rows.size, 0);
 });
