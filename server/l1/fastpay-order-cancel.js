@@ -13,6 +13,7 @@ import {
   wireSignedOrder,
 } from "./fastpay-stuck-orders.js";
 import { fastpayTransferOrderDigestV3, safeText } from "./fastpay-order.js";
+import { appointedEverydayKey } from "../../shared/l1-everyday-key.js";
 
 // The fields of a payout row the fate reader needs, taken from the signed order alone.
 export function storedOrderView(signedOrder = {}, ownerPubkeyHex = "") {
@@ -34,6 +35,22 @@ export function storedOrderView(signedOrder = {}, ownerPubkeyHex = "") {
     changeAtoms: sum(toOwner).toString(),
     feeAtoms: String(order?.fee ?? 0),
   };
+}
+
+// The chain cancels an order only while every key it pays is a key some account has appointed. Given the account the
+// order pays, says whether the chain shows that account with the key the order pays: true, false, or null when that
+// cannot be told (no account named, the account not read, or more than one key paid).
+export async function recipientKeyOnChain({ rpc, signedOrder, recipientAccount = "" } = {}) {
+  const owner = safeText(signedOrder?.owner_pubkey_hex, 8192).toLowerCase();
+  const paid = (Array.isArray(signedOrder?.order?.outputs) ? signedOrder.order.outputs : [])
+    .map((output) => safeText(output?.owner_pubkey_hex, 8192).toLowerCase())
+    .filter((key) => key && key !== owner);
+  if (!paid.length) return true;
+  if (!recipientAccount || new Set(paid).size !== 1) return null;
+  const answer = await rpc("account", { address: recipientAccount }).catch(() => null);
+  const account = answer?.account && typeof answer.account === "object" ? answer.account : answer;
+  if (!account || typeof account !== "object" || String(account.address || "").toLowerCase() !== recipientAccount.toLowerCase()) return null;
+  return appointedEverydayKey(account) === paid[0];
 }
 
 export async function cancelStoredOrderOnChain({

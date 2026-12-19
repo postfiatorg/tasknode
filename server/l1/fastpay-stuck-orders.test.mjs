@@ -6,7 +6,9 @@ import pg from "pg";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { InMemoryFastPayPayoutStore, createFastPayPayoutDriver, fastpayTransferOrderDigestV3 } from "./fastpay-payout.js";
 import { PostgresFastPayPayoutStore } from "./fastpay-payout-postgres.js";
-import { cancelStoredOrderOnChain, storedOrderView } from "./fastpay-order-cancel.js";
+import { cancelStoredOrderOnChain, recipientKeyOnChain, storedOrderView } from "./fastpay-order-cancel.js";
+import { FASTPAY_STUCK_ORDERS_PATH, fastPayOperatorToken, handleFastPayStuckOrdersRoute } from "./fastpay-stuck-orders-route.js";
+import { routePolicyForPath } from "../route-policies.js";
 import {
   CANCELLATION_KIND_VERSION_ADVANCED,
   FASTPAY_CANCEL_ATTESTATION_CONTEXT_V1,
@@ -499,6 +501,69 @@ test("cancelling a stored order: dry run asks no validator, a quorum of verified
 });
 
 const DATABASE_URL = String(process.env.DATABASE_URL || "").trim();
+
+test("the operator route gives the signed orders of unsettled payouts to the operator bearer, and nothing else to anyone", async () => {
+  const { stored } = await stuckPayout("route");
+  const relay = "r".repeat(40);
+  const env = { L1_RELAY_TOKEN: relay };
+  const token = fastPayOperatorToken(env);
+  // One-way from the relay token, never the relay token; a dedicated token replaces it; a short secret gives none.
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.notEqual(token, relay);
+  assert.equal(fastPayOperatorToken({ L1_RELAY_TOKEN: relay, TASKNODE_FASTPAY_OPERATOR_TOKEN: "o".repeat(32) }), "o".repeat(32));
+  assert.equal(fastPayOperatorToken({ L1_RELAY_TOKEN: relay, TASKNODE_FASTPAY_OPERATOR_TOKEN: "short" }), "");
+  assert.equal(fastPayOperatorToken({ L1_RELAY_TOKEN: "short" }), "");
+  assert.equal(fastPayOperatorToken({}), "");
+
+  const policy = routePolicyForPath(FASTPAY_STUCK_ORDERS_PATH);
+  assert.equal(policy.auth, "admin_bearer");
+  assert.deepEqual(policy.methods, ["GET"]);
+
+  const asked = [];
+  const store = { listUnsettledOrders: async () => { asked.push(1); return [stored, { payoutId: "no-order", status: "submitting" }]; } };
+  const call = async ({ authorization, method = "GET", pathname = FASTPAY_STUCK_ORDERS_PATH, useEnv = env } = {}) => {
+    const answer = { handled: false, status: 0, body: null };
+    answer.handled = await handleFastPayStuckOrdersRoute({
+      json: (_res, status, body) => { answer.status = status; answer.body = body; },
+      req: { method, headers: authorization ? { authorization } : {} }, res: {}, url: { pathname }, env: useEnv, store,
+    });
+    return answer;
+  };
+  assert.equal((await call({ pathname: "/api/operator/fastpay/other" })).handled, false);
+  assert.equal((await call({ method: "POST", authorization: `Bearer ${token}` })).handled, false);
+  assert.equal((await call({ authorization: `Bearer ${token}`, useEnv: {} })).status, 409);
+  for (const authorization of [undefined, "Bearer nope", `Bearer ${relay}`, `Basic ${token}`, `Bearer ${token}x`]) {
+    assert.equal((await call({ authorization })).status, 401);
+  }
+  assert.equal(asked.length, 0);
+
+  const ok = await call({ authorization: `Bearer ${token}` });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.orders.length, 1);
+  const [entry] = ok.body.orders;
+  assert.deepEqual(Object.keys(entry).sort(), ["order_hash", "payout_id", "recipient_account", "signed_order", "status", "updated_at"]);
+  assert.deepEqual(Object.keys(entry.signed_order).sort(), ["order", "owner_pubkey_hex", "owner_signature_hex"]);
+  assert.equal(entry.order_hash, fastpayTransferOrderDigestV3(entry.signed_order.order));
+  assert.equal(entry.recipient_account, recipient.account);
+  // The encrypted reward envelope and its commitment stay behind.
+  const sent = JSON.stringify(ok.body);
+  assert.ok(stored.rawEnvelopeHex.length > 100 && !sent.includes(stored.rawEnvelopeHex));
+  assert.ok(!sent.includes(stored.cekCommitmentHex));
+  // What it gives is what the cancel takes: the dry run reads it as a stored order.
+  assert.equal(storedOrderView(entry.signed_order).orderHash, stored.orderHash);
+
+  // Whether the chain shows the account paid with the key the order pays.
+  const epochs = (key) => ({ address: recipient.account, public_key_hex: key, root_authority: { epoch: 1, everyday_scheme: "ML-DSA-87", epochs: [{ epoch: 1, public_key_hex: key, everyday_scheme: "ML-DSA-87", superseded_at_height: null }] } });
+  const keyCheck = (account, recipientAccount = entry.recipient_account) => recipientKeyOnChain({ rpc: async () => account, signedOrder: entry.signed_order, recipientAccount });
+  assert.equal(await keyCheck(epochs(recipient.publicKeyHex)), true);
+  assert.equal(await keyCheck({ account: epochs(recipient.publicKeyHex) }), true);
+  assert.equal(await keyCheck(epochs(payout.publicKeyHex)), false);
+  assert.equal(await keyCheck({ address: recipient.account, public_key_hex: null }), false);
+  assert.equal(await keyCheck({ ...epochs(recipient.publicKeyHex), address: payout.account }), null);
+  assert.equal(await keyCheck(null), null);
+  assert.equal(await keyCheck(epochs(recipient.publicKeyHex), ""), null);
+  assert.equal(await recipientKeyOnChain({ rpc: async () => { throw new Error("down"); }, signedOrder: entry.signed_order, recipientAccount: entry.recipient_account }), null);
+});
 
 test("Postgres store: a cancelled payout takes its new order in the same row, and the table allows the status", { skip: !DATABASE_URL }, async () => {
   const schemaName = `fastpay_stuck_${Date.now()}_${Math.floor(Math.random() * 10000)}`;

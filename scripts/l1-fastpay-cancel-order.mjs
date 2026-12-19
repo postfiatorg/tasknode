@@ -2,11 +2,13 @@
 // Operator tool: cancel stored FastPay payout orders that the chain never anchored, so their objects move to the
 // next version and the payout worker can issue the rewards again.
 //
-//   node scripts/l1-fastpay-cancel-order.mjs --orders-file stuck.json                 # read only: what would happen
-//   node scripts/l1-fastpay-cancel-order.mjs --orders-file stuck.json --payout <id> --submit --filing-bin <path>
+//   node scripts/l1-fastpay-cancel-order.mjs --from-server https://<task node>      # read only: what would happen
+//   node scripts/l1-fastpay-cancel-order.mjs --from-server https://<task node> --payout <id> --submit --filing-bin <path>
 //   (optional with --submit: --attesting-epoch N, when a later committee than the order's holds the locks)
 //
-// The orders file is the output of
+// `--from-server` reads the unsettled orders from the Task Node's operator route (server/l1/fastpay-stuck-orders-route.js)
+// with the bearer that route takes, worked out here from TASKNODE_FASTPAY_OPERATOR_TOKEN or L1_RELAY_TOKEN in the
+// environment. `--orders-file FILE` takes the same list from a file instead: the route's answer, or the output of
 //   SELECT json_agg(json_build_object('payout_id', payout_id, 'status', status, 'signed_order', record_json->'signedOrder'))
 //   FROM l1_fastpay_payouts WHERE status IN ('order_persisted', 'submitting', 'submit_unknown');
 // The chain is reached as the payout worker reaches it (TASKNODE_FASTPAY_RPC_URL or L1_WALLET_PROXY_URL with its
@@ -18,7 +20,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createFastPayL1RpcClient } from "../server/l1/fastpay-rpc-client.js";
-import { cancelStoredOrderOnChain } from "../server/l1/fastpay-order-cancel.js";
+import { cancelStoredOrderOnChain, recipientKeyOnChain } from "../server/l1/fastpay-order-cancel.js";
+import { FASTPAY_STUCK_ORDERS_PATH, fastPayOperatorToken } from "../server/l1/fastpay-stuck-orders-route.js";
 import { fetchOwnedObjectsPaged } from "../server/l1/terminal-balance.js";
 
 const args = process.argv.slice(2);
@@ -33,8 +36,9 @@ const value = (name) => {
   return next;
 };
 const ordersFile = value("--orders-file");
-if (!ordersFile) {
-  console.error("usage: l1-fastpay-cancel-order.mjs --orders-file FILE [--payout ID] [--submit --filing-bin PATH]");
+const fromServer = value("--from-server");
+if (Boolean(ordersFile) === Boolean(fromServer)) {
+  console.error("usage: l1-fastpay-cancel-order.mjs (--from-server ORIGIN | --orders-file FILE) [--payout ID] [--submit --filing-bin PATH]");
   process.exit(2);
 }
 const submit = flag("--submit");
@@ -48,7 +52,26 @@ if (submit && !value("--payout")) {
   process.exit(2);
 }
 
-const parsed = JSON.parse(await readFile(ordersFile, "utf8"));
+async function ordersFromServer(origin) {
+  const target = new URL(FASTPAY_STUCK_ORDERS_PATH, origin);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname);
+  if (target.protocol !== "https:" && !(local && target.protocol === "http:")) throw new Error("--from-server needs an https origin");
+  const token = fastPayOperatorToken(process.env);
+  if (!token) throw new Error("no operator token: set TASKNODE_FASTPAY_OPERATOR_TOKEN or L1_RELAY_TOKEN in the environment");
+  const response = await fetch(target, { headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || body?.ok !== true || !Array.isArray(body.orders)) throw new Error(`operator route answered ${response.status} ${String(body?.error || "").slice(0, 80)}`);
+  return body.orders;
+}
+
+let parsed = null;
+try {
+  parsed = fromServer ? await ordersFromServer(fromServer) : JSON.parse(await readFile(ordersFile, "utf8"));
+} catch (error) {
+  console.error(String(error?.message || error).slice(0, 300));
+  process.exit(2);
+}
+if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.orders)) parsed = parsed.orders;
 const attestingEpoch = value("--attesting-epoch") ? Number(value("--attesting-epoch")) : null;
 if (attestingEpoch !== null && !(Number.isSafeInteger(attestingEpoch) && attestingEpoch > 0)) {
   console.error("--attesting-epoch must be a positive integer");
@@ -56,11 +79,14 @@ if (attestingEpoch !== null && !(Number.isSafeInteger(attestingEpoch) && attesti
 }
 const rows = (Array.isArray(parsed) ? parsed : parsed ? [parsed] : [])
   .filter((row) => row && typeof row === "object")
-  .map((row) => ({ payoutId: row.payout_id || row.payoutId || "", status: row.status || "", signedOrder: row.signed_order || row.signedOrder || row }))
+  .map((row) => ({
+    payoutId: row.payout_id || row.payoutId || "", status: row.status || "",
+    recipientAccount: row.recipient_account || row.recipientAccount || "", signedOrder: row.signed_order || row.signedOrder || row,
+  }))
   .filter((row) => !value("--payout") || row.payoutId === value("--payout"));
 if (!rows.length) {
-  console.error("no matching order in the file");
-  process.exit(2);
+  console.error(value("--payout") ? "no matching order" : "no unsettled order");
+  process.exit(value("--payout") ? 2 : 0);
 }
 
 const rpc = createFastPayL1RpcClient(process.env, { timeoutMs: 200_000 });
@@ -93,7 +119,7 @@ try {
       rpc, signedOrder: row.signedOrder, listPayoutObjects, buildFiling, submit, attestingEpoch,
       log: (event, detail) => console.error(JSON.stringify({ event, ...detail })),
     }).catch((error) => ({ action: "error", reason: String(error?.message || error).slice(0, 300) }));
-    console.log(JSON.stringify({ payoutId: row.payoutId, storedStatus: row.status, ...outcome }));
+    console.log(JSON.stringify({ payoutId: row.payoutId, storedStatus: row.status, recipientAccount: row.recipientAccount, recipientKeyOnChain: await recipientKeyOnChain({ rpc, signedOrder: row.signedOrder, recipientAccount: row.recipientAccount }), ...outcome }));
     if (["error", "not_cancelled", "stopped"].includes(outcome.action)) failed = true;
   }
 } finally {

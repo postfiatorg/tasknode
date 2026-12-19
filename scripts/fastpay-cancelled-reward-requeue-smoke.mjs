@@ -151,7 +151,12 @@ try {
   d.cancelOnChain();
   // While the claim is recent the worker may still be at it, so even a cancelled order waits.
   assert.equal((await d.driver.reconcilePayout({ payoutId: d.taskId })).state, "submitting");
+  // The operator list leaves out an order that may still be in flight, and has it once it has sat for ten minutes.
+  assert.ok(!(await store.listUnsettledOrders()).some((row) => row.payoutId === d.taskId));
   await query("UPDATE l1_fastpay_payouts SET updated_at=now()-interval '11 minutes' WHERE payout_id=$1", [d.taskId]);
+  const listed = (await store.listUnsettledOrders()).filter((row) => row.payoutId === d.taskId);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].signedOrder.order.inputs[0].id, d.objectId);
   assert.equal((await d.driver.reconcilePayout({ payoutId: d.taskId })).state, "cancelled");
 
   // 6. The chain lists a cancelled object's new version before the payout is reconciled: filling the pool skips it

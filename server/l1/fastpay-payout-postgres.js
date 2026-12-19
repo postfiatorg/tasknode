@@ -207,6 +207,20 @@ export class PostgresFastPayPayoutStore {
     return rowToPayout(res.rows[0]);
   }
 
+  // Orders stored but not settled, oldest first, for the operator route. Ones younger than `minAgeMs` may still be
+  // in flight and are left out.
+  async listUnsettledOrders({ minAgeMs = 600_000, limit = 200 } = {}) {
+    this.assertDatabaseReady();
+    const res = await this.db.query(
+      `SELECT * FROM l1_fastpay_payouts
+        WHERE status IN ('order_persisted', 'submitting', 'submit_unknown')
+          AND updated_at < now() - ($1::bigint * interval '1 millisecond')
+        ORDER BY updated_at ASC LIMIT $2`,
+      [clampMs(minAgeMs, 600_000, 0, 86_400_000), Math.min(Math.max(Number(limit) || 200, 1), 500)]
+    );
+    return res.rows.map(rowToPayout);
+  }
+
   async getPayoutByOrderHash(orderHash) {
     this.assertDatabaseReady();
     const hash = safeText(orderHash, 128).toLowerCase();
