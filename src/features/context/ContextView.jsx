@@ -7,7 +7,7 @@ import { CONTEXT_DOCUMENT_MAX_CHARS, contextBudgetMetrics, TASKGEN_CONTEXT_MAX_C
 import { walletVaultDisplayState } from "../wallet/wallet-state";
 import { buildContextVersions, contextBodyToHtml, contextEditorLineRows, contextPreviewText, editorSelectionRange, formatContextTimestamp, formatRelativeShort, refreshContextStateAfterSave, requestContextSaveJson } from "./context-view-state.js";
 
-export function ContextView({ context, linkedWalletAddress = "", onContextChange, onHydrateContext, onPublishContext, walletVault }) {
+export function ContextView({ context, isL1 = false, linkedWalletAddress = "", onContextChange, onHydrateContext, onPublishContext, walletVault }) {
   const initialDocument = context?.document || {};
   const savePath = context?.savePath || initialDocument.savePath || "/api/context/edit/save";
   const history = useMemo(() => context?.history || {}, [context?.history]);
@@ -28,6 +28,13 @@ export function ContextView({ context, linkedWalletAddress = "", onContextChange
   const [copiedCid, setCopiedCid] = useState("");
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  // New chain only: the L1 wallet is unlocked for the one publish, so the passphrase is asked for here.
+  const [l1UnlockOpen, setL1UnlockOpen] = useState(false);
+  const [l1Passphrase, setL1Passphrase] = useState("");
+  const [publishStep, setPublishStep] = useState("");
+  // The result of a new-chain publish. The refresh that follows a publish clears the save message, so it is kept apart.
+  const [publishNote, setPublishNote] = useState("");
+  useEffect(() => { if (dirty) setPublishNote(""); }, [dirty]);
   const [now, setNow] = useState(() => Date.now());
   const [activeFormats, setActiveFormats] = useState({
     bold: false,
@@ -768,26 +775,40 @@ export function ContextView({ context, linkedWalletAddress = "", onContextChange
     }
   };
 
-  const publishContext = async () => {
+  const publishContext = async (passphrase = "") => {
     if (publishing) return;
     if (dirty) {
       const saved = await saveContext();
       if (!saved) return;
     }
-    if (!walletVault?.unlocked) {
-      setSaveMessage("Unlock wallet vault to publish.");
-      return;
-    }
-    if (!linkedWalletAddress) {
-      setSaveMessage("Link a PFT wallet before publishing.");
-      return;
-    }
-    if (typeof onPublishContext !== "function") {
-      setSaveMessage("Publishing is unavailable.");
-      return;
+    if (isL1) {
+      if (typeof onPublishContext !== "function") {
+        setSaveMessage("Publishing is unavailable.");
+        return;
+      }
+      if (!passphrase) {
+        setSaveMessage("");
+        setL1UnlockOpen(true);
+        return;
+      }
+    } else {
+      if (!walletVault?.unlocked) {
+        setSaveMessage("Unlock wallet vault to publish.");
+        return;
+      }
+      if (!linkedWalletAddress) {
+        setSaveMessage("Link a PFT wallet before publishing.");
+        return;
+      }
+      if (typeof onPublishContext !== "function") {
+        setSaveMessage("Publishing is unavailable.");
+        return;
+      }
     }
 
     setPublishing(true);
+    setPublishStep("");
+    setPublishNote("");
     try {
       const body = sanitizeContextHtml(editorRef.current?.innerHTML || documentState.body || "");
       const result = await onPublishContext({
@@ -796,21 +817,36 @@ export function ContextView({ context, linkedWalletAddress = "", onContextChange
         revision: documentState.revision || 0,
         wordCount: contextWordCount(body),
         path: manifestAction?.path || "/api/context/manifest/ink",
+        ...(isL1 ? { passphrase, onProgress: setPublishStep } : {}),
       });
       setSaveMessage(result?.message || "Published to PFT.");
+      if (isL1) {
+        setL1UnlockOpen(false);
+        setPublishNote(result?.message || "Published to PFT.");
+      }
       await onContextChange?.();
     } catch (error) {
       setSaveMessage(error?.message || "Publishing is unavailable.");
     } finally {
       setPublishing(false);
+      setPublishStep("");
     }
+  };
+
+  const submitL1Unlock = (event) => {
+    event.preventDefault();
+    const passphrase = l1Passphrase;
+    if (!passphrase || publishing) return;
+    setL1Passphrase("");
+    void publishContext(passphrase);
   };
 
   const statusText = (() => {
     if (!canEdit) return "Sign in to save context";
-    if (publishing) return "Publishing";
+    if (publishing) return publishStep || "Publishing";
     if (saving) return "Saving";
     if (dirty) return "Editing";
+    if (publishNote) return publishNote;
     if (saveMessage) return saveMessage;
     return `Saved ${formatRelativeShort(documentState.updatedAt, now)}`;
   })();
@@ -1029,18 +1065,46 @@ export function ContextView({ context, linkedWalletAddress = "", onContextChange
                 <button
                   className="ctx-ghost ctx-ghost-accent"
                   disabled={publishing}
-                  onClick={publishContext}
+                  onClick={() => publishContext()}
                   type="button"
                 >
                   <ArrowUp size={13} strokeWidth={2} />
                   {publishing ? "Publishing" : "Publish to PFT"}
                 </button>
                 <span className="ctx-tip-card" role="tooltip">
-                  Encrypts the document, pins it to IPFS, and writes an immutable PFT context pointer.
+                  {isL1
+                    ? "Encrypts the document with your L1 wallet, pins it to IPFS, and writes a pointer to it on the new chain with a small FastPay payment."
+                    : "Encrypts the document, pins it to IPFS, and writes an immutable PFT context pointer."}
                 </span>
               </span>
             </div>
           </footer>
+          {isL1 && l1UnlockOpen && (
+            <form className="ctx-l1-unlock" onSubmit={submitL1Unlock}>
+              <label className="ctx-l1-unlock-field">
+                <span>L1 wallet passphrase</span>
+                <input
+                  autoComplete="current-password"
+                  autoFocus
+                  disabled={publishing}
+                  onChange={(event) => setL1Passphrase(event.target.value)}
+                  type="password"
+                  value={l1Passphrase}
+                />
+              </label>
+              <button className="ctx-ghost ctx-ghost-accent" disabled={publishing || !l1Passphrase} type="submit">
+                {publishing ? "Publishing" : "Unlock and publish"}
+              </button>
+              <button
+                className="ctx-ghost"
+                disabled={publishing}
+                onClick={() => { setL1UnlockOpen(false); setL1Passphrase(""); }}
+                type="button"
+              >
+                Cancel
+              </button>
+            </form>
+          )}
         </section>
 
         {versionsOpen && (

@@ -184,54 +184,28 @@ async function loadPqDeps() {
   return { ml_dsa87, ml_kem768_x25519, sodium };
 }
 
-export async function sealPqDocGrantBrowser({
-  schemaName,
-  payload,
-  recipients = [],
-  senderAccount = "",
-  senderKeyEpoch = 0,
-  replyToCid = null,
-  paymentRef = null,
-  x402Receipt = null,
-  signerPublicKey,
-  signerSecretKey,
-  chainId = PQ_DOC_GRANT_CHAIN_ID,
-  createdAtUnixMs = Date.now(),
-} = {}) {
-  if (!isOptionDAddress(senderAccount)) throw new Error("pq_doc_grant_option_d_sender_required");
+// Seals one private pf.msg.v1 envelope: body encrypted once, the content key wrapped for every recipient's X-Wing
+// key, the whole signed with the sender's ML-DSA-87 everyday key. The caller supplies the header fields and the
+// plaintext; the cipher suite is fixed here.
+export async function sealPqEnvelopeBrowser({ header = {}, plaintext, recipients = [], signerPublicKey, signerSecretKey } = {}) {
   const signerPk = toUint8Array(signerPublicKey);
   const signerSk = toUint8Array(signerSecretKey);
-  if (signerPk.length !== ML_DSA_87_PUBLIC_KEY_BYTES) throw new Error("pq_doc_grant_ml_dsa_87_signer_required");
-  if (!Array.isArray(recipients) || !recipients.length) throw new Error("pq_doc_grant_recipients_required");
+  if (signerPk.length !== ML_DSA_87_PUBLIC_KEY_BYTES) throw new Error("pq_envelope_ml_dsa_87_signer_required");
+  if (!Array.isArray(recipients) || !recipients.length) throw new Error("pq_envelope_recipients_required");
+  const { chainId } = header;
 
   const { ml_dsa87, ml_kem768_x25519, sodium } = await loadPqDeps();
-  const headerBytes = encodeMessageHeaderBytes({
-    protocolVersion: 1,
-    chainId,
-    schemaName,
-    schemaId: SCHEMA_ID.CUSTOM,
-    kind: CONTENT_KIND.DOCUMENT,
-    visibility: VISIBILITY.PRIVATE,
-    bodyEncoding: BODY_ENCODING.CANONICAL_JSON,
-    cipherSuite: CIPHER_SUITE.XWING_XCHACHA20_POLY1305,
-    senderAccount,
-    senderKeyEpoch,
-    replyToCid,
-    paymentRef,
-    x402Receipt,
-    createdAtUnixMs,
-  });
+  const headerBytes = encodeMessageHeaderBytes({ ...header, cipherSuite: CIPHER_SUITE.XWING_XCHACHA20_POLY1305 });
   const aadContext = computeMessageAadContextBytes({ chainId, headerBytes, chunkIndex: 0 });
   const cek = randomBytesBrowser(AEAD_KEY_BYTES);
   const aeadNonce = randomBytesBrowser(AEAD_NONCE_BYTES);
-  const plaintext = textEncoder.encode(canonicalJson({ schema: schemaName, ...(payload || {}) }));
-  const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plaintext, aadContext, null, aeadNonce, cek);
+  const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(toUint8Array(plaintext), aadContext, null, aeadNonce, cek);
 
   const wraps = [];
   const recipientMeta = [];
   for (const recipient of recipients) {
     const pub = toUint8Array(recipient.xwingPublicKey ?? recipient.xwing_public_key ?? recipient.publicKey);
-    if (pub.length !== XWING_PUBKEY_BYTES) throw new Error(`pq_doc_grant_xwing_pubkey_invalid:${pub.length}`);
+    if (pub.length !== XWING_PUBKEY_BYTES) throw new Error(`pq_envelope_xwing_pubkey_invalid:${pub.length}`);
     const keyId = computeRecipientKeyIdBytes(pub);
     const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(pub);
     const kek = deriveXWingWrapKekBytes({ sharedSecret, aadContext, recipientKeyId: keyId });
@@ -267,7 +241,52 @@ export async function sealPqDocGrantBrowser({
     senderPubkey: signerPk,
     signature,
   });
-  const cid = computeRawCidV1Bytes(rawEnvelopeBytes);
+  return { rawEnvelopeBytes, cid: computeRawCidV1Bytes(rawEnvelopeBytes), ciphertext, cekCommitment, recipientMeta };
+}
+
+export async function sealPqDocGrantBrowser({
+  schemaName,
+  payload,
+  recipients = [],
+  senderAccount = "",
+  senderKeyEpoch = 0,
+  replyToCid = null,
+  paymentRef = null,
+  x402Receipt = null,
+  signerPublicKey,
+  signerSecretKey,
+  chainId = PQ_DOC_GRANT_CHAIN_ID,
+  createdAtUnixMs = Date.now(),
+} = {}) {
+  if (!isOptionDAddress(senderAccount)) throw new Error("pq_doc_grant_option_d_sender_required");
+  if (toUint8Array(signerPublicKey).length !== ML_DSA_87_PUBLIC_KEY_BYTES) throw new Error("pq_doc_grant_ml_dsa_87_signer_required");
+  if (!Array.isArray(recipients) || !recipients.length) throw new Error("pq_doc_grant_recipients_required");
+  for (const recipient of recipients) {
+    const pub = toUint8Array(recipient.xwingPublicKey ?? recipient.xwing_public_key ?? recipient.publicKey);
+    if (pub.length !== XWING_PUBKEY_BYTES) throw new Error(`pq_doc_grant_xwing_pubkey_invalid:${pub.length}`);
+  }
+
+  const { rawEnvelopeBytes, cid, ciphertext, cekCommitment, recipientMeta } = await sealPqEnvelopeBrowser({
+    header: {
+      protocolVersion: 1,
+      chainId,
+      schemaName,
+      schemaId: SCHEMA_ID.CUSTOM,
+      kind: CONTENT_KIND.DOCUMENT,
+      visibility: VISIBILITY.PRIVATE,
+      bodyEncoding: BODY_ENCODING.CANONICAL_JSON,
+      senderAccount,
+      senderKeyEpoch,
+      replyToCid,
+      paymentRef,
+      x402Receipt,
+      createdAtUnixMs,
+    },
+    plaintext: textEncoder.encode(canonicalJson({ schema: schemaName, ...(payload || {}) })),
+    recipients,
+    signerPublicKey,
+    signerSecretKey,
+  });
 
   return {
     envelope: {

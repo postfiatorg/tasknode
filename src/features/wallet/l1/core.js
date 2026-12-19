@@ -305,6 +305,24 @@ export class L1WalletCore {
     this.#linkingPromise = run;
     return run;
   }
+  // Seals the context document for the new chain with this wallet's everyday key, for this wallet and Task Node.
+  async sealContextDocument({ contextDocument, contextId = '', tasknodeXWingPublicKeyHex, tasknodeAccount = '' } = {}) {
+    this.requireUnlocked();
+    const generation = this.#generation;
+    if (this.#keyEpoch < 1) {
+      const appointed = await this.ensureEverydayAppointed();
+      if (!appointed.appointed) throw new Error('Activate your L1 wallet in the Wallet tab before publishing context.');
+    }
+    const { sealContextDocumentBrowser } = await import('./lib/context-seal.js');
+    this.assertCurrent(generation);
+    const sealed = await sealContextDocumentBrowser({
+      everydayBackupJson: this.#everydayBackup, expectedEverydayPublicKeyHex: this.#everydayPublicKeyHex,
+      l1Address: this.address, chainId: CHAIN_ID, keyEpoch: this.#keyEpoch,
+      contextDocument, contextId, tasknodeXWingPublicKeyHex, tasknodeAccount,
+    });
+    this.assertCurrent(generation);
+    return sealed;
+  }
   get xwingPublicKeyHex() { return this.#xwingKeypair?.publicKeyHex || ''; }
   get xwingKeyId() { return this.#xwingKeypair?.keyIdHex || ''; }
   quote(intent) { return this.builder().quote(intent, this.address); }
