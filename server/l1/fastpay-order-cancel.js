@@ -38,8 +38,9 @@ export function storedOrderView(signedOrder = {}, ownerPubkeyHex = "") {
 }
 
 // The chain cancels an order only while every key it pays is a key some account has appointed. Given the account the
-// order pays, says whether the chain shows that account with the key the order pays: true, false, or null when that
-// cannot be told (no account named, the account not read, or more than one key paid).
+// order pays, says whether the chain shows that account with the key the order pays as its current key: true, false,
+// or null when that cannot be told (no account named, the account not read, or more than one key paid). False is a
+// warning, not a verdict: the chain also takes a key the account appointed earlier, and the cancel attempt decides.
 export async function recipientKeyOnChain({ rpc, signedOrder, recipientAccount = "" } = {}) {
   const owner = safeText(signedOrder?.owner_pubkey_hex, 8192).toLowerCase();
   const paid = (Array.isArray(signedOrder?.order?.outputs) ? signedOrder.order.outputs : [])

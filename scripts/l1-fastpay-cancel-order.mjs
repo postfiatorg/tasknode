@@ -101,7 +101,8 @@ async function buildFiling({ committee, transaction, compact }) {
     const [committeeFile, transactionFile, outputFile] = ["committee.json", "collected.json", "filing.json"].map((name) => path.join(dir, name));
     await writeFile(committeeFile, JSON.stringify(committee));
     await writeFile(transactionFile, JSON.stringify(transaction));
-    await promisify(execFile)(filingBin, ["fastpay-recovery-filing", ...(compact ? [] : ["--text-form"]), committeeFile, transactionFile, outputFile]);
+    // The encoder gets the three files and no secret from this process's environment.
+    await promisify(execFile)(filingBin, ["fastpay-recovery-filing", ...(compact ? [] : ["--text-form"]), committeeFile, transactionFile, outputFile], { env: { PATH: process.env.PATH || "" } });
     return await readFile(outputFile, "utf8");
   } finally {
     await rm(dir, { recursive: true, force: true });

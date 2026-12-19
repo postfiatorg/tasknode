@@ -521,25 +521,44 @@ test("the operator route gives the signed orders of unsettled payouts to the ope
 
   const asked = [];
   const store = { listUnsettledOrders: async () => { asked.push(1); return [stored, { payoutId: "no-order", status: "submitting" }]; } };
-  const call = async ({ authorization, method = "GET", pathname = FASTPAY_STUCK_ORDERS_PATH, useEnv = env } = {}) => {
+  const closesAt = stored.signedOrder.order.recovery.recovery_closes_at_height;
+  const chainAsked = [];
+  const call = async ({ authorization, method = "GET", pathname = FASTPAY_STUCK_ORDERS_PATH, useEnv = env, height = closesAt } = {}) => {
     const answer = { handled: false, status: 0, body: null };
     answer.handled = await handleFastPayStuckOrdersRoute({
       json: (_res, status, body) => { answer.status = status; answer.body = body; },
       req: { method, headers: authorization ? { authorization } : {} }, res: {}, url: { pathname }, env: useEnv, store,
+      rpc: async (rpcMethod) => { chainAsked.push(rpcMethod); if (height instanceof Error) throw height; return { block_height: height }; },
     });
     return answer;
   };
   assert.equal((await call({ pathname: "/api/operator/fastpay/other" })).handled, false);
   assert.equal((await call({ method: "POST", authorization: `Bearer ${token}` })).handled, false);
-  assert.equal((await call({ authorization: `Bearer ${token}`, useEnv: {} })).status, 409);
+  assert.equal((await call({ authorization: `Bearer ${token}`, useEnv: {} })).status, 401);
   for (const authorization of [undefined, "Bearer nope", `Bearer ${relay}`, `Basic ${token}`, `Bearer ${token}x`]) {
     assert.equal((await call({ authorization })).status, 401);
   }
   assert.equal(asked.length, 0);
+  assert.equal(chainAsked.length, 0);
+
+  // Without the chain's height nothing is given; an order not yet past its close stays on the server.
+  for (const height of [new Error("down"), 0, null, "x"]) {
+    const answer = await call({ authorization: `Bearer ${token}`, height });
+    assert.equal(answer.status, 503);
+    assert.equal(answer.body.orders, undefined);
+  }
+  assert.equal(asked.length, 0);
+  for (const height of [1, stored.signedOrder.order.recovery.expires_at_height, closesAt - 1]) {
+    const answer = await call({ authorization: `Bearer ${token}`, height });
+    assert.equal(answer.status, 200);
+    assert.deepEqual([answer.body.orders.length, answer.body.withheld], [0, 2]);
+  }
+  assert.deepEqual(chainAsked.filter((method) => method !== "status"), []);
 
   const ok = await call({ authorization: `Bearer ${token}` });
   assert.equal(ok.status, 200);
   assert.equal(ok.body.orders.length, 1);
+  assert.equal(ok.body.withheld, 1);
   const [entry] = ok.body.orders;
   assert.deepEqual(Object.keys(entry).sort(), ["order_hash", "payout_id", "recipient_account", "signed_order", "status", "updated_at"]);
   assert.deepEqual(Object.keys(entry.signed_order).sort(), ["order", "owner_pubkey_hex", "owner_signature_hex"]);

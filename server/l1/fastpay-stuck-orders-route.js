@@ -3,10 +3,13 @@
 //
 // It answers with the owner-signed order as the validators were given it, the payout it belongs to and the account it
 // pays: what the chain publishes for a payment once it is in a block. The encrypted reward envelope, its keys and
-// every other column stay in the database. Orders younger than ten minutes are left out, so nothing still in flight
-// leaves the server. The route changes nothing.
-import { createHmac, timingSafeEqual } from "node:crypto";
+// every other column stay in the database. An order leaves the server only once the chain's height shows it can no
+// longer be voted on or anchored: past the close of its recovery window. One still inside its window is a payment
+// anyone holding it could have the validators make. Without the chain's height nothing is given. A payout written
+// in the last ten minutes is left out as well: its worker may still be at it. The route changes nothing.
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { databaseEnabled } from "../db/pool.js";
+import { createFastPayL1RpcClient } from "./fastpay-rpc-client.js";
 import { PostgresFastPayPayoutStore } from "./fastpay-payout-postgres.js";
 import { safeText } from "./fastpay-order.js";
 import { wireSignedOrder } from "./fastpay-stuck-orders.js";
@@ -31,14 +34,16 @@ function bearerToken(header = "") {
 }
 
 function sameText(left, right) {
-  const a = Buffer.from(String(left));
-  const b = Buffer.from(String(right));
-  return a.length === b.length && timingSafeEqual(a, b);
+  const digest = (value) => createHash("sha256").update(String(value)).digest();
+  return timingSafeEqual(digest(left), digest(right));
 }
 
-export function stuckOrderEntry(payout = {}) {
+// Null unless the order is past the close of its recovery window at `height`.
+export function stuckOrderEntry(payout = {}, height = 0) {
   const signedOrder = payout.signedOrder;
   if (!signedOrder?.order || !signedOrder.owner_pubkey_hex || !signedOrder.owner_signature_hex) return null;
+  const closesAt = Number(signedOrder.order.recovery?.recovery_closes_at_height);
+  if (!Number.isSafeInteger(closesAt) || closesAt < 1 || !Number.isSafeInteger(height) || height < closesAt) return null;
   return {
     payout_id: payout.payoutId,
     status: payout.status,
@@ -49,15 +54,12 @@ export function stuckOrderEntry(payout = {}) {
   };
 }
 
-export async function handleFastPayStuckOrdersRoute({ json, req, res, url, env = process.env, store = null } = {}) {
+export async function handleFastPayStuckOrdersRoute({ json, req, res, url, env = process.env, store = null, rpc = null } = {}) {
   if (url.pathname !== FASTPAY_STUCK_ORDERS_PATH || req.method !== "GET") return false;
+  // A server with no operator secret answers as it does to a wrong bearer.
   const expected = fastPayOperatorToken(env);
-  if (!expected) {
-    json(res, 409, { ok: false, error: "fastpay_operator_not_configured" });
-    return true;
-  }
   const actual = bearerToken(req.headers?.authorization || "");
-  if (!actual || !sameText(actual, expected)) {
+  if (!expected || !actual || !sameText(actual, expected)) {
     json(res, 401, { ok: false, error: "fastpay_operator_unauthorized" });
     return true;
   }
@@ -66,7 +68,22 @@ export async function handleFastPayStuckOrdersRoute({ json, req, res, url, env =
     json(res, 503, { ok: false, error: "database_not_configured" });
     return true;
   }
+  const chain = rpc || createFastPayL1RpcClient(env);
+  let height = 0;
+  try {
+    const status = chain ? await chain("status", {}) : null;
+    height = Number(status?.block_height ?? status?.height);
+  } catch {
+    height = 0;
+  } finally {
+    if (!rpc) chain?.close?.();
+  }
+  if (!Number.isSafeInteger(height) || height < 1) {
+    json(res, 503, { ok: false, error: "fastpay_chain_height_unavailable" });
+    return true;
+  }
   const payouts = await source.listUnsettledOrders();
-  json(res, 200, { ok: true, orders: payouts.map(stuckOrderEntry).filter(Boolean) });
+  const orders = payouts.map((payout) => stuckOrderEntry(payout, height)).filter(Boolean);
+  json(res, 200, { ok: true, height, orders, withheld: payouts.length - orders.length });
   return true;
 }

@@ -212,13 +212,19 @@ export class PostgresFastPayPayoutStore {
   async listUnsettledOrders({ minAgeMs = 600_000, limit = 200 } = {}) {
     this.assertDatabaseReady();
     const res = await this.db.query(
-      `SELECT * FROM l1_fastpay_payouts
+      `SELECT payout_id, status, order_hash, updated_at, record_json->'signedOrder' AS signed_order,
+              record_json->>'recipientAccount' AS recipient_account
+         FROM l1_fastpay_payouts
         WHERE status IN ('order_persisted', 'submitting', 'submit_unknown')
           AND updated_at < now() - ($1::bigint * interval '1 millisecond')
         ORDER BY updated_at ASC LIMIT $2`,
       [clampMs(minAgeMs, 600_000, 0, 86_400_000), Math.min(Math.max(Number(limit) || 200, 1), 500)]
     );
-    return res.rows.map(rowToPayout);
+    return res.rows.map((row) => ({
+      payoutId: row.payout_id, status: row.status, orderHash: row.order_hash, signedOrder: row.signed_order,
+      recipientAccount: row.recipient_account || "",
+      updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at || ""),
+    }));
   }
 
   async getPayoutByOrderHash(orderHash) {
