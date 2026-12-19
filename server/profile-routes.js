@@ -1,6 +1,13 @@
 import { profileNftGenerateStart } from "./profile-nft-generation.js";
 import { profileNftMintStart } from "./profile-nft-mint.js";
-import { nftMigrationOpen, profileNftMigrate, publicNftMigration, refreshPendingNftMigrations } from "./profile-nft-migrate.js";
+import {
+  nftMigrationOpen,
+  nftMigrationTestnet1RelayPath,
+  profileNftMigrate,
+  publicNftMigration,
+  refreshPendingNftMigrations,
+} from "./profile-nft-migrate.js";
+import { getAccountNetworkMode } from "./l1/account-network-mode.js";
 import { listNftMigrationsForAccount } from "./repositories/profile-nft-migrations.js";
 import { buildDualChainProfileNftsView } from "./l1/dual-chain-nfts.js";
 import { createHash } from "node:crypto";
@@ -37,6 +44,14 @@ import {
 import { getLinkedWallet } from "./repositories/account-wallets.js";
 import { recordUserObservabilityEvent } from "./repositories/user-observability.js";
 import { evaluateExpertBadge } from "./expert-badge.js";
+
+// The account's network setting decides which NFT relay a new move uses. It is read only when the
+// postfiat-testnet-1 relay is configured. A failed read counts as the old chain: nothing new is
+// offered or started on the new relay.
+async function accountNetworkModeForNftMigration(accountId) {
+  if (!accountId || !nftMigrationTestnet1RelayPath(process.env)) return "";
+  return getAccountNetworkMode(accountId).catch(() => "");
+}
 
 const recommendedConnectionsPrompt = loadPrompt("profile/recommended_connections_v1.md");
 
@@ -804,13 +819,14 @@ export async function handleProfileRoute({ getState, json, readJson, req, res, s
     // What this account has moved, or is moving, to the new chain. A failure to read it must
     // not hide the gallery.
     const migrationRows = await listNftMigrationsForAccount(session.accountId).catch(() => []);
+    const movesOpen = nftMigrationOpen(process.env, { networkMode: await accountNetworkModeForNftMigration(session.accountId) });
     const migrationRecords = (await refreshPendingNftMigrations({ rows: migrationRows.slice(0, 60), nfts }).catch(() => migrationRows)).map(
       publicNftMigration
     );
     const dualChainView = buildDualChainProfileNftsView({
       // While new moves are closed the page must not offer one: the server would only refuse it. A move already
       // under way keeps its own status and is still shown.
-      legacyNfts: nfts.map((nft) => ({ ...nft, migrationAvailable: Boolean(nft.nftTokenId) && nftMigrationOpen() })),
+      legacyNfts: nfts.map((nft) => ({ ...nft, migrationAvailable: Boolean(nft.nftTokenId) && movesOpen })),
       migrationRecords,
       filter: url.searchParams.get("chain") || "all",
     });
@@ -884,6 +900,7 @@ export async function handleProfileRoute({ getState, json, readJson, req, res, s
       payload: migratePayload,
       session,
       linkedWalletAddress: linked?.status === "linked" ? linked.address || "" : "",
+      networkMode: await accountNetworkModeForNftMigration(session?.accountId),
     });
     if (session?.accountId) {
       await recordProfileObservabilityEvent({

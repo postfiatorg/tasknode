@@ -11,6 +11,7 @@ Usage:
   l1-nft-settle.py [--rpc-urls URL,...] issuer-nfts --issuer ADDR [--collection-id ID]
   l1-nft-settle.py [--rpc-urls URL,...] account-nfts --account ADDR
   l1-nft-settle.py [--rpc-urls URL,...] status
+  l1-nft-settle.py [--rpc-urls URL,...] submit-ready
 Prints one JSON object. Private backup seeds never leave this machine or appear in output.
 """
 from __future__ import annotations
@@ -265,9 +266,15 @@ def verify_option_d_account(
         raise SettleError("option_d_everyday_key_not_appointed: root_authority.epoch < 1")
     if key_epoch_override > 0 and epoch != key_epoch_override:
         raise SettleError(f"option_d_key_epoch_mismatch: on-chain {epoch} != configured {key_epoch_override}")
+    # Current answers list appointments in root_authority.epochs and carry the active key at the
+    # top of the account. Older answers named it on root_authority.
+    current = [
+        row for row in ((authority or {}).get("epochs") or [])
+        if isinstance(row, dict) and int(row.get("epoch") or 0) == epoch and row.get("superseded_at_height") is None
+    ]
     onchain_pub = str(
         (authority or {}).get("everyday_public_key_hex")
-        or (authority or {}).get("public_key_hex")
+        or (current[0].get("public_key_hex") if len(current) == 1 else "")
         or ""
     ).strip().lower()
     if expected_public_hex and onchain_pub and onchain_pub != expected_public_hex.lower():
@@ -362,7 +369,39 @@ def extract_explicit_receipt(tx_id: str, payload: Any) -> dict[str, Any] | None:
 
 def _is_unknown_method_error(response: dict[str, Any]) -> bool:
     err_text = json.dumps(response).lower()
-    return "unknown method" in err_text or "unsupported method" in err_text or "method_not_found" in err_text
+    return (
+        "unknown method" in err_text
+        or "unknown rpc method" in err_text
+        or "unsupported method" in err_text
+        or "method_not_found" in err_text
+        or _is_method_not_allowed_error(response)
+    )
+
+
+def _is_method_not_allowed_error(response: dict[str, Any]) -> bool:
+    error = response.get("error")
+    return isinstance(error, dict) and error.get("code") == "rpc_method_not_allowed"
+
+
+def submit_ready(rpc_urls: list[str], *, timeout: float = 30.0, bearer_token: str = "") -> dict[str, Any]:
+    """Ask, without submitting anything, whether the validator takes NFT transactions over RPC.
+
+    Each submit method is called with no transaction. A validator that serves the method answers
+    that the transaction is missing; one that does not answers that the method is not allowed or
+    not known. Any other answer counts as not ready.
+    """
+    if not rpc_urls:
+        raise SettleError("rpc_urls_required")
+    answers: dict[str, str] = {}
+    for method in (DEFAULT_SUBMIT_METHOD, FALLBACK_SUBMIT_METHOD):
+        response = rpc_call(rpc_urls[0], method, {}, timeout=timeout, bearer_token=bearer_token)
+        error = response.get("error")
+        text = json.dumps(error).lower() if error is not None else ""
+        if response.get("ok") is not True and ("signed_nft_transaction_json" in text or "signed-nft-transaction-json" in text):
+            return {"ok": True, "submit_method": method}
+        code = error.get("code") if isinstance(error, dict) else ""
+        answers[method] = str(code or text or "no_error_reported")[:80]
+    return {"ok": False, "error": "nft_submit_not_enabled_on_validators", "answers": answers}
 
 
 def submit(
@@ -482,6 +521,10 @@ def submit(
     if admit.get("ok") is not True and used_method == DEFAULT_SUBMIT_METHOD and _is_unknown_method_error(admit):
         used_method = FALLBACK_SUBMIT_METHOD
         admit = rpc_call(rpc_urls[0], used_method, params, timeout=max(timeout, 120.0), bearer_token=bearer_token)
+    if admit.get("ok") is not True and _is_method_not_allowed_error(admit):
+        # The validators answered, and their RPC does not take NFT transactions from outside.
+        # Nothing was submitted. This is a chain setting, not a fault in this request.
+        raise SettleError(f"nft_submit_not_enabled_on_validators:{used_method}")
     result = _unwrap_result(admit, used_method)
     tx_id = str(result.get("tx_id") or admit.get("tx_id") or "")
     if not tx_id:
@@ -625,6 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--account", required=True)
 
     sub.add_parser("status")
+    sub.add_parser("submit-ready")
     return parser
 
 
@@ -663,6 +707,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise SettleError("rpc_urls_required")
             params = {"issuer": args.issuer, **({"collection_id": args.collection_id} if args.collection_id else {})}
             out = rpc_call(rpc_urls[0], "issuer_nfts", params, timeout=args.timeout, bearer_token=args.rpc_token)
+        elif args.cmd == "submit-ready":
+            out = submit_ready(rpc_urls, timeout=args.timeout, bearer_token=args.rpc_token)
         elif args.cmd == "account-nfts":
             if not rpc_urls:
                 raise SettleError("rpc_urls_required")

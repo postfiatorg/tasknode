@@ -36,7 +36,7 @@ import { DEFAULT_L1_CHAIN_ID, DEFAULT_OFFICIAL_COLLECTION_ID, LEGACY_SOURCE_CHAI
 import { FileMigrationLedgerStore, createBurnFirstNftMigrator } from "./nft-burn-migrator.js";
 import { createNftMigrationRelay } from "./nft-migration-relay.js";
 import { createNftMigrationRelayServer } from "./nft-migration-relay-server.js";
-import { signerFromKeyFile } from "./nft-migration-transports.js";
+import { connectNftMigrationTransports, parseEverydayKeyFromAccountRpc, queryL1NftSubmitReady, signerFromKeyFile } from "./nft-migration-transports.js";
 import {
   OWNER_MAP_SCHEMA,
   POSTFIAT_TESTNET_1_CHAIN_ID,
@@ -289,6 +289,30 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
         }),
       }
     );
+
+    // While the validators do not take NFT transactions, a good claim is still refused at preflight,
+    // which is the last check before the owner destroys the old copy. Nothing is recorded for it.
+    const preflightBody = { entry: relayJobs[0].entry, newOwnerAccount: relayJobs[0].newOwnerAccount, claimEnvelopeBase64: relayJobs[0].claimEnvelopeBase64 };
+    let validatorsReady = false;
+    let readinessAsked = 0;
+    const gated = createNftMigrationRelay(
+      { chainId: POSTFIAT_TESTNET_1_CHAIN_ID, collectionId: DEFAULT_OFFICIAL_COLLECTION_ID, ledgerFile: path.join(tmpDir, "gated.json") },
+      {
+        issuer,
+        ledgerStore: new FileMigrationLedgerStore(path.join(tmpDir, "gated.json")),
+        resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed.publicKeyHex : ""),
+        checkSubmitReady: async () => { readinessAsked += 1; return validatorsReady ? { ok: true } : { ok: false, error: "nft_submit_not_enabled_on_validators" }; },
+        connect: async () => { throw new Error("not reached"); },
+      }
+    );
+    await assert.rejects(() => gated.preflight(preflightBody), /nft_submit_not_enabled_on_validators/);
+    assert.equal(gated.status({ nftokenId: TOKEN_A }).item, null);
+    // A bad claim is refused for its own reason before the validators are asked.
+    await assert.rejects(() => gated.preflight({ ...preflightBody, newOwnerAccount: optionDAddr("someone-else") }), /claim_envelope_invalid|claim_field_mismatch/);
+    assert.equal(readinessAsked, 1);
+    validatorsReady = true;
+    assert.equal((await gated.preflight(preflightBody)).verified, true);
+    assert.equal(gated.status({ nftokenId: TOKEN_A }).item.status, "claim_signed_and_pinned");
 
     // Relay rejects legacy 42-char pf<40-hex> account on postfiat-testnet-1.
     assert.throws(
@@ -736,6 +760,8 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
   // 2. Mock HTTP rpc-serve endpoint tests quoted dry-run, fallback submit + receipt verification, and rejected receipt fail-closed.
   let height = 50;
   let acceptReceipt = true;
+  let submitNotAllowed = false;
+  let currentAccountAnswer = null;
   const methodsSeen = [];
   const server = createServer((req, res) => {
     const chunks = [];
@@ -751,7 +777,11 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
         return reply({ ok: true, result: { block_height: height, block_tip_hash: "aa".repeat(48), state_root: "bb".repeat(48), genesis_hash: POSTFIAT_TESTNET_1_GENESIS_HASH } });
       }
       if (body.method === "account") {
+        if (currentAccountAnswer) return reply({ ok: true, result: currentAccountAnswer });
         return reply({ ok: true, result: { account: { address: issuerAccount, root_authority: { epoch: 1, everyday_public_key_hex: pubHex } } } });
+      }
+      if (submitNotAllowed && body.method.startsWith("mempool_submit_signed_nft_transaction")) {
+        return reply({ ok: false, result: null, error: { code: "rpc_method_not_allowed", message: `rpc method \`${body.method}\` is not enabled on the read-only remote server` } });
       }
       if (body.method === "nft_fee_quote") {
         return reply({
@@ -771,6 +801,9 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       }
       if (body.method === "mempool_submit_signed_nft_transaction_finality") {
         return reply({ ok: false, error: "unknown method" });
+      }
+      if (body.method === "mempool_submit_signed_nft_transaction" && !body.params.signed_nft_transaction_json) {
+        return reply({ ok: false, result: null, error: { code: "rpc_protocol_error", message: "missing or empty signed_nft_transaction_json" } });
       }
       if (body.method === "mempool_submit_signed_nft_transaction") {
         height += 1;
@@ -823,9 +856,96 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
     const rejOut = JSON.parse(rejectedErr.stdout);
     assert.equal(rejOut.ok, false);
     assert.match(rejOut.error, /nft_execution_rejected:serial_already_used/);
+
+    // Validators that serve a submit method say so without anything being submitted.
+    const heightBefore = height;
+    assert.deepEqual(await queryL1NftSubmitReady({ l1Tool: scriptPath, rpcUrls: [url] }), { ok: true, submitMethod: "mempool_submit_signed_nft_transaction" });
+    assert.equal(height, heightBefore);
+
+    // The account answer of the current chain: appointments in root_authority.epochs, active key at the top.
+    acceptReceipt = true;
+    const epochRow = { epoch: 1, everyday_scheme: "ML-DSA-87", guard: false, active_from_height: 3, superseded_at_height: null };
+    const currentShape = (key) => ({
+      address: issuerAccount, balance: 5, sequence: 0, public_key_hex: key,
+      root_authority: { epoch: 1, everyday_scheme: "ML-DSA-87", root_public_key_hex: "cd".repeat(8), epochs: [{ ...epochRow, public_key_hex: key }] },
+    });
+    currentAccountAnswer = currentShape(pubHex);
+    const quoted = await execFileAsync(
+      "python3",
+      [scriptPath, "--rpc-urls", url, "--signer-bin", mockSigner, "submit", "--dry-run", "--wallet-dir", walletDir, "--operation-json", opJson],
+      { encoding: "utf8" }
+    );
+    assert.equal(JSON.parse(quoted.stdout).key_epoch, 1);
+    // A different key appointed on chain is noticed in that shape too, before anything is signed.
+    currentAccountAnswer = currentShape("ee".repeat(2592));
+    const wrongKey = await execFileAsync(
+      "python3",
+      [scriptPath, "--rpc-urls", url, "--signer-bin", mockSigner, "submit", "--dry-run", "--wallet-dir", walletDir, "--operation-json", opJson],
+      { encoding: "utf8" }
+    ).then(() => null, (err) => err);
+    assert.ok(wrongKey, "a key mismatch must exit non-zero");
+    assert.match(JSON.parse(wrongKey.stdout).error, /option_d_everyday_pubkey_mismatch_with_onchain_authority/);
+    currentAccountAnswer = currentShape(pubHex);
+
+    // Validators that do not take NFT transactions over RPC: a plain named refusal, nothing submitted.
+    submitNotAllowed = true;
+    const refused = await execFileAsync(
+      "python3",
+      [scriptPath, "--rpc-urls", url, "--signer-bin", mockSigner, "submit", "--wallet-dir", walletDir, "--operation-json", opJson],
+      { encoding: "utf8" }
+    ).then(() => null, (err) => err);
+    assert.ok(refused, "a refused submit must exit non-zero");
+    assert.equal(JSON.parse(refused.stdout).error, "nft_submit_not_enabled_on_validators:mempool_submit_signed_nft_transaction");
+    const notReady = await execFileAsync("python3", [scriptPath, "--rpc-urls", url, "submit-ready"], { encoding: "utf8" }).then(() => null, (err) => err);
+    assert.equal(notReady?.code, 1);
+    assert.deepEqual(JSON.parse(notReady.stdout), {
+      ok: false, error: "nft_submit_not_enabled_on_validators",
+      answers: { mempool_submit_signed_nft_transaction_finality: "rpc_method_not_allowed", mempool_submit_signed_nft_transaction: "rpc_method_not_allowed" },
+    });
+    assert.deepEqual(await queryL1NftSubmitReady({ l1Tool: scriptPath, rpcUrls: [url] }), { ok: false, error: "nft_submit_not_enabled_on_validators" });
+    // The relay's transport reports that reason, not the command line it ran.
+    const pinataKeysFile = path.join(tmpDir, "pinata.keys");
+    writeFileSync(pinataKeysFile, "k:s");
+    const transports = await connectNftMigrationTransports({
+      pinataKeysFile, l1Tool: scriptPath, issuerWalletDir: walletDir, rpcUrls: [url], signerBin: mockSigner,
+    });
+    const mint = await transports.mintL1Nft(JSON.parse(opJson, (key, value) => (key === "serial" ? "10324154210382092850" : value)));
+    assert.equal(mint.ok, false);
+    assert.equal(mint.error, "l1_round_not_settled:nft_submit_not_enabled_on_validators:mempool_submit_signed_nft_transaction");
+    await transports.close();
   } finally {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("The everyday key is read from the account answer of the current chain and of earlier ones", () => {
+  const account = optionDAddr("resolver-owner");
+  const key = "ab".repeat(2592);
+  const row = { epoch: 2, everyday_scheme: "ML-DSA-87", guard: false, active_from_height: 9, superseded_at_height: null, public_key_hex: key };
+  const current = (over = {}, rootOver = {}) => ({
+    ok: true,
+    result: {
+      address: account, balance: 1, sequence: 0, public_key_hex: key,
+      root_authority: {
+        epoch: 2, everyday_scheme: "ML-DSA-87", root_public_key_hex: "cd".repeat(8),
+        epochs: [{ ...row, epoch: 1, superseded_at_height: 9, public_key_hex: "ee".repeat(2592) }, row], ...rootOver,
+      },
+      ...over,
+    },
+  });
+  assert.deepEqual(parseEverydayKeyFromAccountRpc(current(), account), { account, publicKeyHex: key, epoch: 2 });
+  // Earlier shape: the key named on root_authority, with or without an `account` wrapper.
+  assert.deepEqual(
+    parseEverydayKeyFromAccountRpc({ ok: true, result: { account: { address: account, root_authority: { epoch: 1, everyday_public_key_hex: key } } } }, account),
+    { account, publicKeyHex: key, epoch: 1 }
+  );
+  // No appointment, a superseded one, a key that is not the account's active key, another account: no key.
+  assert.equal(parseEverydayKeyFromAccountRpc(current({}, { epoch: 0 }), account), null);
+  assert.equal(parseEverydayKeyFromAccountRpc(current({}, { epochs: [{ ...row, superseded_at_height: 12 }] }), account), null);
+  assert.equal(parseEverydayKeyFromAccountRpc(current({ public_key_hex: "ee".repeat(2592) }), account), null);
+  assert.equal(parseEverydayKeyFromAccountRpc(current({}, { epochs: [] }), account), null);
+  assert.equal(parseEverydayKeyFromAccountRpc(current(), optionDAddr("someone-else")), null);
+  assert.equal(parseEverydayKeyFromAccountRpc({ ok: false, error: "x" }, account), null);
 });

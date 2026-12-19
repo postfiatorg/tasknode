@@ -17,6 +17,7 @@ import { RETIREMENT_MODE, computeMigratedSerial, decodeMigrationClaim } from './
 import {
   connectNftMigrationTransports,
   createL1EverydayKeyResolver,
+  queryL1NftSubmitReady,
   signerFromKeyFile,
 } from './nft-migration-transports.js';
 
@@ -42,11 +43,17 @@ export function nftMigrationRelaySettings(env = process.env) {
   };
 }
 
-// `connect`, `ledgerStore`, `issuer`, and `resolveEverydayKey` are injectable for tests.
+// `connect`, `ledgerStore`, `issuer`, `resolveEverydayKey` and `checkSubmitReady` are injectable for tests.
 export function createNftMigrationRelay(
   settings,
-  { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null, resolveEverydayKey = null, env = process.env } = {}
+  { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null, resolveEverydayKey = null, checkSubmitReady = null, env = process.env } = {}
 ) {
+  // With validator addresses configured, a claim is only called good while those validators take
+  // NFT transactions. Without them (the first relay's settings) nothing is asked, as before.
+  const submitReady = checkSubmitReady
+    || (Array.isArray(settings.rpcUrls) && settings.rpcUrls.length
+      ? () => queryL1NftSubmitReady({ l1Tool: settings.l1Tool, rpcUrls: settings.rpcUrls, chainId: settings.chainId })
+      : null);
   const store = ledgerStore || new FileMigrationLedgerStore(settings.ledgerFile);
   const signer = issuer || signerFromKeyFile(settings.issuerKeyFile, { account: settings.issuerAccount || '' });
   const defaultResolveEverydayKey = resolveEverydayKey || createL1EverydayKeyResolver({ rpcUrls: settings.rpcUrls || [], env });
@@ -107,6 +114,10 @@ export function createNftMigrationRelay(
       : Number(claim.retirementMode) !== RETIREMENT_MODE.BURN_FIRST ? 'retirement_mode'
       : '';
     if (mismatch) throw Error(`claim_field_mismatch:${mismatch}`);
+    if (submitReady) {
+      const ready = await submitReady();
+      if (ready?.ok !== true) throw Error(text(ready?.error || 'nft_submit_not_enabled_on_validators', 80));
+    }
     const cid = computeRawCidV1(parsed.claim);
     const claimHashHex = sha256Bytes(parsed.claim).toString('hex');
     const existing = store.getItem(parsed.nftokenId);

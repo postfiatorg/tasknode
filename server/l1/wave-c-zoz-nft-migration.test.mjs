@@ -253,6 +253,9 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
         key_epoch: 1,
       })
     );
+    // Stands in for scripts/l1-nft-settle.py: these validators take NFT transactions.
+    const readyTool = path.join(tmpDir, "ready-tool.sh");
+    writeFileSync(readyTool, '#!/bin/sh\necho \'{"ok": true, "submit_method": "mempool_submit_signed_nft_transaction_finality"}\'\n', { mode: 0o755 });
     const relayToken = "r".repeat(40);
     const relayEnv = {
       L1_RELAY_TOKEN: relayToken,
@@ -260,7 +263,7 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
       NFT_MIGRATION_ISSUER_KEY_FILE: issuerKeyFile,
       NFT_MIGRATION_ISSUER_WALLET_DIR: tmpDir,
       NFT_MIGRATION_LEDGER_FILE: path.join(tmpDir, "relay-ledger.json"),
-      NFT_MIGRATION_L1_TOOL: "/bin/true",
+      NFT_MIGRATION_L1_TOOL: readyTool,
       NFT_MIGRATION_OLD_CHAIN_WSS: "wss://old.example",
       NFT_MIGRATION_PINATA_KEYS_FILE: issuerKeyFile,
       NFT_MIGRATION_L1_RPC_URLS: rpcUrl,

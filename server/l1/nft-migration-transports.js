@@ -13,6 +13,7 @@ import {
   isHexString,
   isOptionDAddress,
 } from "./message-protocol.js";
+import { appointedEverydayKey } from "../../shared/l1-everyday-key.js";
 import { localRpc, readRpc } from "./read-rpc.js";
 
 const run = promisify(execFile);
@@ -99,10 +100,11 @@ export function parseEverydayKeyFromAccountRpc(raw, expectedAccount = "") {
   const rootAuth = acct.root_authority && typeof acct.root_authority === "object" ? acct.root_authority : null;
   if (!rootAuth) return null;
   const epoch = Number(rootAuth.epoch ?? 0);
-  const publicKeyHex = String(
-    rootAuth.everyday_public_key_hex || rootAuth.everydayPubkeyHex || rootAuth.public_key_hex || ""
-  ).trim().toLowerCase();
   if (!Number.isInteger(epoch) || epoch < 1) return null;
+  // The chain now lists appointments in root_authority.epochs and carries the active key at the
+  // top of the account; older answers named it on root_authority. The shared reader accepts both
+  // and refuses a superseded or inconsistent appointment.
+  const publicKeyHex = appointedEverydayKey(acct);
   if (publicKeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2 || !isHexString(publicKeyHex)) return null;
   return {
     account: returnedAddress || normalizedExpected,
@@ -185,6 +187,28 @@ export function createL1EverydayKeyResolver({
   };
 }
 
+// Asks the validators, without submitting anything, whether they take NFT transactions over RPC.
+// The relay asks this before it tells anyone a claim is good, because the next thing the owner
+// does is destroy the old copy: a chain that cannot mint must stop the move before that.
+export async function queryL1NftSubmitReady({ l1Tool, rpcUrls = [], chainId = "", timeoutMs = 45_000 } = {}) {
+  const flags = [
+    ...(chainId ? ["--chain-id", String(chainId)] : []),
+    ...(Array.isArray(rpcUrls) && rpcUrls.length ? ["--rpc-urls", rpcUrls.join(",")] : []),
+  ];
+  let stdout = "";
+  try {
+    ({ stdout } = await run(l1Tool, [...flags, "submit-ready"], { maxBuffer: 1024 * 1024, timeout: timeoutMs }));
+  } catch (error) {
+    stdout = String(error?.stdout || "");
+  }
+  try {
+    const out = JSON.parse(stdout);
+    return out?.ok === true ? { ok: true, submitMethod: String(out.submit_method || "") } : { ok: false, error: String(out?.error || "l1_nft_submit_ready_unknown").slice(0, 80) };
+  } catch {
+    return { ok: false, error: "l1_nft_submit_ready_unknown" };
+  }
+}
+
 // `l1Tool` is the path of l1-nft-settle.py; `issuerWalletDir` holds the migration issuer's wallet.
 export async function connectNftMigrationTransports({
   oldChainWss = "",
@@ -206,10 +230,20 @@ export async function connectNftMigrationTransports({
     ...(chainId ? ["--chain-id", String(chainId)] : []),
     ...(genesisHash ? ["--genesis-hash", String(genesisHash)] : []),
     ...(Array.isArray(rpcUrls) && rpcUrls.length ? ["--rpc-urls", rpcUrls.join(",")] : []),
+    // A tool-wide flag: it has to come before the sub-command.
+    ...(signerBin ? ["--signer-bin", String(signerBin)] : []),
   ];
   const tool = async (args) => {
     const started = Date.now();
-    const { stdout } = await run(l1Tool, [...baseToolFlags, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 });
+    let stdout = "";
+    try {
+      ({ stdout } = await run(l1Tool, [...baseToolFlags, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 }));
+    } catch (error) {
+      // The tool prints one JSON object and exits non-zero when it refuses. Keep that answer:
+      // the bare exec error carries the command line (local paths) and hides the reason.
+      stdout = String(error?.stdout || "");
+      if (!stdout.trim().startsWith("{")) throw new Error(`l1_nft_tool_failed:${args[0]}:${String(error?.code ?? "no_answer")}`);
+    }
     const out = JSON.parse(stdout);
     // One line per call, so a slow move can be explained from the log. No secrets pass through here.
     console.error(`nft-l1-tool ${args[0]} ${Date.now() - started}ms${out.timings ? ` ${JSON.stringify(out.timings)}` : ""}`);
@@ -308,7 +342,6 @@ export async function connectNftMigrationTransports({
       "submit",
       "--wallet-dir", issuerWalletDir,
       "--operation-json", operation,
-      ...(signerBin ? ["--signer-bin", signerBin] : []),
       ...(keyEpoch > 0 ? ["--key-epoch", String(keyEpoch)] : []),
     ];
     const out = await tool(submitArgs);
