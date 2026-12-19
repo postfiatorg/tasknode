@@ -66,22 +66,9 @@ export function createNftMigrationRelay(
   const lastError = new Map();
   let chain = Promise.resolve();
 
-  // Looks on the old chain for the owner's burn of this NFT carrying this claim. Returns the proof,
-  // or null when the chain was read and holds none. Throws if the old chain cannot be read: not
-  // knowing is not the same as "no burn".
-  async function findBurnForClaim({ nftokenId, oldOwner, claimHashHex }) {
-    const t = await connect({
-      oldChainWss: settings.oldChainWss, pinataKeysFile: settings.pinataKeysFile,
-      l1Tool: settings.l1Tool, issuerWalletDir: settings.issuerWalletDir,
-      rpcUrls: settings.rpcUrls || [], chainId: settings.chainId, env,
-    });
-    try {
-      if (typeof t.findOldChainBurn !== 'function') throw Error('old_chain_burn_lookup_required');
-      return (await t.findOldChainBurn({ nftokenId, oldOwner, expectedOldOwner: oldOwner, claimHashHex, expectedClaimHashHex: claimHashHex })) || null;
-    } finally {
-      await t.close();
-    }
-  }
+  // Nothing has been found burned, or done after a burn, for the claim this record holds.
+  const unburned = (item) => item.burnValidated !== true && !item.metadataCid && !item.mintTxHash
+    && ['claim_signed_and_pinned', 'burn_submitted'].includes(item.status);
 
   function parseClaimRequest(body, { requireBurnTxHash = true } = {}) {
     const entry = body?.entry || {};
@@ -153,45 +140,23 @@ export function createNftMigrationRelay(
       const sameClaim = String(existing.claimHashHex).toLowerCase() === claimHashHex
         && (!existing.newOwnerAccount || existing.newOwnerAccount === parsed.newOwnerAccount);
       if (!sameClaim) {
-        // A different claim is already recorded for this NFT. It gives way only if it is still a
-        // bare reservation (nothing was ever reported or found burned for it) AND the old chain
-        // shows no burn carrying it. Then the owner never destroyed anything for the earlier claim
-        // (their pin failed, or they changed key), and the new claim takes its place. The earlier
-        // one is kept in the record. In every other case the earlier claim stands.
-        const bare = existing.status === 'claim_signed_and_pinned' && !existing.burnTxHash && existing.burnValidated !== true
-          && !existing.metadataCid && !existing.mintTxHash;
-        if (!bare || !existing.oldOwner) throw Error('preflight_claim_conflict');
-        // If the old chain cannot be read, it is not known that nothing was burned: the earlier claim stands.
-        const burnedForEarlier = await findBurnForClaim({
-          nftokenId: parsed.nftokenId, oldOwner: existing.oldOwner, claimHashHex: String(existing.claimHashHex).toLowerCase(),
-        }).catch(() => undefined);
-        if (burnedForEarlier !== null) throw Error('preflight_claim_conflict');
-        const latest = store.getItem(parsed.nftokenId);
-        if (!latest || latest.status !== 'claim_signed_and_pinned' || latest.burnTxHash || latest.claimHashHex !== existing.claimHashHex || running.has(parsed.nftokenId)) {
-          throw Error('preflight_claim_conflict');
-        }
-        const replaced = [...(Array.isArray(latest.replacedClaims) ? latest.replacedClaims : []), {
-          claimHashHex: latest.claimHashHex, claimCid: latest.claimCid || '', claimEnvelopeBase64: latest.claimEnvelopeBase64 || '',
-          newOwnerAccount: latest.newOwnerAccount || '', replacedAt: new Date().toISOString(),
-        }].slice(-8);
-        store.saveItem(parsed.nftokenId, {
-          sourceChain: LEGACY_SOURCE_CHAIN,
-          oldOwner: parsed.entry.oldOwner || latest.oldOwner || '',
-          newOwnerAccount: parsed.newOwnerAccount,
-          targetChainId: settings.chainId,
-          targetCollectionId: settings.collectionId,
-          migrationIssuerAccount: signer.account,
-          migratedSerial: expectedSerial.toString(),
-          status: 'claim_signed_and_pinned',
-          claimCid: cid.multibaseCid,
-          claimCidBinHex: cid.cidBinHex,
-          claimByteLength: cid.byteLength,
-          claimHashHex,
-          claimEnvelopeBase64: parsed.claim.toString('base64'),
-          preflightVerifiedAt: new Date().toISOString(),
-          replacedClaims: replaced,
+        // A different claim is already recorded for this NFT. Preflight never displaces it: a
+        // burn for it may be on its way. If nothing has been found burned for it yet, this claim
+        // is checked and kept beside it as a candidate, and the answer is yes; whichever claim
+        // the owner's burn actually carries is the one that gets minted (see runJob). Once a burn
+        // or anything later is recorded for the earlier claim, a different claim is refused.
+        if (!unburned(existing)) throw Error('preflight_claim_conflict');
+        const candidates = (Array.isArray(existing.candidateClaims) ? existing.candidateClaims : [])
+          .filter((c) => c?.claimHashHex !== claimHashHex);
+        candidates.push({
+          claimHashHex, claimCid: cid.multibaseCid, claimEnvelopeBase64: parsed.claim.toString('base64'),
+          newOwnerAccount: parsed.newOwnerAccount, preflightVerifiedAt: new Date().toISOString(),
         });
-        existing = store.getItem(parsed.nftokenId);
+        store.saveItem(parsed.nftokenId, { ...store.getItem(parsed.nftokenId), candidateClaims: candidates.slice(-8) });
+        return {
+          nftokenId: parsed.nftokenId, newOwnerAccount: parsed.newOwnerAccount, claimCid: cid.multibaseCid, claimHashHex,
+          verified: true, issuer: signer.account, chainId: settings.chainId, collectionId: settings.collectionId,
+        };
       }
     }
     if (!existing) {
@@ -247,6 +212,37 @@ export function createNftMigrationRelay(
       rpcUrls: settings.rpcUrls || [], chainId: settings.chainId, env,
     });
     try {
+      // The record may hold a different claim for this NFT than the one this job carries (the
+      // owner signed again before burning). The claim that counts is the one the owner's burn
+      // carries. If the old chain shows this job's burn, by its hash, with this job's claim in the
+      // memo, and nothing was found burned for the recorded claim, the record is handed over to
+      // this job's claim; the migrator then checks that claim in full before using it. The
+      // recorded claim is kept. Otherwise the record stands and the migrator proceeds with it.
+      const jobClaimHash = sha256Bytes(job.claim).toString('hex');
+      const recorded = store.getItem(job.nftokenId);
+      if (recorded?.claimHashHex && String(recorded.claimHashHex).toLowerCase() !== jobClaimHash && unburned(recorded)) {
+        const proof = typeof t.verifyOldChainBurn === 'function'
+          ? await t.verifyOldChainBurn({ nftokenId: job.nftokenId, oldOwner: job.entry.oldOwner, claimHashHex: jobClaimHash, txHash: job.burnTxHash })
+          : null;
+        if (
+          proof?.validated === true && String(proof.claimHashHex || '').toLowerCase() === jobClaimHash
+          && String(proof.nftokenId || '').toUpperCase() === job.nftokenId && proof.account === job.entry.oldOwner
+        ) {
+          const { claimCid, claimHashHex, claimEnvelopeBase64 } = recorded;
+          // The ledger store merges, so the earlier claim's fields are blanked, not omitted.
+          store.saveItem(job.nftokenId, {
+            claimCid: '', claimCidBinHex: '', claimByteLength: 0, claimHashHex: '', claimEnvelopeBase64: '',
+            burnTxHash: '', burnLedgerIndex: 0,
+            newOwnerAccount: job.newOwnerAccount,
+            status: 'claim_replaced_by_burned_claim',
+            candidateClaims: (Array.isArray(recorded.candidateClaims) ? recorded.candidateClaims : []).filter((c) => c?.claimHashHex !== jobClaimHash),
+            replacedClaims: [...(Array.isArray(recorded.replacedClaims) ? recorded.replacedClaims : []), {
+              claimHashHex, claimCid: claimCid || '', claimEnvelopeBase64: claimEnvelopeBase64 || '',
+              newOwnerAccount: recorded.newOwnerAccount || '', replacedAt: new Date().toISOString(),
+            }].slice(-8),
+          });
+        }
+      }
       const migrator = createBurnFirstNftMigrator({
         allowlist: { sourceChain: LEGACY_SOURCE_CHAIN, targetChainId: settings.chainId, targetCollectionId: settings.collectionId,
           migrationIssuerAccount: signer.account, cutoffLedgerIndex: 0, entries: [job.entry] },

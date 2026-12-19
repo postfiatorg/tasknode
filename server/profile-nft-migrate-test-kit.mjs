@@ -19,6 +19,15 @@ export function migrationStore(rows = new Map()) {
       rows.set(id, next);
       return { ...next };
     },
+    // casNftMigration: the updated row, or null when this call wrote nothing.
+    cas: async (id, patch, onlyIf) => {
+      const current = rows.get(id);
+      if (!current) return null;
+      if (!Object.entries(onlyIf).every(([key, value]) => String(current[key] ?? "") === String(value ?? ""))) return null;
+      const next = { ...current, ...patch, updated_at: "now" };
+      rows.set(id, next);
+      return { ...next };
+    },
   };
 }
 

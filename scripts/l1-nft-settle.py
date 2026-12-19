@@ -268,12 +268,18 @@ def appointed_everyday_key(acct: Any) -> str:
     def lower_hex(value: Any) -> str:
         return str(value or "").strip().lower()
 
-    named = lower_hex(
-        root.get("everyday_public_key_hex")
-        or root.get("everydayPubkeyHex")
-        or acct.get("everyday_public_key_hex")
-        or acct.get("everydayPubkeyHex")
-    )
+    # Every place the answer names the key must name the same one.
+    names = {
+        lower_hex(value)
+        for value in (
+            root.get("everyday_public_key_hex"), root.get("everydayPubkeyHex"),
+            acct.get("everyday_public_key_hex"), acct.get("everydayPubkeyHex"),
+        )
+        if lower_hex(value)
+    }
+    if len(names) > 1:
+        return ""
+    named = names.pop() if names else ""
     if "epochs" not in root:
         return named or lower_hex(root.get("public_key_hex"))
     epochs = root.get("epochs")
@@ -307,8 +313,11 @@ def verify_option_d_account(
     resp = rpc_call(rpc_url, "account", {"address": source}, timeout=timeout, bearer_token=bearer_token)
     result = _unwrap_result(resp, "account")
     acct = result.get("account") if isinstance(result.get("account"), dict) else result
-    answered_for = str(acct.get("address") or acct.get("account_address") or "").strip().lower() if isinstance(acct, dict) else ""
-    if answered_for != source.lower():
+    # Every address the answer carries must be the issuer's, and there must be at least one.
+    answered_for = {
+        str(acct.get(key)).strip().lower() for key in ("address", "account_address") if acct.get(key)
+    } if isinstance(acct, dict) else set()
+    if answered_for != {source.lower()}:
         raise SettleError("option_d_account_answer_is_for_another_account")
     authority = acct.get("root_authority") if isinstance(acct, dict) else None
     raw_epoch = (authority or {}).get("epoch")
@@ -431,21 +440,21 @@ def _admitted_but_not_final_tx_id(response: Any) -> str:
     return tx_id if len(tx_id) == 96 and all(ch in "0123456789abcdef" for ch in tx_id) else ""
 
 
-def _is_method_unavailable(response: Any) -> bool:
-    """The validator says, as an explicit failure, that it does not have or does not serve the method.
+def _is_method_unavailable(method: str, response: Any) -> bool:
+    """The validator says, as an explicit failure, that it does not have or does not serve `method`.
 
     Used both to decide whether a submit falls back to the plain method and whether the readiness
-    probe looks at the plain method, so the two cannot disagree. Only the failure itself is read:
-    a code, the chain's own "unknown rpc method" message, or the bare strings older servers sent.
+    probe looks at the plain method, so the two cannot disagree. Only these exact answers count:
+    the code rpc_method_not_allowed; the chain's own message naming this very method; or the bare
+    strings older servers sent. A failure about anything else is not "no such method".
     """
     if not isinstance(response, dict) or response.get("ok") is not False:
         return False
     error = response.get("error")
     if isinstance(error, dict):
-        message = error.get("message")
-        return error.get("code") == "rpc_method_not_allowed" or (
-            isinstance(message, str) and message.startswith("unknown rpc method `")
-        )
+        if error.get("code") == "rpc_method_not_allowed":
+            return True
+        return error.get("code") == "rpc_error" and error.get("message") == f"unknown rpc method `{method}`"
     return isinstance(error, str) and error in ("unknown method", "unsupported method", "method_not_found")
 
 
@@ -490,7 +499,7 @@ def choose_submit_method(rpc_url: str, *, timeout: float = 30.0, bearer_token: s
     answers[DEFAULT_SUBMIT_METHOD] = _answer_label(first)
     if _serves_submit_method(DEFAULT_SUBMIT_METHOD, first):
         return DEFAULT_SUBMIT_METHOD, answers
-    if not _is_method_unavailable(first):
+    if not _is_method_unavailable(DEFAULT_SUBMIT_METHOD, first):
         return "", answers
     second = rpc_call(rpc_url, FALLBACK_SUBMIT_METHOD, {}, timeout=timeout, bearer_token=bearer_token)
     answers[FALLBACK_SUBMIT_METHOD] = _answer_label(second)
@@ -706,7 +715,7 @@ def submit(
     params = {"signed_nft_transaction_json": json.dumps(signed, separators=(",", ":"))}
     used_method = submit_method
     admit = rpc_call(rpc_urls[0], used_method, params, timeout=max(timeout, 120.0), bearer_token=bearer_token)
-    if used_method == DEFAULT_SUBMIT_METHOD and _is_method_unavailable(admit):
+    if used_method == DEFAULT_SUBMIT_METHOD and _is_method_unavailable(used_method, admit):
         used_method = FALLBACK_SUBMIT_METHOD
         admit = rpc_call(rpc_urls[0], used_method, params, timeout=max(timeout, 120.0), bearer_token=bearer_token)
     if _is_method_not_allowed_error(admit):

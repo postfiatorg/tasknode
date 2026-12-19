@@ -337,9 +337,15 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
         claimEnvelopeBase64: signedConflict.rawEnvelopeBytes.toString("base64"),
       }),
     });
-    assert.equal(preflightConflict.status, 400);
+    // While nothing has been burned for the first claim, a second valid claim is checked and kept
+    // beside it; it never displaces the first, which a burn may already be on its way for.
+    assert.equal(preflightConflict.status, 200);
     const conflictBody = await preflightConflict.json();
-    assert.match(conflictBody.reason, /preflight_claim_conflict/);
+    assert.equal(conflictBody.verified, true);
+    assert.equal(conflictBody.claimHashHex, signedConflict.claimHashHex);
+    const recordedAfter = new FileMigrationLedgerStore(relayEnv.NFT_MIGRATION_LEDGER_FILE).getItem(TOKEN_C);
+    assert.equal(recordedAfter.claimHashHex, signedClaim.claimHashHex, "the first claim is still the recorded one");
+    assert.deepEqual(recordedAfter.candidateClaims.map((c) => c.claimHashHex), [signedConflict.claimHashHex]);
 
     // Unappointed key fails /nft/preflight closed with 400
     rpcAccounts.delete(ownerAccount);

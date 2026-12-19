@@ -19,7 +19,7 @@ import { DEFAULT_L1_CHAIN_ID, LEGACY_SOURCE_CHAIN } from "./l1/nft-inventory.js"
 import { CLAIM_MEMO_TYPE_HEX, createL1EverydayKeyResolver } from "./l1/nft-migration-transports.js";
 import { relaySettings } from "./l1/release-config.js";
 import { preparePftNftBurnTransaction, signedPftTransactionHash, submitSignedPftNftBurnTransaction } from "./pftl-submit.js";
-import { getNftMigration, saveNftMigration } from "./repositories/profile-nft-migrations.js";
+import { casNftMigration, getNftMigration, saveNftMigration } from "./repositories/profile-nft-migrations.js";
 import { getProfileNft } from "./repositories/profile-nfts.js";
 
 const HEX = "0123456789abcdefABCDEF";
@@ -126,7 +126,9 @@ export function publicNftMigration(row) {
     claimCid: row.claim_cid,
     burnTxHash: row.burn_tx_hash,
     burnLedgerIndex: Number(row.burn_ledger_index || 0),
-    burnValidated: Boolean(row.burn_tx_hash) && ["minting", "minted"].includes(row.status),
+    // Validated means seen in a validated ledger: by this server (it has the ledger index) or by
+    // the relay (it minted). A burn that was only sent is not reported as validated.
+    burnValidated: Boolean(row.burn_tx_hash) && (Number(row.burn_ledger_index || 0) > 0 || row.status === "minted"),
     metadataUri: row.metadata_uri,
     metadataHash: row.metadata_hash,
     mintTxHash: row.mint_tx_hash,
@@ -258,7 +260,7 @@ async function refreshFromRelay({ nft, row, env, fetchImpl, store }) {
     ) {
       throw fail("nft_migration_relay_mismatch", 503);
     }
-    return store.save(row.nftoken_id, {
+    const finished = await store.cas(row.nftoken_id, {
       status: "minted",
       burn_ledger_index: Number(item.burnLedgerIndex || row.burn_ledger_index || 0),
       metadata_uri: item.metadataUri || "",
@@ -268,16 +270,20 @@ async function refreshFromRelay({ nft, row, env, fetchImpl, store }) {
       // The target signed in the claim is never replaced by a different one.
       target_nft_id: row.target_nft_id || item.targetNftId || "",
       last_error: "",
-    });
+    }, { claim_hash_hex: row.claim_hash_hex || "" });
+    return finished || (await store.get(row.nftoken_id)) || row;
   }
-  // A refresh that started earlier must not turn a finished move back into a pending one.
-  const unlessMinted = { unlessStatus: ["minted"] };
+  // Every other write applies only to the row as it was read: same status, claim and burn attempt.
+  // A refresh that comes back late (after the move finished, or after a refused first burn put the
+  // claim back) then writes nothing and reports the row as it now stands.
+  const asRead = { status: row.status, claim_hash_hex: row.claim_hash_hex || "", burn_tx_hash: row.burn_tx_hash || "" };
+  const writeIfUnchanged = async (patch) => (await store.cas(row.nftoken_id, patch, asRead)) || (await store.get(row.nftoken_id)) || row;
   if (!relay.running) {
     // Not finished and not running: (re)start it. The relay never mints the same NFT twice.
     await relayCall(env, "/migrate", relayJob(nft, row), fetchImpl, relayPath);
-    return store.save(row.nftoken_id, { status: "minting", last_error: relay.error || "" }, unlessMinted);
+    return writeIfUnchanged({ status: "minting", last_error: relay.error || "" });
   }
-  return row.status === "minting" ? row : store.save(row.nftoken_id, { status: "minting" }, unlessMinted);
+  return row.status === "minting" ? row : writeIfUnchanged({ status: "minting" });
 }
 
 // The gallery calls this when it loads, so a move whose window was closed still gets recorded
@@ -287,7 +293,7 @@ export async function refreshPendingNftMigrations({
   nfts = [],
   env = process.env,
   fetchImpl = fetch,
-  store = { get: getNftMigration, save: saveNftMigration },
+  store = { get: getNftMigration, save: saveNftMigration, cas: casNftMigration },
 } = {}) {
   const byId = new Map(nfts.map((nft) => [nft.id, nft]));
   return Promise.all(
@@ -324,7 +330,7 @@ export async function profileNftMigrate({
   loadNft = getProfileNft,
   resolveEverydayKey = null,
   networkMode = "",
-  store = { get: getNftMigration, save: saveNftMigration },
+  store = { get: getNftMigration, save: saveNftMigration, cas: casNftMigration },
 } = {}) {
   const activeResolveEverydayKey =
     typeof resolveEverydayKey === "function"
@@ -590,19 +596,27 @@ export async function profileNftMigrate({
         burnTxHash = "";
       }
       if (burnTxHash.length !== 64 || !isHex(burnTxHash)) throw fail("signed_transaction_blob_invalid");
-      // The move is recorded as owed BEFORE the burn is sent, with the hash the burn will have, in
-      // one write that applies only if the claim is still the one checked above. From here the
-      // claim cannot be replaced, and if this process stops after the burn reaches the old chain
-      // the record already says so: the relay finds the burn by that hash, or by the claim in its memo.
-      const statusBefore = row.status;
-      const reserved = await store.save(
-        tokenId,
-        { status: "burn_submitted", burn_tx_hash: burnTxHash, burn_ledger_index: 0, last_error: "" },
-        { onlyIf: { status: statusBefore, claim_hash_hex: row.claim_hash_hex, claim_envelope_b64: row.claim_envelope_b64 } }
-      );
-      if (!reserved || reserved.status !== "burn_submitted" || reserved.burn_tx_hash !== burnTxHash || reserved.claim_hash_hex !== row.claim_hash_hex) {
-        throw fail("profile_nft_migration_wrong_step", 409);
-      }
+      // The move is recorded as owed BEFORE the burn is sent, in one compare-and-set that says
+      // whether THIS request made the change. Only the request that made it goes on to send.
+      //   first attempt: from claim_signed with no burn recorded, to burn_submitted with the hash
+      //     this burn will have. From here the claim cannot be replaced, and if the process stops
+      //     after the burn reaches the old chain the record already says so.
+      //   repeat: the row is already owed and keeps the first attempt's hash (that burn may still
+      //     land; the relay looks for either by the claim in the memo). The compare-and-set only
+      //     takes the turn: it fails if another repeat got in first or the burn has been seen.
+      const first = row.status === "claim_signed";
+      const reserved = first
+        ? await store.cas(
+          tokenId,
+          { status: "burn_submitted", burn_tx_hash: burnTxHash, burn_ledger_index: 0, last_error: "" },
+          { status: "claim_signed", claim_hash_hex: row.claim_hash_hex, claim_envelope_b64: row.claim_envelope_b64, burn_tx_hash: row.burn_tx_hash || "" }
+        )
+        : await store.cas(
+          tokenId,
+          { last_error: `burn_repeat_sent:${burnTxHash}` },
+          { status: row.status, claim_hash_hex: row.claim_hash_hex, burn_tx_hash: row.burn_tx_hash || "", burn_ledger_index: 0, last_error: row.last_error || "" }
+        );
+      if (!reserved) throw fail("profile_nft_migration_wrong_step", 409);
       row = reserved;
       let submitted;
       try {
@@ -614,31 +628,34 @@ export async function profileNftMigrate({
           env,
         });
       } catch (error) {
-        if (statusBefore === "claim_signed" && error?.status === 400) {
-          // Refused before it was sent, or included in a validated ledger with a failure code:
-          // this first burn did not destroy the NFT and cannot later. The claim is open again.
-          await store.save(
+        const message = String(error?.message || error).slice(0, 300);
+        if (first && error?.status === 400) {
+          // Refused before it was sent, or in a validated ledger with a failure code: this first
+          // burn did not destroy the NFT and cannot later, so the claim is open again. The release
+          // applies only to this request's own reservation, untouched since. If a refresh has
+          // already moved the row on, it stays owed; the relay will report no burn and the same
+          // claim's burn can be taken again.
+          await store.cas(
             tokenId,
             { status: "claim_signed", burn_tx_hash: "", last_error: "" },
-            { onlyIf: { status: "burn_submitted", burn_tx_hash: burnTxHash } }
+            { status: "burn_submitted", claim_hash_hex: row.claim_hash_hex, burn_tx_hash: burnTxHash, burn_ledger_index: 0, last_error: "" }
           );
         } else {
-          // Not known (connection lost, timed out), or a repeat of an earlier attempt that may have
-          // landed: the move stays owed. The relay decides from the old chain itself.
-          await store.save(tokenId, { last_error: String(error?.message || error).slice(0, 300) }, { unlessStatus: ["minted"] }).catch(() => null);
+          // Not known (connection lost, timed out), or a repeat: the move stays owed and the
+          // relay decides from the old chain itself.
+          await store.cas(tokenId, { last_error: message }, { status: row.status, claim_hash_hex: row.claim_hash_hex, burn_ledger_index: 0, last_error: row.last_error || "" }).catch(() => null);
         }
         throw error;
       }
-      row = await store.save(
+      // Seen validated: record the ledger index (and this burn's hash) on this claim's row.
+      row = (await store.cas(
         tokenId,
-        {
-          burn_tx_hash: String(submitted.txHash || burnTxHash).toUpperCase(),
-          burn_ledger_index: Number(submitted.ledgerIndex || 0),
-        },
-        { unlessStatus: ["minted"] }
-      );
+        { burn_tx_hash: String(submitted.txHash || burnTxHash).toUpperCase(), burn_ledger_index: Number(submitted.ledgerIndex || 0), last_error: "" },
+        { claim_hash_hex: row.claim_hash_hex, burn_ledger_index: 0 }
+      )) || (await store.get(tokenId)) || row;
       row = await refreshFromRelay({ nft, row, env, fetchImpl, store }).catch(async (error) =>
-        store.save(tokenId, { last_error: String(error?.message || error).slice(0, 300) }, { unlessStatus: ["minted"] })
+        (await store.cas(tokenId, { last_error: String(error?.message || error).slice(0, 300) }, { status: row.status, claim_hash_hex: row.claim_hash_hex, burn_tx_hash: row.burn_tx_hash || "" }))
+          || (await store.get(tokenId)) || row
       );
       return { status: 200, body: { ok: true, phase: row.status, migration: publicNftMigration(row) } };
     }

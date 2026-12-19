@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { TEST_BURN_TX_HASH, migrationStore, testBurnHash } from "./profile-nft-migrate-test-kit.mjs";
 import assert from "node:assert/strict";
 import {
-  nftMigrationOpen, nftMigrationRelayPath, nftMigrationRouting, nftMigrationTestnet1RelayPath, profileNftMigrate, refreshPendingNftMigrations,
+  nftMigrationOpen, nftMigrationRelayPath, nftMigrationRouting, nftMigrationTestnet1RelayPath, profileNftMigrate, publicNftMigration,
+  refreshPendingNftMigrations,
 } from "./profile-nft-migrate.js";
 import { deriveL1AccountFromSeedPhrase, deriveOptionDAccountFromSeedPhrase, signL1Bytes, signOptionDBytes } from "../shared/l1-unified-kdf.js";
 
@@ -603,7 +604,7 @@ test("The burn is recorded as owed before it is sent, so a lost answer or a seco
   assert.equal(offered.body.txJson.Memos[0].Memo.MemoData, unseenClaim.claim_hash_hex);
   unseen.hooks.onSubmitBurn = () => { throw Object.assign(new Error("tecNO_ENTRY"), { status: 400 }); };
   assert.equal((await unseen.call({ phase: "burn", nftId: "nft_1", signedTxBlob: "AB" }, { resolveEverydayKey: unseenKeys.resolveEverydayKey })).status, 400);
-  assert.equal(unseen.rows.get(TOKEN).status, "burn_submitted", "a refused repeat does not reopen the claim");
+  assert.ok(["burn_submitted", "minting"].includes(unseen.rows.get(TOKEN).status), "a refused repeat does not reopen the claim");
   assert.equal(unseen.rows.get(TOKEN).claim_hash_hex, unseenClaim.claim_hash_hex);
   // The refusal is what the row now says; the burn is taken again only after the relay has again
   // reported that it cannot find one.
@@ -745,4 +746,105 @@ test("A second relay named unusably opens nothing; with two relays the first pat
   third.relays["/nft"].chainId = "postfiat-some-other-net";
   assert.equal((await third.call(start, { resolveEverydayKey })).body.error, "nft_migration_relay_mismatch");
   assert.equal(third.rows.size, 0);
+});
+
+test("Only the request that recorded a burn may send or release it, and late writes never undo a newer state", async () => {
+  const owner = l1Owner();
+  const burn = { phase: "burn", nftId: "nft_1", signedTxBlob: "AB" };
+  const preflightOnce = (harness, action) => {
+    let done = false;
+    harness.hooks.onRelayCall = (path) => {
+      if (!done && path.endsWith("/preflight")) { done = true; action(); }
+    };
+  };
+
+  // 1. While this request was being checked, another request recorded a burn with the very same
+  //    hash. The row now looks exactly like what this request wanted to write, but it did not
+  //    write it: it must not send, and must not later "release" the other request's record.
+  const same = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const sameKeys = await same.signClaim(owner);
+  preflightOnce(same, () => same.rows.set(TOKEN, { ...same.rows.get(TOKEN), status: "burn_submitted", burn_tx_hash: TEST_BURN_TX_HASH, burn_ledger_index: 0, last_error: "" }));
+  same.hooks.onSubmitBurn = () => { throw Object.assign(new Error("would be refused"), { status: 400 }); };
+  const second = await same.call(burn, { resolveEverydayKey: sameKeys.resolveEverydayKey });
+  assert.equal(second.status, 409);
+  assert.equal(same.burns.length, 0, "not sent");
+  assert.equal(same.rows.get(TOKEN).status, "burn_submitted", "the other request's record stands");
+  assert.equal(same.rows.get(TOKEN).burn_tx_hash, TEST_BURN_TX_HASH);
+
+  // 2a. A first burn is definitively refused and the claim is put back. A gallery refresh that read
+  //     the row while it was still reserved comes back afterwards: it writes nothing.
+  const lateRefresh = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const lateKeys = await lateRefresh.signClaim(owner);
+  let reservedSnapshot = null;
+  lateRefresh.hooks.onSubmitBurn = () => {
+    reservedSnapshot = { ...lateRefresh.rows.get(TOKEN) };
+    throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 });
+  };
+  assert.equal((await lateRefresh.call(burn, { resolveEverydayKey: lateKeys.resolveEverydayKey })).status, 400);
+  const putBack = { ...lateRefresh.rows.get(TOKEN) };
+  assert.equal(putBack.status, "claim_signed");
+  const store = migrationStore(lateRefresh.rows);
+  const [seen] = await refreshPendingNftMigrations({
+    rows: [reservedSnapshot], nfts: [{ id: "nft_1", nftTokenId: TOKEN }], env: testnet1Env, store,
+    fetchImpl: async (url) => ({ ok: true, status: String(url).endsWith("/migrate") ? 202 : 200, json: async () => ({
+      ok: true, accepted: true, nftokenId: TOKEN, running: false, error: "", issuer: lateRefresh.relays["/nft-testnet-1"].issuer,
+      chainId: "postfiat-testnet-1", collectionId: "TASKNODE-PROFILE-V1", item: null,
+    }) }),
+  });
+  assert.equal(seen.status, "claim_signed", "the refresh reports the row as it now stands");
+  assert.deepEqual(lateRefresh.rows.get(TOKEN), putBack);
+  // The claim is open again and can be burned for.
+  lateRefresh.hooks.onSubmitBurn = null;
+  assert.equal((await lateRefresh.call(burn, { resolveEverydayKey: lateKeys.resolveEverydayKey })).body.phase, "minting");
+
+  // 2b. The other order: a refresh moves the reserved row on to "minting" before the refusal comes
+  //     back. The release then does not apply; the move stays owed, the relay reports no burn, and
+  //     the same claim's burn is taken again. Nothing is stuck and nothing is reopened wrongly.
+  const earlyRefresh = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const earlyKeys = await earlyRefresh.signClaim(owner);
+  const claimHash = earlyRefresh.rows.get(TOKEN).claim_hash_hex;
+  earlyRefresh.hooks.onSubmitBurn = () => {
+    earlyRefresh.rows.set(TOKEN, { ...earlyRefresh.rows.get(TOKEN), status: "minting" });
+    throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 });
+  };
+  assert.equal((await earlyRefresh.call(burn, { resolveEverydayKey: earlyKeys.resolveEverydayKey })).status, 400);
+  assert.equal(earlyRefresh.rows.get(TOKEN).status, "minting");
+  assert.equal(earlyRefresh.rows.get(TOKEN).burn_tx_hash, TEST_BURN_TX_HASH, "the hash is kept for the relay");
+  earlyRefresh.relays["/nft-testnet-1"].statusError = "old_chain_burn_not_validated";
+  await earlyRefresh.call({ phase: "status", nftId: "nft_1" });
+  earlyRefresh.hooks.onSubmitBurn = null;
+  const again = await earlyRefresh.call(burn, { resolveEverydayKey: earlyKeys.resolveEverydayKey });
+  assert.equal(again.body.phase, "minting", JSON.stringify(again.body));
+  assert.equal(earlyRefresh.rows.get(TOKEN).burn_ledger_index, 77);
+  assert.equal(earlyRefresh.rows.get(TOKEN).claim_hash_hex, claimHash);
+
+  // 3. Two repeats of an unseen burn. One is paused in its checks; the other goes through and the
+  //    burn is seen validated (ledger 77). The paused one then must not send, and must not wipe
+  //    that evidence.
+  const twoRepeats = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const repeatKeys = await twoRepeats.signClaim(owner);
+  twoRepeats.hooks.onSubmitBurn = () => { throw new Error("timeout"); };
+  await twoRepeats.call(burn, { resolveEverydayKey: repeatKeys.resolveEverydayKey });
+  twoRepeats.relays["/nft-testnet-1"].statusError = "old_chain_burn_not_validated";
+  await twoRepeats.call({ phase: "status", nftId: "nft_1" });
+  twoRepeats.hooks.onSubmitBurn = null;
+  preflightOnce(twoRepeats, () => twoRepeats.rows.set(TOKEN, { ...twoRepeats.rows.get(TOKEN), status: "minting", burn_tx_hash: "EF".repeat(32), burn_ledger_index: 77, last_error: "" }));
+  const sentBefore = twoRepeats.burns.length;
+  const stale = await twoRepeats.call(burn, { resolveEverydayKey: repeatKeys.resolveEverydayKey });
+  assert.equal(stale.status, 409);
+  assert.equal(twoRepeats.burns.length, sentBefore, "the stale repeat is not sent");
+  assert.equal(twoRepeats.rows.get(TOKEN).burn_ledger_index, 77);
+  assert.equal(twoRepeats.rows.get(TOKEN).burn_tx_hash, "EF".repeat(32));
+});
+
+test("A burn is reported as validated only when it was seen in a validated ledger", () => {
+  const row = { nftoken_id: TOKEN, burn_tx_hash: "CD".repeat(32) };
+  const validated = (over) => publicNftMigration({ ...row, ...over }).burnValidated;
+  assert.equal(validated({ status: "burn_submitted", burn_ledger_index: 0 }), false, "recorded and sent, answer unknown");
+  assert.equal(validated({ status: "minting", burn_ledger_index: 0, last_error: "old_chain_burn_not_validated" }), false, "the relay cannot find it");
+  assert.equal(validated({ status: "burn_submitted", burn_ledger_index: 77, last_error: "relay unreachable" }), true, "seen validated, relay not reached yet");
+  assert.equal(validated({ status: "minting", burn_ledger_index: 77 }), true);
+  assert.equal(validated({ status: "minted", burn_ledger_index: 0 }), true, "the relay minted, so it found the burn");
+  assert.equal(validated({ status: "minted", burn_ledger_index: 0, burn_tx_hash: "" }), false);
+  assert.equal(validated({ status: "claim_signed", burn_ledger_index: 0, burn_tx_hash: "" }), false);
 });

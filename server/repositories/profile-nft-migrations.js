@@ -84,3 +84,25 @@ export async function saveNftMigration(nftokenId, patch = {}, { unlessStatus = [
   );
   return res.rows[0] || getNftMigration(tokenId);
 }
+
+// Compare-and-set: updates the row only while every column in `onlyIf` still holds the given
+// value, in one statement. Returns the updated row, or null when nothing was written. Unlike
+// saveNftMigration, the answer says whether THIS call made the change, so a caller can tell its
+// own write from another request's identical one.
+export async function casNftMigration(nftokenId, patch = {}, onlyIf = {}) {
+  const tokenId = String(nftokenId || "").toUpperCase();
+  const keys = COLUMNS.filter((key) => key in patch);
+  const required = COLUMNS.filter((key) => key in onlyIf);
+  if (!keys.length || !required.length || required.length !== Object.keys(onlyIf).length) {
+    throw new Error("profile_nft_migration_unknown_guard_column");
+  }
+  const params = [tokenId, ...keys.map((key) => patch[key])];
+  const sets = [...keys.map((key, i) => `${key} = $${i + 2}`), "updated_at = now()"].join(", ");
+  let where = "nftoken_id = $1";
+  for (const key of required) {
+    params.push(onlyIf[key]);
+    where += ` AND ${key} = $${params.length}`;
+  }
+  const res = await query(`UPDATE profile_nft_migrations SET ${sets} WHERE ${where} RETURNING *`, params);
+  return res.rows[0] || null;
+}

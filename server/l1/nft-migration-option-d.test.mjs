@@ -352,56 +352,82 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
     const secondBody = { ...preflightBody, claimEnvelopeBase64: secondSigned.rawEnvelopeBytes.toString("base64") };
     const firstClaimHash = gated.status({ nftokenId: TOKEN_A }).item.claimHashHex;
     assert.notEqual(secondSigned.claimHashHex, firstClaimHash);
-    const replaceable = (name, { burnOnOldChain = null, unreadable = false } = {}) => {
+    const secondJob = { ...relayJobs[0], claimEnvelopeBase64: secondBody.claimEnvelopeBase64, burnTxHash: "EF".repeat(32) };
+    const twoClaims = (name, { burnProof = null } = {}) => {
       const file = path.join(tmpDir, `${name}.json`);
-      const lookups = [];
+      const mintedHere = new Map();
+      const ledger = new FileMigrationLedgerStore(file);
       const relayUnderTest = createNftMigrationRelay(
         { chainId: POSTFIAT_TESTNET_1_CHAIN_ID, collectionId: DEFAULT_OFFICIAL_COLLECTION_ID, ledgerFile: file },
         {
           issuer,
-          ledgerStore: new FileMigrationLedgerStore(file),
+          ledgerStore: ledger,
           resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed.publicKeyHex : ""),
           checkMintReady: async () => ({ ok: true }),
-          connect: async () => {
-            if (unreadable) throw new Error("old chain unreachable");
-            return { findOldChainBurn: async (query) => { lookups.push(query); return burnOnOldChain; }, close: async () => {} };
-          },
+          connect: async () => ({
+            pinRawBlock: async () => {},
+            verifyOldChainBurn: async ({ txHash }) => (burnProof && burnProof.txHash === txHash ? burnProof : null),
+            findOldChainBurn: async ({ claimHashHex }) => (burnProof && burnProof.claimHashHex === claimHashHex ? burnProof : null),
+            queryL1NftInfo: async (nftId) => mintedHere.get(nftId) || null,
+            mintL1Nft: async (payload) => {
+              mintedHere.set(payload.nft_id, { owner: payload.owner, issuer: payload.issuer, metadata_hash: payload.metadata_hash, final: true, height: 130 });
+              return { ok: true, txHash: "MINT_2", height: 130 };
+            },
+            resolveImageDigest: async () => Buffer.alloc(48, 9),
+            close: async () => {},
+          }),
         }
       );
-      return { relay: relayUnderTest, lookups, file };
+      return { relay: relayUnderTest, ledger, mintedHere };
     };
-    // Nothing on the old chain for the first claim: the second takes its place, and the first is kept on record.
-    const free = replaceable("replace-free");
-    await free.relay.preflight(preflightBody);
-    const replaced = await free.relay.preflight(secondBody);
-    assert.equal(replaced.claimHashHex, secondSigned.claimHashHex);
-    assert.equal(free.relay.status({ nftokenId: TOKEN_A }).item.claimHashHex, secondSigned.claimHashHex);
-    assert.deepEqual(free.lookups.map((q) => [q.nftokenId, q.oldOwner, q.claimHashHex]), [[TOKEN_A, oldOwner, firstClaimHash]]);
-    const kept = new FileMigrationLedgerStore(free.file).getItem(TOKEN_A);
-    assert.equal(kept.replacedClaims.length, 1);
-    assert.equal(kept.replacedClaims[0].claimHashHex, firstClaimHash);
-    assert.equal(kept.replacedClaims[0].claimEnvelopeBase64, preflightBody.claimEnvelopeBase64);
-    // The old chain holds a burn carrying the first claim: it is owed, and the second is refused.
-    const burned = replaceable("replace-burned", { burnOnOldChain: { validated: true, account: oldOwner, nftokenId: TOKEN_A, claimHashHex: firstClaimHash, txHash: "AB".repeat(32), ledgerIndex: 9 } });
-    await burned.relay.preflight(preflightBody);
-    await assert.rejects(() => burned.relay.preflight(secondBody), /preflight_claim_conflict/);
-    assert.equal(burned.relay.status({ nftokenId: TOKEN_A }).item.claimHashHex, firstClaimHash);
-    // The old chain cannot be read: not knowing is not "no burn". The first claim stands.
-    const blind = replaceable("replace-blind", { unreadable: true });
-    await blind.relay.preflight(preflightBody);
-    await assert.rejects(() => blind.relay.preflight(secondBody), /preflight_claim_conflict/);
-    assert.equal(blind.relay.status({ nftokenId: TOKEN_A }).item.claimHashHex, firstClaimHash);
-    // A burn was already reported for the first claim: it stands without the old chain being asked.
-    const reported = replaceable("replace-reported");
-    await reported.relay.preflight(preflightBody);
-    const reportedStore = new FileMigrationLedgerStore(reported.file);
-    reportedStore.saveItem(TOKEN_A, { ...reportedStore.getItem(TOKEN_A), status: "burn_submitted", burnTxHash: "AB".repeat(32) });
-    const reportedAgain = createNftMigrationRelay(
-      { chainId: POSTFIAT_TESTNET_1_CHAIN_ID, collectionId: DEFAULT_OFFICIAL_COLLECTION_ID, ledgerFile: reported.file },
-      { issuer, ledgerStore: reportedStore, resolveEverydayKey: async (addr) => (addr === ownerAccount ? appointed.publicKeyHex : ""), checkMintReady: async () => ({ ok: true }), connect: async () => { throw new Error("must not be asked"); } }
-    );
-    await assert.rejects(() => reportedAgain.preflight(secondBody), /preflight_claim_conflict/);
-    assert.equal(reportedAgain.status({ nftokenId: TOKEN_A }).item.claimHashHex, firstClaimHash);
+    // Preflight never displaces the recorded claim: the second is checked and kept beside it.
+    const both = twoClaims("two-claims");
+    await both.relay.preflight(preflightBody);
+    const second = await both.relay.preflight(secondBody);
+    assert.equal(second.verified, true);
+    assert.equal(second.claimHashHex, secondSigned.claimHashHex);
+    assert.equal(both.ledger.getItem(TOKEN_A).claimHashHex, firstClaimHash, "the first claim is still the recorded one");
+    assert.deepEqual(both.ledger.getItem(TOKEN_A).candidateClaims.map((c) => c.claimHashHex), [secondSigned.claimHashHex]);
+    // A job for the second claim whose burn is not on the old chain changes nothing and mints nothing.
+    both.relay.start(secondJob);
+    await both.relay.idle();
+    assert.equal(both.mintedHere.size, 0);
+    assert.equal(both.ledger.getItem(TOKEN_A).claimHashHex, firstClaimHash);
+
+    // The owner's burn on the old chain carries the SECOND claim: that is the claim that is minted,
+    // and the first is kept on record.
+    const burnedSecond = twoClaims("two-claims-burned-second", {
+      burnProof: { validated: true, account: oldOwner, nftokenId: TOKEN_A, claimHashHex: secondSigned.claimHashHex, txHash: "EF".repeat(32), ledgerIndex: 12 },
+    });
+    await burnedSecond.relay.preflight(preflightBody);
+    await burnedSecond.relay.preflight(secondBody);
+    burnedSecond.relay.start(secondJob);
+    await burnedSecond.relay.idle();
+    const promoted = burnedSecond.ledger.getItem(TOKEN_A);
+    assert.equal(burnedSecond.relay.status({ nftokenId: TOKEN_A }).error, "");
+    assert.equal(promoted.status, "minted");
+    assert.equal(promoted.claimHashHex, secondSigned.claimHashHex);
+    assert.equal(promoted.burnTxHash, "EF".repeat(32));
+    assert.deepEqual(promoted.replacedClaims.map((c) => c.claimHashHex), [firstClaimHash]);
+    assert.equal(burnedSecond.mintedHere.size, 1);
+
+    // The burn carries the FIRST claim: a job for the second claim does not take the record over,
+    // and the first claim's own job mints.
+    const burnedFirst = twoClaims("two-claims-burned-first", {
+      burnProof: { validated: true, account: oldOwner, nftokenId: TOKEN_A, claimHashHex: firstClaimHash, txHash: "AB".repeat(32), ledgerIndex: 12 },
+    });
+    await burnedFirst.relay.preflight(preflightBody);
+    await burnedFirst.relay.preflight(secondBody);
+    burnedFirst.relay.start({ ...secondJob, burnTxHash: "AB".repeat(32) });
+    await burnedFirst.relay.idle();
+    assert.equal(burnedFirst.ledger.getItem(TOKEN_A).claimHashHex, firstClaimHash);
+    burnedFirst.relay.start({ ...relayJobs[0], claimEnvelopeBase64: preflightBody.claimEnvelopeBase64, burnTxHash: "AB".repeat(32) });
+    await burnedFirst.relay.idle();
+    assert.equal(burnedFirst.ledger.getItem(TOKEN_A).status, "minted");
+    assert.equal(burnedFirst.ledger.getItem(TOKEN_A).claimHashHex, firstClaimHash);
+    assert.equal(burnedFirst.mintedHere.size, 1);
+    // Once a burn has been found for the recorded claim, a different claim is refused at preflight.
+    await assert.rejects(() => burnedFirst.relay.preflight(secondBody), /preflight_claim_conflict/);
 
     // Relay rejects legacy 42-char pf<40-hex> account on postfiat-testnet-1.
     assert.throws(
@@ -1007,6 +1033,9 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       { ok: true, result: { warning: "unknown method in configuration" } },
       { ok: false, error: { code: "rpc_permission_denied", message: "unknown method for this caller" } },
       { error: "unknown method" },
+      // "No such method", but about some other method, or under another code.
+      { ok: false, error: { code: "rpc_error", message: "unknown rpc method `unrelated_method`" } },
+      { ok: false, error: { code: "rpc_internal", message: "unknown rpc method `mempool_submit_signed_nft_transaction_finality`" } },
     ]) {
       emptyAnswers.mempool_submit_signed_nft_transaction_finality = misleading;
       methodsSeen.length = 0;
@@ -1015,6 +1044,9 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       // as a real submit would fall back. Here it is neither, so the working plain method is not used.
       assert.ok(!methodsSeen.includes("mempool_submit_signed_nft_transaction"), JSON.stringify(misleading));
     }
+    // The chain's own "unknown method" answer naming this very method does lead to the plain method.
+    emptyAnswers.mempool_submit_signed_nft_transaction_finality = { ok: false, error: { code: "rpc_error", message: "unknown rpc method `mempool_submit_signed_nft_transaction_finality`" } };
+    assert.deepEqual(await mintReady(), { ok: true, submitMethod: "mempool_submit_signed_nft_transaction" });
     emptyAnswers.mempool_submit_signed_nft_transaction_finality = servedFinality;
     assert.deepEqual(await mintReady(), { ok: true, submitMethod: "mempool_submit_signed_nft_transaction_finality" });
     emptyAnswers.mempool_submit_signed_nft_transaction_finality = originalEmpty.mempool_submit_signed_nft_transaction_finality;
@@ -1060,6 +1092,7 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
       ["contradicting named key", currentShape(pubHex, { rootOver: { everyday_public_key_hex: "ee".repeat(2592) } })],
       ["contradicting named key, other spelling", currentShape(pubHex, { rootOver: { everydayPubkeyHex: "ee".repeat(2592) } })],
       ["epoch given as true", currentShape(pubHex, { epochs: [{ ...epochRow, epoch: true, public_key_hex: pubHex }] })],
+      ["two named keys that disagree, one of them right", { ...currentShape(pubHex, { rootOver: { everyday_public_key_hex: pubHex } }), everyday_public_key_hex: "ee".repeat(2592) }],
     ]) {
       currentAccountAnswer = answer;
       const refusedKey = await toolAnswer(dryRun);
@@ -1071,6 +1104,8 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
     currentAccountAnswer = { ...currentShape(pubHex), address: ownerAccount };
     assert.equal((await toolAnswer(dryRun)).out.error, "option_d_account_answer_is_for_another_account");
     assert.deepEqual(await mintReady(), { ok: false, error: "option_d_account_answer_is_for_another_account" });
+    currentAccountAnswer = { ...currentShape(pubHex), account_address: ownerAccount };
+    assert.equal((await toolAnswer(dryRun)).out.error, "option_d_account_answer_is_for_another_account", "two addresses that disagree");
     currentAccountAnswer = { ...currentShape(pubHex), address: undefined };
     assert.equal((await toolAnswer(dryRun)).out.error, "option_d_account_answer_is_for_another_account");
     // The oldest answer, with the key only as root_authority.public_key_hex, is still read.
