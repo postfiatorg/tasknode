@@ -61,6 +61,26 @@ test("the talk prompt states the target is not yet felt", () => {
   assert.throws(() => stressZeroUserPrompt("other", {}), { message: "stress_zero_kind_unknown" });
 });
 
+test("the bar handles pain check-ins in guided coaching and continued chat", async () => {
+  const { formatSelectedChatPersona } = await import("./chat-persona-prompts.js");
+  const state = { from: 8, to: 2, ratings: [8, 5], chat: [{ role: "user", text: "What can I do next?" }] };
+  const tracker = { currentStress: 5, targetStress: 2, scoreHistory: state.ratings };
+  const chat = (stressZeroState) => formatSelectedChatPersona({
+    persona: "stress-zero", message: state.chat[0].text, stressZeroState,
+  });
+  assert.match(chat(tracker), /from UI tracker.*5\/10/);
+  assert.match(stressZeroUserPrompt("talk", state), /Last recorded pain: 5\/10/);
+  for (const prompt of [
+    stressZeroSystemPrompt() + stressZeroUserPrompt("thought", state),
+    stressZeroSystemPrompt() + stressZeroUserPrompt("talk", state),
+    chat(tracker), chat(null),
+  ]) {
+    assert.match(prompt, /Never ask where the pain is sitting/);
+    assert.match(prompt, /Never ask them to rate, confirm a score or move the slider/);
+    assert.doesNotMatch(prompt, /remind them that the Pain now slider|ask cleanly once|checking whether the number moved/i);
+  }
+});
+
 test("feedback distinguishes a drop, a plateau, a rebound and reaching zero", () => {
   function feedback(ratings, to = 2) {
     const chat = [{ role: "assistant", text: "How does that feel?" },

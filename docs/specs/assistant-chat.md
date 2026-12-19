@@ -74,6 +74,8 @@ During discussion, move the Pain now slider and send it alone or alongside
 a reply. The Still button explicitly confirms an unchanged score. The coach
 compares the latest two ratings, adapts after stalls or increases, and offers
 to wrap up when the user reaches their goal. Text alone never records a score.
+The bar handles check-ins. The coach uses the last submitted rating without
+asking you to repeat it, locate the pain or confirm whether it changed.
 Review saves the displayed rating and leaves the conversation.
 
 The account's Memory → Stress Zero tab and the session History view share
