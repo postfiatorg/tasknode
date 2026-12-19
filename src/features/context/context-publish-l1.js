@@ -237,8 +237,9 @@ export async function publishContextToL1({
     if (!order) throw publishError("The pointer payment returned no order. Check the Wallet tab before publishing again.", "context_publish_anchor_unknown");
     const txHash = await orderDigest(order);
     // From here the pointer is signed and with the validators, in a block already or still on its way. It is
-    // remembered until the server has recorded it. An older record can only be for another revision or text (one for
-    // this revision was tried above and stopped the publish unless finally refused), so it can never be used again.
+    // remembered until the server has recorded it, in place of any older record: a fresh one for this revision, text
+    // and wallet was tried above and stopped the publish unless finally refused, so what is left is expired, for
+    // other text, or for another wallet.
     const record = { cid: prepared.body.cid, txHash, pointer: prepared.body.pointer, context: prepared.body.context, digest, destination, l1Address: address, savedAt: now() };
     writePending(storage, accountId, record);
 
