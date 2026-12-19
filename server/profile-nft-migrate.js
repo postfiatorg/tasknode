@@ -484,6 +484,7 @@ export async function profileNftMigrate({
         burn_tx_hash: "",
         burn_ledger_index: 0,
         burn_attempts: 0,
+        burn_refusals: 0,
         last_error: "",
       });
       if (OWED_STATUSES.includes(row.status)) return owedAnswer(row);
@@ -619,7 +620,7 @@ export async function profileNftMigrate({
       const reserved = first
         ? await store.cas(
           tokenId,
-          { status: "burn_submitted", burn_tx_hash: burnTxHash, burn_ledger_index: 0, burn_attempts: 1, last_error: "" },
+          { status: "burn_submitted", burn_tx_hash: burnTxHash, burn_ledger_index: 0, burn_attempts: 1, burn_refusals: 0, last_error: "" },
           { status: "claim_signed", claim_hash_hex: row.claim_hash_hex, claim_envelope_b64: row.claim_envelope_b64, burn_tx_hash: row.burn_tx_hash || "", burn_attempts: 0 }
         )
         : await store.cas(
@@ -641,23 +642,38 @@ export async function profileNftMigrate({
         });
       } catch (error) {
         const message = String(error?.message || error).slice(0, 300);
-        if (first && error?.status === 400) {
-          // Refused before it was sent, or in a validated ledger with a failure code: this first
-          // burn did not destroy the NFT and cannot later, so the claim is open again. The release
-          // applies only while this is still the one and only attempt for this claim and no burn
-          // has been seen. A refresh may meanwhile have moved the row from burn_submitted to
-          // minting; that alone does not stop the release. A later repeat (attempt 2) does.
-          for (const status of ["burn_submitted", "minting"]) {
-            const released = await store.cas(
+        if (error?.status === 400) {
+          // Refused before it was sent, or in a validated ledger with a failure code: THIS attempt
+          // did not destroy the NFT and cannot later. That is counted. When every attempt recorded
+          // for this claim has been refused in that way, and no burn was seen validated, nothing
+          // was destroyed and nothing can be: the claim is put back, so the owner is not held to
+          // a claim they may no longer be able to use. While any attempt is outstanding or its
+          // outcome unknown, the claim stays fixed. A refresh may meanwhile have moved the row from
+          // burn_submitted to minting; that alone changes nothing here.
+          let counted = null;
+          for (let tries = 0; tries < 6 && !counted; tries += 1) {
+            const now = await store.get(tokenId);
+            if (!now || now.claim_hash_hex !== row.claim_hash_hex || Number(now.burn_ledger_index || 0) > 0 || !["burn_submitted", "minting"].includes(now.status)) break;
+            const refusals = Number(now.burn_refusals || 0);
+            counted = await store.cas(
               tokenId,
-              { status: "claim_signed", burn_tx_hash: "", burn_attempts: 0, last_error: "" },
-              { status, claim_hash_hex: row.claim_hash_hex, burn_tx_hash: burnTxHash, burn_ledger_index: 0, burn_attempts: 1 }
+              { burn_refusals: refusals + 1, last_error: message },
+              { status: now.status, claim_hash_hex: row.claim_hash_hex, burn_ledger_index: 0, burn_attempts: Number(now.burn_attempts || 0), burn_refusals: refusals }
             );
-            if (released) break;
+          }
+          if (counted && Number(counted.burn_refusals) >= Number(counted.burn_attempts)) {
+            await store.cas(
+              tokenId,
+              { status: "claim_signed", burn_tx_hash: "", burn_attempts: 0, burn_refusals: 0, last_error: "" },
+              {
+                status: counted.status, claim_hash_hex: row.claim_hash_hex, burn_ledger_index: 0,
+                burn_attempts: Number(counted.burn_attempts), burn_refusals: Number(counted.burn_refusals),
+              }
+            );
           }
         } else {
-          // Not known (connection lost, timed out), or a repeat: the move stays owed and the
-          // relay decides from the old chain itself.
+          // Not known (connection lost, timed out): the move stays owed and the relay decides
+          // from the old chain itself.
           for (const status of ["burn_submitted", "minting"]) {
             const noted = await store.cas(tokenId, { last_error: message }, { status, claim_hash_hex: row.claim_hash_hex, burn_ledger_index: 0, burn_attempts: myAttempt }).catch(() => null);
             if (noted) break;

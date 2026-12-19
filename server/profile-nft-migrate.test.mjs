@@ -838,6 +838,52 @@ test("Only the request that recorded a burn may send or release it, and late wri
   assert.equal(repeated.rows.get(TOKEN).status, "minting");
   assert.equal(repeated.rows.get(TOKEN).burn_tx_hash, TEST_BURN_TX_HASH);
 
+  // 2e. Two attempts, both definitively refused, in either order: nothing was destroyed and nothing
+  //     can be, so the claim is put back and a changed key gets a fresh claim.
+  for (const order of ["the first is refused last", "the repeat is refused last"]) {
+    const both = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+    const bothKeys = await both.signClaim(owner);
+    if (order === "the first is refused last") {
+      // While the first is being sent, a repeat is recorded and refused; then the first is refused.
+      both.hooks.onSubmitBurn = () => {
+        both.rows.set(TOKEN, { ...both.rows.get(TOKEN), status: "minting", burn_attempts: 2, burn_refusals: 1, last_error: "tecNO_PERMISSION" });
+        throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 });
+      };
+      assert.equal((await both.call(burn, { resolveEverydayKey: bothKeys.resolveEverydayKey })).status, 400, order);
+    } else {
+      // The first is sent and its answer is still outstanding; the relay sees no burn; a repeat is
+      // recorded. While the repeat is being sent the first is refused; then the repeat is refused.
+      both.hooks.onSubmitBurn = () => { throw new Error("timeout"); };
+      await both.call(burn, { resolveEverydayKey: bothKeys.resolveEverydayKey });
+      both.relays["/nft-testnet-1"].statusError = "old_chain_burn_not_validated";
+      await both.call({ phase: "status", nftId: "nft_1" });
+      both.hooks.onSubmitBurn = () => {
+        assert.equal(both.rows.get(TOKEN).burn_attempts, 2);
+        both.rows.set(TOKEN, { ...both.rows.get(TOKEN), burn_refusals: 1 });
+        throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 });
+      };
+      assert.equal((await both.call(burn, { resolveEverydayKey: bothKeys.resolveEverydayKey })).status, 400, order);
+    }
+    const reopened = both.rows.get(TOKEN);
+    assert.equal(reopened.status, "claim_signed", order);
+    assert.deepEqual([reopened.burn_tx_hash, reopened.burn_attempts, reopened.burn_refusals], ["", 0, 0], order);
+    const afterRotation = await both.call(
+      { phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: rotatedOwnerHex, newOwnerAccount: owner.account },
+      { resolveEverydayKey: async () => ({ publicKeyHex: rotatedOwnerHex, epoch: 2 }) }
+    );
+    assert.equal(afterRotation.body.phase, "claim_pending", `${order}: ${JSON.stringify(afterRotation.body)}`);
+  }
+  // One attempt refused while another's outcome is unknown: the claim stays fixed.
+  const oneUnknown = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const unknownKeys = await oneUnknown.signClaim(owner);
+  oneUnknown.hooks.onSubmitBurn = () => {
+    oneUnknown.rows.set(TOKEN, { ...oneUnknown.rows.get(TOKEN), status: "minting", burn_attempts: 2, burn_refusals: 0 });
+    throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 });
+  };
+  await oneUnknown.call(burn, { resolveEverydayKey: unknownKeys.resolveEverydayKey });
+  assert.equal(oneUnknown.rows.get(TOKEN).status, "minting");
+  assert.deepEqual([oneUnknown.rows.get(TOKEN).burn_attempts, oneUnknown.rows.get(TOKEN).burn_refusals], [2, 1]);
+
   // 2d. A refresh that read the row before a repeat took its turn writes nothing afterwards, so it
   //     cannot make a second repeat possible while the first is outstanding.
   const turn = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });

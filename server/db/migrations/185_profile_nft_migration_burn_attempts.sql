@@ -1,6 +1,10 @@
--- How many times a burn has been recorded as sent for the current claim of an NFT move.
--- 0: none. 1: the first. More: repeats for the same claim after the relay could not find a burn.
--- It lets a definitively refused FIRST burn be told apart from one that was followed by a repeat,
--- so only the former can put the claim back, and lets one repeat at a time take its turn.
+-- Burns recorded as sent for the current claim of an NFT move, and how many of those the old
+-- chain definitively refused (refused before sending, or validated with a failure code).
+--   burn_attempts 0: none. 1: the first. More: repeats for the same claim.
+-- When every recorded attempt was definitively refused and no burn was seen validated, nothing
+-- was destroyed and nothing can be, so the claim is put back. While any attempt is outstanding or
+-- its outcome unknown, the claim stays fixed.
 ALTER TABLE profile_nft_migrations
   ADD COLUMN IF NOT EXISTS burn_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE profile_nft_migrations
+  ADD COLUMN IF NOT EXISTS burn_refusals integer NOT NULL DEFAULT 0;

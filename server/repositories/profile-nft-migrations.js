@@ -21,6 +21,7 @@ const COLUMNS = [
   "burn_tx_hash",
   "burn_ledger_index",
   "burn_attempts",
+  "burn_refusals",
   "metadata_uri",
   "metadata_hash",
   "mint_tx_hash",

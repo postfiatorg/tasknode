@@ -219,6 +219,7 @@ export function createNftMigrationRelay(
       // this job's claim; the migrator then checks that claim in full before using it. The
       // recorded claim is kept. Otherwise the record stands and the migrator proceeds with it.
       const jobClaimHash = sha256Bytes(job.claim).toString('hex');
+      let burnTxHash = job.burnTxHash;
       const recorded = store.getItem(job.nftokenId);
       if (recorded?.claimHashHex && String(recorded.claimHashHex).toLowerCase() !== jobClaimHash && unburned(recorded)) {
         // First by the hash the job names; failing that, by scanning the owner's history for a
@@ -232,6 +233,8 @@ export function createNftMigrationRelay(
           proof?.validated === true && String(proof.claimHashHex || '').toLowerCase() === jobClaimHash
           && String(proof.nftokenId || '').toUpperCase() === job.nftokenId && proof.account === job.entry.oldOwner
         ) {
+          // The burn that was actually found is the one the migrator is given.
+          if (proof.txHash) burnTxHash = String(proof.txHash).toUpperCase();
           const { claimCid, claimHashHex, claimEnvelopeBase64 } = recorded;
           // The ledger store merges, so the earlier claim's fields are blanked, not omitted.
           store.saveItem(job.nftokenId, {
@@ -258,7 +261,7 @@ export function createNftMigrationRelay(
         queryL1NftInfo: t.queryL1NftInfo, mintL1Nft: t.mintL1Nft, resolveImageDigest: t.resolveImageDigest,
         // No burnOldChainNft: this host never burns anything. The owner did, or nothing is minted.
       });
-      const result = await migrator.migrateOne(job.nftokenId, { mode: 'burn_first', externalClaimEnvelopeBytes: job.claim, burnTxHash: job.burnTxHash });
+      const result = await migrator.migrateOne(job.nftokenId, { mode: 'burn_first', externalClaimEnvelopeBytes: job.claim, burnTxHash });
       if (result?.ok === false) throw Error(result.error || 'migration_failed');
     } finally {
       await t.close();
