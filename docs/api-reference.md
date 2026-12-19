@@ -133,6 +133,7 @@ resource membership, or other context beyond a generic identity class.
 | `system_status` | `/api/system/status` | `GET` | `none` | — | — |
 | `board_admin_list` | `/api/boards/admin/list` | `GET` | `admin_bearer` | — | — |
 | `board_admin_update` | `/api/boards/admin/update` | `POST` | `admin_bearer` | strict JSON ≤ 65536 bytes | — |
+| `fastpay_stuck_orders` | `/api/operator/fastpay/stuck-orders` | `GET` | `admin_bearer` | — | 30 / 600s |
 | `telegram_bot_status` | `/api/integrations/telegram/status` | `GET` | `none` | — | — |
 | `telegram_bot_webhook` | `/api/integrations/telegram/webhook` | `POST` | `webhook_secret` | provider-shaped JSON ≤ 1048576 bytes | 120 / 60s |
 | `tasks` | `/api/tasks` | `GET` | `optional` | — | — |
@@ -148,6 +149,7 @@ resource membership, or other context beyond a generic identity class.
 | `chat_conversation` | `/api/chat/conversation` | `PATCH` `DELETE` | `handler` | PATCH: strict JSON ≤ 16384 bytes<br>DELETE: strict JSON ≤ 16384 bytes | — |
 | `chat_history` | `/api/chat/history` | `GET` | `session` | — | — |
 | `i_ching_profile` | `/api/i-ching/profile` | `GET` `POST` | `session` | strict JSON ≤ 16384 bytes | 10 / 600s |
+| `stress_zero_sessions` | `/api/stress-zero/sessions` | `GET` `POST` | `session` | strict JSON ≤ 524288 bytes | 60 / 600s |
 | `stress_zero_profile` | `/api/stress-zero/profile` | `GET` `POST` | `session` | strict JSON ≤ 16384 bytes | 60 / 600s |
 | `stress_zero_briefing` | `/api/stress-zero/briefing` | `POST` | `session` | strict JSON ≤ 1024 bytes | 20 / 600s |
 | `stress_zero_guide` | `/api/stress-zero/guide` | `POST` | `session` | strict JSON ≤ 524288 bytes | 200 / 600s |
@@ -259,4 +261,4 @@ resource membership, or other context beyond a generic identity class.
 | `usage_admin_credit` | `/api/usage/credit/admin` | `POST` | `admin_bearer` | strict JSON ≤ 4096 bytes | 20 / 600s |
 | `usage_ledger` | `/api/usage/ledger` | `GET` | `session` | — | — |
 
-Total: **233 route policies** and **8 authentication modes**.
+Total: **235 route policies** and **8 authentication modes**.
