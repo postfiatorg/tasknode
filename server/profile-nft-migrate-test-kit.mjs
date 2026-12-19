@@ -22,6 +22,19 @@ export function migrationStore(rows = new Map()) {
       rows.set(id, next);
       return { ...next };
     },
+    // refuseNftMigrationBurn: count one definitive refusal and, if every attempt is now refused,
+    // put the claim back, as one step.
+    refuseBurn: async (id, claimHashHex, message = "") => {
+      const current = rows.get(id);
+      if (!current || current.claim_hash_hex !== claimHashHex || Number(current.burn_ledger_index || 0) !== 0
+        || !["burn_submitted", "minting"].includes(current.status) || !(Number(current.burn_attempts || 0) > 0)) return null;
+      const last = Number(current.burn_refusals || 0) + 1 >= Number(current.burn_attempts);
+      const next = last
+        ? { ...current, status: "claim_signed", burn_tx_hash: "", last_error: "", burn_attempts: 0, burn_refusals: 0, updated_at: "now" }
+        : { ...current, last_error: message, burn_refusals: Number(current.burn_refusals || 0) + 1, updated_at: "now" };
+      rows.set(id, next);
+      return { ...next };
+    },
     // casNftMigration: the updated row, or null when this call wrote nothing.
     cas: async (id, patch, onlyIf) => {
       const current = rows.get(id);

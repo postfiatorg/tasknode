@@ -19,7 +19,7 @@ import { DEFAULT_L1_CHAIN_ID, LEGACY_SOURCE_CHAIN } from "./l1/nft-inventory.js"
 import { CLAIM_MEMO_TYPE_HEX, createL1EverydayKeyResolver } from "./l1/nft-migration-transports.js";
 import { relaySettings } from "./l1/release-config.js";
 import { preparePftNftBurnTransaction, signedPftTransactionHash, submitSignedPftNftBurnTransaction } from "./pftl-submit.js";
-import { casNftMigration, getNftMigration, saveNftMigration } from "./repositories/profile-nft-migrations.js";
+import { casNftMigration, getNftMigration, refuseNftMigrationBurn, saveNftMigration } from "./repositories/profile-nft-migrations.js";
 import { getProfileNft } from "./repositories/profile-nfts.js";
 
 const HEX = "0123456789abcdefABCDEF";
@@ -300,7 +300,7 @@ export async function refreshPendingNftMigrations({
   nfts = [],
   env = process.env,
   fetchImpl = fetch,
-  store = { get: getNftMigration, save: saveNftMigration, cas: casNftMigration },
+  store = { get: getNftMigration, save: saveNftMigration, cas: casNftMigration, refuseBurn: refuseNftMigrationBurn },
 } = {}) {
   const byId = new Map(nfts.map((nft) => [nft.id, nft]));
   return Promise.all(
@@ -337,7 +337,7 @@ export async function profileNftMigrate({
   loadNft = getProfileNft,
   resolveEverydayKey = null,
   networkMode = "",
-  store = { get: getNftMigration, save: saveNftMigration, cas: casNftMigration },
+  store = { get: getNftMigration, save: saveNftMigration, cas: casNftMigration, refuseBurn: refuseNftMigrationBurn },
 } = {}) {
   const activeResolveEverydayKey =
     typeof resolveEverydayKey === "function"
@@ -617,6 +617,8 @@ export async function profileNftMigrate({
       //     the attempt: it fails if another repeat got in first or the burn has been seen.
       const first = row.status === "claim_signed";
       const attemptsBefore = Number(row.burn_attempts || 0);
+      // An owed row always has at least one burn behind it, whatever the counter says.
+      const attemptsAfter = Math.max(attemptsBefore, 1) + 1;
       const reserved = first
         ? await store.cas(
           tokenId,
@@ -625,7 +627,7 @@ export async function profileNftMigrate({
         )
         : await store.cas(
           tokenId,
-          { burn_attempts: attemptsBefore + 1, last_error: "" },
+          { burn_attempts: attemptsAfter, last_error: "" },
           { status: row.status, claim_hash_hex: row.claim_hash_hex, burn_tx_hash: row.burn_tx_hash || "", burn_ledger_index: 0, burn_attempts: attemptsBefore }
         );
       if (!reserved) throw fail("profile_nft_migration_wrong_step", 409);
@@ -650,27 +652,8 @@ export async function profileNftMigrate({
           // a claim they may no longer be able to use. While any attempt is outstanding or its
           // outcome unknown, the claim stays fixed. A refresh may meanwhile have moved the row from
           // burn_submitted to minting; that alone changes nothing here.
-          let counted = null;
-          for (let tries = 0; tries < 6 && !counted; tries += 1) {
-            const now = await store.get(tokenId);
-            if (!now || now.claim_hash_hex !== row.claim_hash_hex || Number(now.burn_ledger_index || 0) > 0 || !["burn_submitted", "minting"].includes(now.status)) break;
-            const refusals = Number(now.burn_refusals || 0);
-            counted = await store.cas(
-              tokenId,
-              { burn_refusals: refusals + 1, last_error: message },
-              { status: now.status, claim_hash_hex: row.claim_hash_hex, burn_ledger_index: 0, burn_attempts: Number(now.burn_attempts || 0), burn_refusals: refusals }
-            );
-          }
-          if (counted && Number(counted.burn_refusals) >= Number(counted.burn_attempts)) {
-            await store.cas(
-              tokenId,
-              { status: "claim_signed", burn_tx_hash: "", burn_attempts: 0, burn_refusals: 0, last_error: "" },
-              {
-                status: counted.status, claim_hash_hex: row.claim_hash_hex, burn_ledger_index: 0,
-                burn_attempts: Number(counted.burn_attempts), burn_refusals: Number(counted.burn_refusals),
-              }
-            );
-          }
+          // Counting and putting back are one database statement.
+          await store.refuseBurn(tokenId, row.claim_hash_hex, message);
         } else {
           // Not known (connection lost, timed out): the move stays owed and the relay decides
           // from the old chain itself.

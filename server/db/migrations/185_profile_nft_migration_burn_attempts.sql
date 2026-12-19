@@ -8,3 +8,9 @@ ALTER TABLE profile_nft_migrations
   ADD COLUMN IF NOT EXISTS burn_attempts integer NOT NULL DEFAULT 0;
 ALTER TABLE profile_nft_migrations
   ADD COLUMN IF NOT EXISTS burn_refusals integer NOT NULL DEFAULT 0;
+
+-- Moves already owed when this column arrives had one burn recorded as sent, outcome unknown here.
+UPDATE profile_nft_migrations
+   SET burn_attempts = 1
+ WHERE status IN ('burn_submitted', 'minting')
+   AND burn_attempts = 0;

@@ -108,3 +108,26 @@ export async function casNftMigration(nftokenId, patch = {}, onlyIf = {}) {
   const res = await query(`UPDATE profile_nft_migrations SET ${sets} WHERE ${where} RETURNING *`, params);
   return res.rows[0] || null;
 }
+
+// Records that the old chain definitively refused one recorded burn attempt for this claim, and,
+// in the same statement, puts the claim back if that was the last attempt not yet refused. One
+// UPDATE: the count cannot be lost between two requests and the release cannot be missed because
+// another request changed the status from burn_submitted to minting in between. It applies only
+// while the row is owed for this claim and no burn has been seen validated. Returns the row, or
+// null when it did not apply.
+export async function refuseNftMigrationBurn(nftokenId, claimHashHex, message = "") {
+  const res = await query(
+    `UPDATE profile_nft_migrations SET
+       status        = CASE WHEN burn_refusals + 1 >= burn_attempts THEN 'claim_signed' ELSE status END,
+       burn_tx_hash  = CASE WHEN burn_refusals + 1 >= burn_attempts THEN '' ELSE burn_tx_hash END,
+       last_error    = CASE WHEN burn_refusals + 1 >= burn_attempts THEN '' ELSE $3 END,
+       burn_attempts = CASE WHEN burn_refusals + 1 >= burn_attempts THEN 0 ELSE burn_attempts END,
+       burn_refusals = CASE WHEN burn_refusals + 1 >= burn_attempts THEN 0 ELSE burn_refusals + 1 END,
+       updated_at    = now()
+     WHERE nftoken_id = $1 AND claim_hash_hex = $2 AND burn_ledger_index = 0
+       AND status IN ('burn_submitted', 'minting') AND burn_attempts > 0
+     RETURNING *`,
+    [String(nftokenId || "").toUpperCase(), String(claimHashHex || ""), String(message || "").slice(0, 300)]
+  );
+  return res.rows[0] || null;
+}
