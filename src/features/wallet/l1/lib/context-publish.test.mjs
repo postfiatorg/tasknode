@@ -2,16 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { contextManifestInk } from "../../../../../server/context-publish.js";
-import { linkL1WalletToAccount } from "../../../../../server/repositories/account-wallets.js";
-import { openSealedContextPq, resolveTasknodeServiceXWingIdentity, verifyContextPqRawEnvelopeUpload } from "../../../../../server/l1/context-pq.js";
-import { fastpayTransferLockIdV1, fastpayTransferOrderDigestV3 } from "../../../../../server/l1/fastpay-order.js";
-import { CONTENT_KIND, POINTER_FLAG, POINTER_TARGET, SCHEMA_ID, buildFastPayPointerMemo, computeRawCidV1, decodeAnyPointerMemo, decodeEnvelopeRaw, decodeMessageHeader } from "../../../../../server/l1/message-protocol.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { CONTEXT_ANCHOR_ATOMS, CONTEXT_ANCHOR_MAX_FEE_ATOMS, contextPointerMemoHex, publishContextToL1 } from "../../../context/context-publish-l1.js";
 import { sealPqDocGrantBrowser, sealPqEnvelopeBrowser } from "../../../collaboration/pq-doc-grants-browser.js";
 import { deriveDeterministicXWingKeypair } from "./account-link.js";
 import { CONTEXT_PQ_MAX_DOCUMENT_BYTES, sealContextDocumentBrowser } from "./context-seal.js";
 import { transferOrderDigest } from "./fastpay-finality.js";
+
+// The server keeps its file store at a path read on import. This test gets its own, so it cannot collide with the
+// other test files that run beside it on the default one.
+process.env.TASKNODE_STORE_PATH = path.join(mkdtempSync(path.join(tmpdir(), "context-publish-l1-")), "store.json");
+process.on("exit", () => rmSync(path.dirname(process.env.TASKNODE_STORE_PATH), { recursive: true, force: true }));
+const { contextManifestInk } = await import("../../../../../server/context-publish.js");
+const { linkL1WalletToAccount } = await import("../../../../../server/repositories/account-wallets.js");
+const { openSealedContextPq, resolveTasknodeServiceXWingIdentity, verifyContextPqRawEnvelopeUpload } = await import("../../../../../server/l1/context-pq.js");
+const { fastpayTransferLockIdV1, fastpayTransferOrderDigestV3 } = await import("../../../../../server/l1/fastpay-order.js");
+const { CONTENT_KIND, POINTER_FLAG, POINTER_TARGET, SCHEMA_ID, buildFastPayPointerMemo, computeRawCidV1, decodeAnyPointerMemo, decodeEnvelopeRaw, decodeMessageHeader } = await import("../../../../../server/l1/message-protocol.js");
 
 const CHAIN_ID = "postfiat-testnet-1";
 const seed32 = (label) => createHash("sha256").update(`context-publish-l1:${label}`, "utf8").digest();
