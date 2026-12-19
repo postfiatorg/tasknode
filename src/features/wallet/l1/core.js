@@ -369,6 +369,7 @@ export class L1WalletCore {
       ownerPublicKeyHex: this.#everydayPublicKeyHex,
       everydayBackup: this.#everydayBackup,
       keyEpoch: this.#keyEpoch,
+      assertCurrent: () => this.assertCurrent(generation),
     };
   }
   #beginBalanceSync() {

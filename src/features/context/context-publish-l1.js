@@ -236,8 +236,9 @@ export async function publishContextToL1({
     const order = payment?.certificate?.order;
     if (!order) throw publishError("The pointer payment returned no order. Check the Wallet tab before publishing again.", "context_publish_anchor_unknown");
     const txHash = await orderDigest(order);
-    // From here the pointer is paid for. It is remembered until the server has recorded it, in place of any older
-    // one this browser still held for other text.
+    // From here the pointer is signed and with the validators, in a block already or still on its way. It is
+    // remembered until the server has recorded it. An older record can only be for another revision or text (one for
+    // this revision was tried above and stopped the publish unless finally refused), so it can never be used again.
     const record = { cid: prepared.body.cid, txHash, pointer: prepared.body.pointer, context: prepared.body.context, digest, destination, l1Address: address, savedAt: now() };
     writePending(storage, accountId, record);
 
