@@ -594,7 +594,7 @@ test("Postgres store: a cancelled payout takes its new order in the same row, an
     const store = new PostgresFastPayPayoutStore({ pool: scoped, leaseTtlMs: 15_000, staleSubmitMs: 0 });
     // Before the migration the table refuses the status the store writes.
     await assert.rejects(scoped.query("INSERT INTO l1_fastpay_payouts (payout_id, status, object_id, object_version, order_hash, record_json) VALUES ('probe', 'cancelled', 'x', 1, 'h', '{}')"), /l1_fastpay_payouts_status_check/);
-    await scoped.query(await readFile(new URL("../db/migrations/185_fastpay_payout_cancelled.sql", import.meta.url), "utf8"));
+    await scoped.query(await readFile(new URL("../db/migrations/186_fastpay_payout_cancelled.sql", import.meta.url), "utf8"));
 
     const stuck = await stuckPayout("pg", { store });
     const { chain } = stuck.state;

@@ -236,7 +236,7 @@ paths = [
   "server/db/migrations/148_value_accountability.sql",
   "server/db/migrations/150_value_accountability_no_routing.sql",
   "server/db/migrations/169_fastpay_payouts.sql",
-  "server/db/migrations/185_fastpay_payout_cancelled.sql",
+  "server/db/migrations/186_fastpay_payout_cancelled.sql",
   "server/evidence-file-extraction.js",
   "server/expert-badge.js",
   "server/l1/fastpay-config.js",
