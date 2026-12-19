@@ -6,8 +6,8 @@ import { contextManifestInk } from "../../../../../server/context-publish.js";
 import { linkL1WalletToAccount } from "../../../../../server/repositories/account-wallets.js";
 import { openSealedContextPq, resolveTasknodeServiceXWingIdentity, verifyContextPqRawEnvelopeUpload } from "../../../../../server/l1/context-pq.js";
 import { fastpayTransferLockIdV1, fastpayTransferOrderDigestV3 } from "../../../../../server/l1/fastpay-order.js";
-import { computeRawCidV1 } from "../../../../../server/l1/message-protocol.js";
-import { CONTEXT_ANCHOR_ATOMS, publishContextToL1 } from "../../../context/context-publish-l1.js";
+import { CONTENT_KIND, POINTER_FLAG, POINTER_TARGET, SCHEMA_ID, buildFastPayPointerMemo, computeRawCidV1, decodeAnyPointerMemo, decodeEnvelopeRaw, decodeMessageHeader } from "../../../../../server/l1/message-protocol.js";
+import { CONTEXT_ANCHOR_ATOMS, CONTEXT_ANCHOR_MAX_FEE_ATOMS, contextPointerMemoHex, publishContextToL1 } from "../../../context/context-publish-l1.js";
 import { sealPqDocGrantBrowser, sealPqEnvelopeBrowser } from "../../../collaboration/pq-doc-grants-browser.js";
 import { deriveDeterministicXWingKeypair } from "./account-link.js";
 import { CONTEXT_PQ_MAX_DOCUMENT_BYTES, sealContextDocumentBrowser } from "./context-seal.js";
@@ -101,11 +101,24 @@ test("the shared envelope sealer still gives the document-grant envelope its own
   const args = { schemaName: "pf.docs.share_grant.v1", payload: { a: 1 }, recipients: [{ xwingPublicKey: own.publicKey }], senderAccount: keys.l1Address, senderKeyEpoch: 1, signerPublicKey: dsa.publicKey, signerSecretKey: dsa.secretKey, chainId: CHAIN_ID };
   const grant = await sealPqDocGrantBrowser(args);
   assert.equal(grant.envelope.envelope_cid, grant.cid.multibaseCid);
+  const grantHeader = decodeMessageHeader(decodeEnvelopeRaw(Buffer.from(grant.rawEnvelopeBytes)).headerBytes);
+  assert.deepEqual([grantHeader.schemaName, grantHeader.kind, grantHeader.senderAccount, grantHeader.senderKeyEpoch, grantHeader.chainId],
+    ["pf.docs.share_grant.v1", CONTENT_KIND.DOCUMENT, keys.l1Address, 1, CHAIN_ID]);
+  // The checks keep their old order: a bad sender epoch is reported before a bad recipient key.
+  await assert.rejects(sealPqDocGrantBrowser({ ...args, senderKeyEpoch: -1, recipients: [{ xwingPublicKey: new Uint8Array(3) }] }), (error) => !/xwing_pubkey_invalid/.test(error.message));
   await assert.rejects(sealPqDocGrantBrowser({ ...args, senderAccount: "pf12" }), /pq_doc_grant_option_d_sender_required/);
   await assert.rejects(sealPqDocGrantBrowser({ ...args, signerPublicKey: new Uint8Array(4) }), /pq_doc_grant_ml_dsa_87_signer_required/);
   await assert.rejects(sealPqDocGrantBrowser({ ...args, recipients: [] }), /pq_doc_grant_recipients_required/);
   await assert.rejects(sealPqDocGrantBrowser({ ...args, recipients: [{ xwingPublicKey: new Uint8Array(3) }] }), /pq_doc_grant_xwing_pubkey_invalid:3/);
   await assert.rejects(sealPqEnvelopeBrowser({ header: { chainId: CHAIN_ID }, plaintext: new Uint8Array(1), recipients: [], signerPublicKey: dsa.publicKey, signerSecretKey: dsa.secretKey }), /pq_envelope_recipients_required/);
+});
+
+test("the pointer memo the wallet builds is the server's, byte for byte", () => {
+  const cid = computeRawCidV1(Buffer.from("some sealed envelope"));
+  for (const contextId of ["ctx_0123456789abcdef", ""]) {
+    const server = buildFastPayPointerMemo({ cidBin: cid.cidBin, target: POINTER_TARGET.CONTENT_BLOB, kind: CONTENT_KIND.CONTEXT, schema: SCHEMA_ID.CUSTOM, schemaName: "pf.context.v1", contextId, flags: POINTER_FLAG.PRIVATE });
+    assert.equal(contextPointerMemoHex({ cidBinHex: cid.cidBinHex, contextId }), server.memo_data);
+  }
 });
 
 test("the browser's order digest is the id the chain files a FastPay payment under", () => {
@@ -134,13 +147,13 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
 
   // One account, one linked wallet, and a chain that shows a payment in a block after some reads. The wallet and the
   // server read the same chain; `serverLag` makes the server see the block a few of its own reads later.
-  async function setup(label, { serviceHasKey = true, blocksUntilAnchored = 2, serverLag = 0 } = {}) {
+  async function setup(label, { blocksUntilAnchored = 2, serverLag = 0 } = {}) {
     const accountId = `acct_ctx_l1_${seed32(label).toString("hex").slice(0, 12)}`;
     const keys = walletKeys(label);
     const own = await deriveDeterministicXWingKeypair({ everydayBackupJson: keys.everydayBackupJson, chainId: CHAIN_ID });
     await linkL1WalletToAccount({ accountId, chainId: CHAIN_ID, l1Address: keys.l1Address, everydayPubkeyHex: keys.publicKeyHex, keyEpoch: 1, xwingPubkeyHex: own.publicKeyHex, xwingKeyId: own.keyIdHex });
     const stored = new Map();
-    const state = { accountId, keys, payments: [], phases: [], progress: [], disposed: 0, walletReads: 0, serverReads: 0, waits: [], unlocks: 0, tamper: null, unlockAddress: keys.l1Address, blocksUntilAnchored, serverLag,
+    const state = { accountId, keys, payments: [], quotes: [], phases: [], progress: [], disposed: 0, walletReads: 0, serverReads: 0, waits: [], unlocks: 0, tamper: null, unlockAddress: keys.l1Address, blocksUntilAnchored, serverLag, quotedFee: "1471", current: true,
       storage: { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: (key) => stored.delete(key) }, stored };
     const anchored = new Map();
     const chain = async (method, params) => {
@@ -157,8 +170,9 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
       const answer = { ok: res.status >= 200 && res.status < 300, status: res.status, body: structuredClone(res.body) };
       return state.tamper ? state.tamper(payload.phase, answer) : answer;
     };
-    const createWallet = async (id) => {
+    const createWallet = async (id, isCurrent) => {
       assert.equal(id, accountId);
+      assert.equal(typeof isCurrent, "function");
       const wallet = {
         address: null,
         unlock: async (passphrase) => {
@@ -168,15 +182,17 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
           return wallet.address;
         },
         sealContextDocument: (args) => sealContextDocumentBrowser({ ...keys, expectedEverydayPublicKeyHex: keys.publicKeyHex, chainId: CHAIN_ID, keyEpoch: 1, ...args }),
+        quoteFastPay: async (args) => { state.quotes.push(args); return { minimum_fee: state.quotedFee, quorum: 5, inputs: 1 }; },
         call: async (method, params) => {
-          if (method === "account") return { result: { address: params.address, public_key_hex: serviceHasKey ? "ab".repeat(2592) : null } };
           assert.equal(method, "tx");
           state.walletReads += 1;
           if (!anchored.has(params.tx_id) || state.walletReads <= state.blocksUntilAnchored) throw new Error("rpc_tx_not_found");
           return { result: { confirmed: true, receipt: { accepted: true }, tx_id: params.tx_id } };
         },
         sendFastPay: async (args) => {
-          const order = fastPayOrder({ ownerPubkeyHex: keys.publicKeyHex, recipientPubkeyHex: keys.publicKeyHex, memo: args.memo, amount: Number(args.amountAtoms) });
+          // The payment goes to whoever the client names; only the wallet's own address has this wallet's key.
+          const recipientPubkeyHex = args.to === keys.l1Address ? keys.publicKeyHex : walletKeys(`other:${args.to}`).publicKeyHex;
+          const order = fastPayOrder({ ownerPubkeyHex: keys.publicKeyHex, recipientPubkeyHex, memo: args.memo, amount: Number(args.amountAtoms) });
           state.payments.push({ ...args, order });
           const digest = fastpayTransferOrderDigestV3(order);
           anchored.set(digest, { accepted: true, tx_id: digest, order_hash: digest, from: keys.l1Address, to: args.to, amount: Number(args.amountAtoms), block_height: 1502, batch_kind: "fastpay", memos: [args.memo] });
@@ -188,7 +204,7 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     };
     const publish = (overrides = {}) => publishContextToL1({
       accountId, passphrase: "correct horse", context: { title: "  My context  ", body: "<p>Plans</p><script>alert(1)</script>", revision: 4, wordCount: 1 },
-      request, createWallet, storage: state.storage, onProgress: (step) => state.progress.push(step), wait: async (ms) => { state.waits.push(ms); }, ...overrides,
+      request, createWallet, storage: state.storage, isCurrent: () => state.current, onProgress: (step) => state.progress.push(step), wait: async (ms) => { state.waits.push(ms); }, ...overrides,
     });
     return { state, publish };
   }
@@ -211,12 +227,20 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     assert.deepEqual(paid.state.waits, [4000, 4000]);
     assert.equal(paid.state.payments.length, 1);
     const [payment] = paid.state.payments;
+    // The wallet pays itself, the fixed amount, with the quoted fee as the most it will pay, whatever the server
+    // named as destination (here Task Node's own account).
+    assert.notEqual(service.serviceAccount, paid.state.keys.l1Address);
     assert.equal(payment.amountAtoms, CONTEXT_ANCHOR_ATOMS);
-    assert.equal(payment.to, service.serviceAccount);
-    assert.equal(result.destination, service.serviceAccount);
+    assert.equal(payment.to, paid.state.keys.l1Address);
+    assert.equal(payment.maxFeeAtoms, "1471");
+    assert.deepEqual(payment.order.outputs.map((output) => output.owner_pubkey_hex), [paid.state.keys.publicKeyHex, paid.state.keys.publicKeyHex]);
+    assert.equal(result.destination, paid.state.keys.l1Address);
     assert.equal(result.txHash, fastpayTransferOrderDigestV3(payment.order));
     assert.equal(payment.memo.memo_type, "70662e707472");
     assert.equal(payment.memo.memo_format, "7635");
+    const pointer = decodeAnyPointerMemo(payment.memo);
+    assert.deepEqual([pointer.version, pointer.kind, pointer.target, pointer.flags, pointer.schemaName, pointer.cid, pointer.taskId, pointer.inlinePayload.length],
+      ["v5", CONTENT_KIND.CONTEXT, POINTER_TARGET.CONTENT_BLOB, POINTER_FLAG.PRIVATE, "pf.context.v1", result.cid, "", 0]);
     // What was pinned is what the wallet sealed, and Task Node reads the sanitized document from it.
     const envelope = pinned.get(result.cid);
     assert.ok(envelope);
@@ -231,12 +255,18 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     assert.equal(paid.state.disposed, 1);
     assert.equal(paid.state.stored.size, 0);
 
-    // Task Node's account cannot receive FastPay: the pointer payment goes back to the sender.
-    const self = await setup("self", { serviceHasKey: false, blocksUntilAnchored: 0 });
-    const selfResult = await self.publish();
-    assert.equal(selfResult.ok, true);
-    assert.equal(self.state.payments[0].to, self.state.keys.l1Address);
-    assert.deepEqual(self.state.waits, []);
+    // A fee quote above the ceiling, or one that cannot be read, is refused before anything is signed.
+    for (const quotedFee of [(BigInt(CONTEXT_ANCHOR_MAX_FEE_ATOMS) + 1n).toString(), "lots", undefined]) {
+      const costly = await setup(`costly-${quotedFee}`, { blocksUntilAnchored: 0 });
+      costly.state.quotedFee = quotedFee;
+      await assert.rejects(costly.publish(), (error) => error.code === "context_publish_fee_too_high");
+      assert.deepEqual([costly.state.payments.length, costly.state.stored.size, costly.state.disposed], [0, 0, 1]);
+    }
+    // The page was left, or the account changed, while the server prepared: the wallet signs nothing.
+    const left = await setup("left", { blocksUntilAnchored: 0 });
+    left.state.tamper = (phase, answer) => { if (phase === "prepare") left.state.current = false; return answer; };
+    await assert.rejects(left.publish(), (error) => error.code === "context_publish_abandoned");
+    assert.deepEqual([left.state.payments.length, left.state.quotes.length, left.state.disposed], [0, 0, 1]);
 
     // No passphrase, a wrong one, or another wallet in this browser: nothing is prepared and nothing is paid.
     const locked = await setup("locked");
@@ -254,8 +284,29 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
       "another cid": (body) => { body.cid = computeRawCidV1(Buffer.from("victim")).multibaseCid; },
       "a memo for another block": (body) => { body.l1Anchor.memos[0].memo_data = body.l1Anchor.memos[0].memo_data.replace(/0155122[0-9a-f]{65}/, `01551220${"7".repeat(64)}`); },
       "a memo of another type": (body) => { body.l1Anchor.memos[0].memo_type = "deadbeef"; },
+      // The right CID bytes inside a pointer that says something else: a reward, a public one, one with a task id.
+      "a pointer of another kind for the same cid": (body) => {
+        const cidBin = Buffer.from(body.cidBinHex, "hex");
+        body.l1Anchor.memos[0].memo_data = buildFastPayPointerMemo({ cidBin, target: POINTER_TARGET.CONTENT_BLOB, kind: CONTENT_KIND.REWARD, schema: SCHEMA_ID.REWARD_V1, flags: POINTER_FLAG.PRIVATE }).memo_data;
+      },
+      "a public pointer for the same cid": (body) => {
+        const cidBin = Buffer.from(body.cidBinHex, "hex");
+        body.l1Anchor.memos[0].memo_data = buildFastPayPointerMemo({ cidBin, target: POINTER_TARGET.CONTENT_BLOB, kind: CONTENT_KIND.CONTEXT, schema: SCHEMA_ID.CUSTOM, schemaName: "pf.context.v1", contextId: body.context.id, flags: POINTER_FLAG.PUBLIC }).memo_data;
+      },
+      "the right pointer with a task id added": (body) => {
+        const cidBin = Buffer.from(body.cidBinHex, "hex");
+        body.l1Anchor.memos[0].memo_data = buildFastPayPointerMemo({ cidBin, target: POINTER_TARGET.CONTENT_BLOB, kind: CONTENT_KIND.CONTEXT, schema: SCHEMA_ID.CUSTOM, schemaName: "pf.context.v1", contextId: body.context.id, taskId: "task_x", flags: POINTER_FLAG.PRIVATE }).memo_data;
+      },
+      "a destination of the server's choosing": null,
     })) {
-      const tampered = await setup(`tampered-${label}`);
+      const tampered = await setup(`tampered-${label}`, { blocksUntilAnchored: 0 });
+      if (!tamper) {
+        // Not a mismatch: the destination the server names is simply not used.
+        tampered.state.tamper = (phase, answer) => { if (phase === "prepare") answer.body.l1Anchor.destination = address("someone-else"); return answer; };
+        assert.equal((await tampered.publish()).ok, true, label);
+        assert.equal(tampered.state.payments[0].to, tampered.state.keys.l1Address, label);
+        continue;
+      }
       tampered.state.tamper = (phase, answer) => { if (phase === "prepare") tamper(answer.body); return answer; };
       await assert.rejects(tampered.publish(), (error) => error.code === "context_publish_pointer_mismatch", label);
       assert.equal(tampered.state.payments.length, 0, label);
@@ -281,14 +332,45 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     assert.equal(resumed.resumed, true);
     assert.equal(resumed.txHash, fastpayTransferOrderDigestV3(pending.state.payments[0].order));
     assert.deepEqual([pending.state.payments.length, pending.state.unlocks, pending.state.stored.size], [1, 1, 0]);
-    // Other text than the remembered pointer was for: that pointer is dropped and the new text is published afresh.
+    // Other text, or the same text at another revision, than the remembered pointer was for: a wrong passphrase
+    // leaves that pointer remembered; with the wallet open it is given up and the new text is published afresh.
     const edited = await setup("edited", { blocksUntilAnchored: 1000 });
     await assert.rejects(edited.publish({ blockAttempts: 1 }), (error) => error.code === "context_publish_anchor_pending");
     edited.state.blocksUntilAnchored = 0;
-    const fresh = await edited.publish({ context: { title: "My context", body: "<p>Other plans</p>", revision: 5 } });
-    assert.equal(fresh.resumed, undefined);
+    const otherText = { title: "My context", body: "<p>Other plans</p>", revision: 4 };
+    await assert.rejects(edited.publish({ context: otherText, passphrase: "wrong" }), /Incorrect passphrase/);
+    assert.deepEqual([edited.state.stored.size, edited.state.payments.length], [1, 1]);
+    const laterRevision = await edited.publish({ context: { title: "  My context  ", body: "<p>Plans</p><script>alert(1)</script>", revision: 5, wordCount: 1 } });
+    assert.equal(laterRevision.resumed, undefined);
     assert.equal(edited.state.payments.length, 2);
-    assert.equal(fresh.txHash, fastpayTransferOrderDigestV3(edited.state.payments[1].order));
+    assert.equal(laterRevision.txHash, fastpayTransferOrderDigestV3(edited.state.payments[1].order));
+    const fresh = await edited.publish({ context: otherText });
+    assert.equal(fresh.resumed, undefined);
+    assert.equal(edited.state.payments.length, 3);
+
+    // A recording that fails without saying the pointer is unusable (a server error, an answer nobody expected)
+    // keeps the pointer: the next publish records it, and the wallet is not asked to pay again.
+    const flaky = await setup("flaky", { blocksUntilAnchored: 0 });
+    flaky.state.tamper = (phase, answer) => (phase === "submit" ? { ok: false, status: 502, body: { ok: false, error: "context_publish_failed", message: "Context could not be published to PFT." } } : answer);
+    await assert.rejects(flaky.publish(), (error) => error.code === "context_publish_anchor_pending");
+    assert.deepEqual([flaky.state.payments.length, flaky.state.stored.size, submits(flaky.state)], [1, 1, 1]);
+    await assert.rejects(flaky.publish(), (error) => error.code === "context_publish_anchor_pending");
+    assert.deepEqual([flaky.state.payments.length, flaky.state.unlocks], [1, 1]);
+    flaky.state.tamper = null;
+    assert.equal((await flaky.publish()).resumed, true);
+    assert.deepEqual([flaky.state.payments.length, flaky.state.stored.size], [1, 0]);
+    // The server says the remembered pointer can never be recorded: it is dropped and the publish starts over.
+    const dead = await setup("dead", { blocksUntilAnchored: 0 });
+    dead.state.tamper = (phase, answer) => (phase === "submit" ? { ok: false, status: 502, body: { ok: false, error: "context_publish_failed" } } : answer);
+    await assert.rejects(dead.publish(), (error) => error.code === "context_publish_anchor_pending");
+    let refusedOnce = false;
+    dead.state.tamper = (phase, answer) => {
+      if (phase !== "submit" || refusedOnce) return answer;
+      refusedOnce = true;
+      return { ok: false, status: 409, body: { ok: false, error: "context_publish_l1_tx_not_accepted", message: "On-chain L1 transaction is not confirmed and accepted." } };
+    };
+    assert.equal((await dead.publish()).resumed, undefined);
+    assert.equal(dead.state.payments.length, 2);
 
     // The wallet sees the block before the server's own read does: the server is asked again, a few times at most.
     const lagging = await setup("lagging", { blocksUntilAnchored: 0, serverLag: 1 });
@@ -297,7 +379,7 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     const slow = await setup("slow", { blocksUntilAnchored: 0, serverLag: 1000 });
     await assert.rejects(slow.publish(), (error) => error.code === "context_publish_anchor_pending");
     assert.deepEqual([submits(slow.state), slow.state.payments.length, slow.state.stored.size], [3, 1, 1]);
-    // Too many requests is "not yet" as well: no further request, the pointer stays remembered.
+    // Too many requests is not asked again in this publish; the pointer stays remembered.
     const limited = await setup("limited", { blocksUntilAnchored: 0 });
     limited.state.tamper = (phase, answer) => (phase === "submit"
       ? { ok: false, status: 429, body: { ok: false, error: "rate_limited", message: "Too many requests. Try again after the retry window." } }
@@ -306,6 +388,10 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     assert.deepEqual([submits(limited.state), limited.state.stored.size], [1, 1]);
 
     // A refusal at submit that is not "not yet" stops at once and is not remembered.
+    // A browser that cannot store anything still publishes; it only cannot remember a paid pointer.
+    const noStorage = await setup("no-storage", { blocksUntilAnchored: 0 });
+    assert.equal((await noStorage.publish({ storage: { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("quota"); }, removeItem: () => { throw new Error("denied"); } } })).ok, true);
+
     const refused = await setup("refused", { blocksUntilAnchored: 0 });
     refused.state.tamper = (phase, answer) => (phase === "submit"
       ? { ok: false, status: 409, body: { ok: false, error: "context_publish_l1_sender_mismatch", message: "On-chain L1 transaction sender does not match the caller's linked Option D wallet." } }

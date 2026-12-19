@@ -5,7 +5,7 @@
 //   1. config   - the server names the linked wallet and Task Node's X-Wing key;
 //   2. seal     - the wallet's everyday key signs a private pf.context.v1 envelope for the wallet and for Task Node;
 //   3. prepare  - the server verifies the envelope, pins it and returns the pf.ptr v5 memo that commits to its CID;
-//   4. anchor   - the wallet sends a FastPay payment carrying that memo, as the Wallet tab's Send does;
+//   4. anchor   - the wallet sends itself a FastPay payment carrying that memo, as the Wallet tab's Send does;
 //   5. submit   - once the wallet sees the payment in a block, the server verifies it there and records the context.
 //
 // The publish route allows few requests per account, so the wait for the block is spent on the chain, through the
@@ -13,14 +13,39 @@
 // this browser and recorded by the next publish of the same text, instead of being paid for twice.
 import { requestJson } from "../../api.js";
 import { sanitizeContextHtml } from "../../../shared/context-html.js";
+import {
+  CONTENT_KIND, POINTER_FLAG, POINTER_MEMO_FORMAT_V5_HEX, POINTER_MEMO_TYPE_HEX, POINTER_TARGET, SCHEMA_ID,
+  bytesToHex, concatUint8Arrays, pbBytes, pbString, pbVarint,
+} from "../../../shared/l1-message-protocol.js";
 
-// The smallest payment the anchor carries. It goes to Task Node's account when that account can receive FastPay,
-// otherwise back to the sender.
+// What the pointer payment may cost. The wallet pays itself, so the amount comes back; only the fee is spent, and a
+// quoted fee above the ceiling is refused. Nothing the server answers changes the recipient or these numbers.
 export const CONTEXT_ANCHOR_ATOMS = "100";
-const POINTER_MEMO_TYPE_HEX = "70662e707472";
-const POINTER_MEMO_FORMAT_V5_HEX = "7635";
-// Answers of the submit step that only mean "not yet": not in a block, the chain read failed, or too many requests.
-const SUBMIT_WAIT_ERRORS = new Set(["context_publish_l1_tx_not_confirmed", "context_publish_l1_verification_unavailable", "rate_limited"]);
+export const CONTEXT_ANCHOR_MAX_FEE_ATOMS = "20000";
+const CONTEXT_SCHEMA_NAME = "pf.context.v1";
+
+// The one pf.ptr v5 memo the wallet will sign: a private pointer to the envelope it sealed, as a context blob.
+// Matches server/l1/message-codec.js encodePointerV5 byte for byte. The context id is the server's label for the
+// document; every other field is fixed here.
+export function contextPointerMemoHex({ cidBinHex, contextId = "" }) {
+  const cidBin = Uint8Array.from(String(cidBinHex).match(/../g) || [], (pair) => parseInt(pair, 16));
+  return bytesToHex(concatUint8Arrays([
+    pbBytes(1, cidBin),
+    pbVarint(2, POINTER_TARGET.CONTENT_BLOB),
+    pbVarint(3, CONTENT_KIND.CONTEXT),
+    pbVarint(4, SCHEMA_ID.CUSTOM),
+    pbString(7, String(contextId).slice(0, 128)),
+    pbVarint(8, POINTER_FLAG.PRIVATE),
+    pbString(10, CONTEXT_SCHEMA_NAME),
+  ]));
+}
+// Answers of the submit step that mean this pointer can never be recorded. Only these let a paid pointer be dropped;
+// every other failure keeps it, so the next publish records it instead of paying again.
+const SUBMIT_FINAL_REFUSALS = new Set([
+  "context_publish_cid_required", "context_publish_cid_invalid", "context_publish_l1_tx_hash_required",
+  "context_publish_l1_memo_cid_mismatch", "context_publish_l1_sender_mismatch", "context_publish_l1_chain_mismatch",
+  "context_publish_l1_tx_not_accepted",
+]);
 const PENDING_KEY_PREFIX = "tasknode.context.l1.pending-anchor:";
 const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -38,9 +63,9 @@ async function postPhase(request, path, body) {
   return request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
 
-async function defaultCreateWallet(accountId) {
+async function defaultCreateWallet(accountId, isCurrent) {
   const { L1WalletCore } = await import("../wallet/l1/core.js");
-  return new L1WalletCore(accountId);
+  return new L1WalletCore(accountId, isCurrent);
 }
 
 async function defaultOrderDigest(order) {
@@ -89,19 +114,6 @@ async function paymentInBlock(wallet, txHash) {
   }
 }
 
-// Task Node's account can be paid by FastPay only when the chain shows a key for it.
-async function anchorDestination(wallet, serviceAddress) {
-  if (!serviceAddress || serviceAddress === wallet.address) return wallet.address;
-  try {
-    const answer = await wallet.call("account", { address: serviceAddress });
-    const result = answer?.result ?? answer;
-    const account = result?.account || result;
-    const key = account?.root_authority?.everyday_public_key_hex || account?.everyday_public_key_hex || account?.public_key_hex;
-    return key ? serviceAddress : wallet.address;
-  } catch {
-    return wallet.address;
-  }
-}
 
 export async function publishContextToL1({
   accountId = "",
@@ -114,6 +126,7 @@ export async function publishContextToL1({
   createWallet = defaultCreateWallet,
   orderDigest = defaultOrderDigest,
   storage = globalThis.localStorage,
+  isCurrent = () => true,
   blockAttempts = 60,
   blockIntervalMs = 4000,
   submitAttempts = 3,
@@ -134,7 +147,8 @@ export async function publishContextToL1({
 
   const body = sanitizeContextHtml(context.body || "");
   const title = String(context.title || "Task Node Context").trim().slice(0, 120) || "Task Node Context";
-  const digest = await textDigest(`${title}\n${body}`);
+  const revision = Number(context.revision || 0);
+  const digest = await textDigest(`${revision}\n${title}\n${body}`);
   const submitOnce = (record) => postPhase(request, path, {
     phase: "submit", cid: record.cid, txHash: record.txHash, pointer: record.pointer, context: record.context,
   });
@@ -144,23 +158,27 @@ export async function publishContextToL1({
     return { ...submitted.body, ...extra };
   };
 
-  // A pointer this browser already paid for, for this very text and wallet: record it instead of paying again.
+  // A pointer this browser already paid for, for this very revision, text and wallet: record it instead of paying
+  // again. Recording needs no key, so the wallet is not opened for it. Unless the server says that pointer can
+  // never be recorded, it stays remembered.
   const pending = readPending(storage, accountId);
-  if (pending && pending.digest === digest && pending.l1Address === config.body.l1Address && now() - Number(pending.savedAt || 0) < PENDING_MAX_AGE_MS) {
+  const pendingFresh = pending && now() - Number(pending.savedAt || 0) < PENDING_MAX_AGE_MS;
+  if (pendingFresh && pending.digest === digest && pending.l1Address === config.body.l1Address) {
     onProgress("Recording the pointer already sent");
     const resumed = await submitOnce(pending);
     if (resumed.ok && resumed.body?.ok === true) return finish(resumed, { destination: pending.destination, resumed: true });
-    if (SUBMIT_WAIT_ERRORS.has(resumed.body?.error)) throw pendingError(pending);
+    if (!SUBMIT_FINAL_REFUSALS.has(resumed.body?.error)) throw pendingError(pending);
   }
-  writePending(storage, accountId, null);
 
-  const wallet = await createWallet(accountId);
+  const wallet = await createWallet(accountId, isCurrent);
   try {
     onProgress("Unlocking wallet");
     const address = await wallet.unlock(passphrase);
     if (address !== config.body.l1Address) {
       throw publishError("The wallet in this browser is not the one linked to your account. Open the Wallet tab to link it.", "context_publish_wallet_mismatch");
     }
+    // Only now, with the wallet open for another text, is an older remembered pointer given up.
+    writePending(storage, accountId, null);
 
     onProgress("Encrypting");
     const sealed = await wallet.sealContextDocument({
@@ -168,7 +186,7 @@ export async function publishContextToL1({
         title,
         body,
         body_format: "html",
-        revision: Number(context.revision || 0),
+        revision,
         published_at: new Date().toISOString(),
       },
       tasknodeXWingPublicKeyHex: config.body.tasknodeXWingPubkeyHex,
@@ -186,24 +204,34 @@ export async function publishContextToL1({
     if (!prepared.ok || prepared.body?.ok !== true) {
       throw publishError(prepared.body?.message || "Context could not be prepared for publishing.", prepared.body?.error || "");
     }
-    // The wallet signs only a pointer to the envelope it sealed itself.
+    // The wallet signs one memo only: the pointer it builds itself for the envelope it sealed. The server's answer
+    // has to be that same memo, byte for byte, or nothing is sent.
     const memo = prepared.body.l1Anchor?.memos?.[0] || prepared.body.memo || {};
-    const memoData = String(memo.memo_data || "").toLowerCase();
+    const memoData = contextPointerMemoHex({ cidBinHex: sealed.cidBinHex, contextId: prepared.body.context?.id || "" });
     if (
       prepared.body.cid !== sealed.cid
       || memo.memo_type !== POINTER_MEMO_TYPE_HEX
       || memo.memo_format !== POINTER_MEMO_FORMAT_V5_HEX
-      || !memoData.includes(sealed.cidBinHex)
+      || String(memo.memo_data || "").toLowerCase() !== memoData
     ) {
       throw publishError("The server's pointer does not match the encrypted document. Nothing was sent.", "context_publish_pointer_mismatch");
     }
 
     onProgress("Signing the pointer");
-    const destination = await anchorDestination(wallet, prepared.body.l1Anchor?.destination || config.body.tasknodeServiceAddress || "");
+    if (!isCurrent()) throw publishError("Publishing was left before the pointer was signed. Nothing was sent.", "context_publish_abandoned");
+    const destination = address;
+    const anchorMemo = { memo_type: POINTER_MEMO_TYPE_HEX, memo_format: POINTER_MEMO_FORMAT_V5_HEX, memo_data: memoData };
+    const quote = await wallet.quoteFastPay({ to: destination, amountAtoms: CONTEXT_ANCHOR_ATOMS, memo: anchorMemo });
+    let quotedFee = null;
+    try { quotedFee = BigInt(quote?.minimum_fee); } catch { quotedFee = null; }
+    if (quotedFee === null || quotedFee < 0n || quotedFee > BigInt(CONTEXT_ANCHOR_MAX_FEE_ATOMS)) {
+      throw publishError("The network fee quoted for the pointer is higher than this page allows. Nothing was sent.", "context_publish_fee_too_high");
+    }
     const payment = await wallet.sendFastPay({
       to: destination,
       amountAtoms: CONTEXT_ANCHOR_ATOMS,
-      memo: { memo_type: POINTER_MEMO_TYPE_HEX, memo_format: POINTER_MEMO_FORMAT_V5_HEX, memo_data: memoData },
+      maxFeeAtoms: quotedFee.toString(),
+      memo: anchorMemo,
     });
     if (payment?.applyCompletion) await payment.applyCompletion.catch(() => null);
     const order = payment?.certificate?.order;
@@ -226,11 +254,12 @@ export async function publishContextToL1({
     for (let attempt = 0; attempt < submitAttempts; attempt += 1) {
       submitted = await submitOnce(record);
       if (submitted.ok && submitted.body?.ok === true) break;
-      if (!SUBMIT_WAIT_ERRORS.has(submitted.body?.error)) {
+      if (SUBMIT_FINAL_REFUSALS.has(submitted.body?.error)) {
         writePending(storage, accountId, null);
         throw publishError(submitted.body?.message || "Context publish could not be recorded.", submitted.body?.error || "");
       }
-      if (submitted.body?.error === "rate_limited") break;
+      // Asked for again only while the server's own read of the chain may lag the wallet's by a moment.
+      if (!["context_publish_l1_tx_not_confirmed", "context_publish_l1_verification_unavailable"].includes(submitted.body?.error)) break;
       if (attempt + 1 < submitAttempts) await wait(submitIntervalMs);
     }
     if (!submitted?.ok || submitted.body?.ok !== true) throw pendingError(record);

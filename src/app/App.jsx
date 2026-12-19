@@ -440,6 +440,7 @@ export function App() {
     return publishContextForMode({
       ...request,
       isL1: networkMode.isL1,
+      isCurrent: () => request.isCurrent?.() !== false && !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId,
       accountId: walletAccountId,
       linkedWalletAddress,
       walletSecret: walletSecretRef.current,
@@ -1344,7 +1345,7 @@ export function App() {
               <ContextView
                 context={appState?.context}
                 isL1={networkMode.isL1}
-                linkedWalletAddress={linkedWalletAddress}
+                linkedWalletAddress={taskAddress}
                 onContextChange={refreshAppState}
                 onHydrateContext={hydrateContextPointer}
                 onPublishContext={publishContextPointer}

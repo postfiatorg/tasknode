@@ -187,11 +187,12 @@ async function loadPqDeps() {
 // Seals one private pf.msg.v1 envelope: body encrypted once, the content key wrapped for every recipient's X-Wing
 // key, the whole signed with the sender's ML-DSA-87 everyday key. The caller supplies the header fields and the
 // plaintext; the cipher suite is fixed here.
-export async function sealPqEnvelopeBrowser({ header = {}, plaintext, recipients = [], signerPublicKey, signerSecretKey } = {}) {
+// `errorPrefix` names the caller in the error codes, and the checks run in this order for every caller.
+export async function sealPqEnvelopeBrowser({ header = {}, plaintext, recipients = [], signerPublicKey, signerSecretKey, errorPrefix = "pq_envelope" } = {}) {
   const signerPk = toUint8Array(signerPublicKey);
   const signerSk = toUint8Array(signerSecretKey);
-  if (signerPk.length !== ML_DSA_87_PUBLIC_KEY_BYTES) throw new Error("pq_envelope_ml_dsa_87_signer_required");
-  if (!Array.isArray(recipients) || !recipients.length) throw new Error("pq_envelope_recipients_required");
+  if (signerPk.length !== ML_DSA_87_PUBLIC_KEY_BYTES) throw new Error(`${errorPrefix}_ml_dsa_87_signer_required`);
+  if (!Array.isArray(recipients) || !recipients.length) throw new Error(`${errorPrefix}_recipients_required`);
   const { chainId } = header;
 
   const { ml_dsa87, ml_kem768_x25519, sodium } = await loadPqDeps();
@@ -199,13 +200,15 @@ export async function sealPqEnvelopeBrowser({ header = {}, plaintext, recipients
   const aadContext = computeMessageAadContextBytes({ chainId, headerBytes, chunkIndex: 0 });
   const cek = randomBytesBrowser(AEAD_KEY_BYTES);
   const aeadNonce = randomBytesBrowser(AEAD_NONCE_BYTES);
-  const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(toUint8Array(plaintext), aadContext, null, aeadNonce, cek);
+  // A caller that serializes its own payload passes a function, so that runs here, where it always did.
+  const body = toUint8Array(typeof plaintext === "function" ? plaintext() : plaintext);
+  const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(body, aadContext, null, aeadNonce, cek);
 
   const wraps = [];
   const recipientMeta = [];
   for (const recipient of recipients) {
     const pub = toUint8Array(recipient.xwingPublicKey ?? recipient.xwing_public_key ?? recipient.publicKey);
-    if (pub.length !== XWING_PUBKEY_BYTES) throw new Error(`pq_envelope_xwing_pubkey_invalid:${pub.length}`);
+    if (pub.length !== XWING_PUBKEY_BYTES) throw new Error(`${errorPrefix}_xwing_pubkey_invalid:${pub.length}`);
     const keyId = computeRecipientKeyIdBytes(pub);
     const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(pub);
     const kek = deriveXWingWrapKekBytes({ sharedSecret, aadContext, recipientKeyId: keyId });
@@ -259,12 +262,6 @@ export async function sealPqDocGrantBrowser({
   createdAtUnixMs = Date.now(),
 } = {}) {
   if (!isOptionDAddress(senderAccount)) throw new Error("pq_doc_grant_option_d_sender_required");
-  if (toUint8Array(signerPublicKey).length !== ML_DSA_87_PUBLIC_KEY_BYTES) throw new Error("pq_doc_grant_ml_dsa_87_signer_required");
-  if (!Array.isArray(recipients) || !recipients.length) throw new Error("pq_doc_grant_recipients_required");
-  for (const recipient of recipients) {
-    const pub = toUint8Array(recipient.xwingPublicKey ?? recipient.xwing_public_key ?? recipient.publicKey);
-    if (pub.length !== XWING_PUBKEY_BYTES) throw new Error(`pq_doc_grant_xwing_pubkey_invalid:${pub.length}`);
-  }
 
   const { rawEnvelopeBytes, cid, ciphertext, cekCommitment, recipientMeta } = await sealPqEnvelopeBrowser({
     header: {
@@ -282,10 +279,11 @@ export async function sealPqDocGrantBrowser({
       x402Receipt,
       createdAtUnixMs,
     },
-    plaintext: textEncoder.encode(canonicalJson({ schema: schemaName, ...(payload || {}) })),
+    plaintext: () => textEncoder.encode(canonicalJson({ schema: schemaName, ...(payload || {}) })),
     recipients,
     signerPublicKey,
     signerSecretKey,
+    errorPrefix: "pq_doc_grant",
   });
 
   return {

@@ -35,6 +35,10 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
   // The result of a new-chain publish. The refresh that follows a publish clears the save message, so it is kept apart.
   const [publishNote, setPublishNote] = useState("");
   useEffect(() => { if (dirty) setPublishNote(""); }, [dirty]);
+  // The prompt, the passphrase typed into it and the last result belong to one network and one visit.
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  useEffect(() => { setL1UnlockOpen(false); setL1Passphrase(""); setPublishNote(""); }, [isL1]);
   const [now, setNow] = useState(() => Date.now());
   const [activeFormats, setActiveFormats] = useState({
     bold: false,
@@ -811,13 +815,15 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     setPublishNote("");
     try {
       const body = sanitizeContextHtml(editorRef.current?.innerHTML || documentState.body || "");
+      // On the new chain the passphrase prompt sits between the save and the publish, so the saved title and
+      // revision are read from the refs the save keeps, not from this render.
       const result = await onPublishContext({
-        title,
+        title: isL1 ? titleRef.current || title : title,
         body,
-        revision: documentState.revision || 0,
+        revision: (isL1 ? latestContextDocumentRef.current?.revision : 0) || documentState.revision || 0,
         wordCount: contextWordCount(body),
         path: manifestAction?.path || "/api/context/manifest/ink",
-        ...(isL1 ? { passphrase, onProgress: setPublishStep } : {}),
+        ...(isL1 ? { passphrase, onProgress: (step) => { if (mountedRef.current) setPublishStep(step); }, isCurrent: () => mountedRef.current } : {}),
       });
       setSaveMessage(result?.message || "Published to PFT.");
       if (isL1) {

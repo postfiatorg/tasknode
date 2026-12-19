@@ -14,11 +14,12 @@ export async function publishContextForMode({
   path = "/api/context/manifest/ink",
   passphrase = "",
   onProgress = undefined,
+  isCurrent = undefined,
 } = {}) {
   const context = { title, body, revision, wordCount };
   if (isL1) {
     const { publishContextToL1 } = await import("./context-publish-l1.js");
-    return publishContextToL1({ accountId, passphrase, path, context, onPublished, onProgress });
+    return publishContextToL1({ accountId, passphrase, path, context, onPublished, onProgress, ...(isCurrent ? { isCurrent } : {}) });
   }
   return publishContextToPft({ accountId, linkedWalletAddress, walletSecret, path, context, onPublished });
 }

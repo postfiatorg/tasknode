@@ -309,10 +309,12 @@ export class L1WalletCore {
   async sealContextDocument({ contextDocument, contextId = '', tasknodeXWingPublicKeyHex, tasknodeAccount = '' } = {}) {
     this.requireUnlocked();
     const generation = this.#generation;
-    if (this.#keyEpoch < 1) {
-      const appointed = await this.ensureEverydayAppointed();
-      if (!appointed.appointed) throw new Error('Activate your L1 wallet in the Wallet tab before publishing context.');
-    }
+    // Read only: publishing never appoints a key. A wallet that is not activated is sent to the Wallet tab.
+    const account = rpcResult(await this.call('account', { address: this.address }));
+    this.assertCurrent(generation);
+    const epoch = Number((account?.account || account)?.root_authority?.epoch ?? 0);
+    if (!(epoch >= 1)) throw new Error('Activate your L1 wallet in the Wallet tab before publishing context.');
+    this.#keyEpoch = epoch;
     const { sealContextDocumentBrowser } = await import('./lib/context-seal.js');
     this.assertCurrent(generation);
     const sealed = await sealContextDocumentBrowser({
