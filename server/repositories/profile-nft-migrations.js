@@ -20,6 +20,7 @@ const COLUMNS = [
   "claim_hash_hex",
   "burn_tx_hash",
   "burn_ledger_index",
+  "burn_attempts",
   "metadata_uri",
   "metadata_hash",
   "mint_tx_hash",

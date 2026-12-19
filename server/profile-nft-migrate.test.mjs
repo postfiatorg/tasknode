@@ -713,9 +713,15 @@ test("Minted is recorded only for this move, and a finished move is never turned
   // The matching record is recorded, and the target signed in the claim is kept as it was.
   l1.rows.set(TOKEN, { ...owed });
   relay.minted = true;
+  // The relay verified a different burn from the one first recorded here (a repeat whose answer
+  // was lost): its hash and ledger index are recorded together.
+  relay.mintedItem = { burnTxHash: "ef".repeat(32), burnLedgerIndex: 91 };
   const done = await l1.call({ phase: "status", nftId: "nft_1" });
   assert.equal(done.body.phase, "minted");
   assert.equal(l1.rows.get(TOKEN).target_nft_id, owed.target_nft_id);
+  assert.equal(l1.rows.get(TOKEN).burn_tx_hash, "EF".repeat(32));
+  assert.equal(l1.rows.get(TOKEN).burn_ledger_index, 91);
+  assert.equal(done.body.migration.burnValidated, true);
 });
 
 test("A second relay named unusably opens nothing; with two relays the first path serves only its own network", async () => {
@@ -798,25 +804,60 @@ test("Only the request that recorded a burn may send or release it, and late wri
   assert.equal((await lateRefresh.call(burn, { resolveEverydayKey: lateKeys.resolveEverydayKey })).body.phase, "minting");
 
   // 2b. The other order: a refresh moves the reserved row on to "minting" before the refusal comes
-  //     back. The release then does not apply; the move stays owed, the relay reports no burn, and
-  //     the same claim's burn is taken again. Nothing is stuck and nothing is reopened wrongly.
+  //     back. That move alone does not hide the fact that this was the one and only attempt and it
+  //     was definitively refused: the claim is put back, so the owner is not held to a claim they
+  //     may no longer be able to use (for example after changing key).
   const earlyRefresh = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
   const earlyKeys = await earlyRefresh.signClaim(owner);
-  const claimHash = earlyRefresh.rows.get(TOKEN).claim_hash_hex;
   earlyRefresh.hooks.onSubmitBurn = () => {
-    earlyRefresh.rows.set(TOKEN, { ...earlyRefresh.rows.get(TOKEN), status: "minting" });
+    earlyRefresh.rows.set(TOKEN, { ...earlyRefresh.rows.get(TOKEN), status: "minting", last_error: "old_chain_burn_not_validated" });
     throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 });
   };
   assert.equal((await earlyRefresh.call(burn, { resolveEverydayKey: earlyKeys.resolveEverydayKey })).status, 400);
-  assert.equal(earlyRefresh.rows.get(TOKEN).status, "minting");
-  assert.equal(earlyRefresh.rows.get(TOKEN).burn_tx_hash, TEST_BURN_TX_HASH, "the hash is kept for the relay");
-  earlyRefresh.relays["/nft-testnet-1"].statusError = "old_chain_burn_not_validated";
-  await earlyRefresh.call({ phase: "status", nftId: "nft_1" });
-  earlyRefresh.hooks.onSubmitBurn = null;
-  const again = await earlyRefresh.call(burn, { resolveEverydayKey: earlyKeys.resolveEverydayKey });
-  assert.equal(again.body.phase, "minting", JSON.stringify(again.body));
-  assert.equal(earlyRefresh.rows.get(TOKEN).burn_ledger_index, 77);
-  assert.equal(earlyRefresh.rows.get(TOKEN).claim_hash_hex, claimHash);
+  assert.equal(earlyRefresh.rows.get(TOKEN).status, "claim_signed");
+  assert.equal(earlyRefresh.rows.get(TOKEN).burn_tx_hash, "");
+  assert.equal(earlyRefresh.rows.get(TOKEN).burn_attempts, 0);
+  // With the claim open again, a changed key gets a fresh claim.
+  const rotatedOwner = deriveOptionDAccountFromSeedPhrase("legal winner thank year wave sausage worth useful legal winner thank yellow", { newOwnerAccount: owner.account });
+  const rotatedOwnerHex = Buffer.from(rotatedOwner.publicKey).toString("hex");
+  const fresh = await earlyRefresh.call(
+    { phase: "start", nftId: "nft_1", newOwnerPublicKeyHex: rotatedOwnerHex, newOwnerAccount: owner.account },
+    { resolveEverydayKey: async () => ({ publicKeyHex: rotatedOwnerHex, epoch: 2 }) }
+  );
+  assert.equal(fresh.body.phase, "claim_pending", JSON.stringify(fresh.body));
+
+  // 2c. But if a repeat was recorded after the first attempt, a refusal of the FIRST does not put
+  //     the claim back: the repeat may have landed.
+  const repeated = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const repeatedKeys = await repeated.signClaim(owner);
+  repeated.hooks.onSubmitBurn = () => {
+    repeated.rows.set(TOKEN, { ...repeated.rows.get(TOKEN), status: "minting", burn_attempts: 2 });
+    throw Object.assign(new Error("tecNO_PERMISSION"), { status: 400 });
+  };
+  assert.equal((await repeated.call(burn, { resolveEverydayKey: repeatedKeys.resolveEverydayKey })).status, 400);
+  assert.equal(repeated.rows.get(TOKEN).status, "minting");
+  assert.equal(repeated.rows.get(TOKEN).burn_tx_hash, TEST_BURN_TX_HASH);
+
+  // 2d. A refresh that read the row before a repeat took its turn writes nothing afterwards, so it
+  //     cannot make a second repeat possible while the first is outstanding.
+  const turn = twoRelayHarness(testnet1Env, { networkMode: "l1_testnet_1" });
+  const turnKeys = await turn.signClaim(owner);
+  turn.hooks.onSubmitBurn = () => { throw new Error("timeout"); };
+  await turn.call(burn, { resolveEverydayKey: turnKeys.resolveEverydayKey });
+  turn.relays["/nft-testnet-1"].statusError = "old_chain_burn_not_validated";
+  await turn.call({ phase: "status", nftId: "nft_1" });
+  const beforeRepeat = { ...turn.rows.get(TOKEN) };
+  await turn.call(burn, { resolveEverydayKey: turnKeys.resolveEverydayKey }); // the repeat: sent, answer lost
+  const duringRepeat = { ...turn.rows.get(TOKEN) };
+  assert.equal(duringRepeat.burn_attempts, 2);
+  await refreshPendingNftMigrations({
+    rows: [beforeRepeat], nfts: [{ id: "nft_1", nftTokenId: TOKEN }], env: testnet1Env, store: migrationStore(turn.rows),
+    fetchImpl: async (url) => ({ ok: true, status: String(url).endsWith("/migrate") ? 202 : 200, json: async () => ({
+      ok: true, accepted: true, nftokenId: TOKEN, running: false, error: "old_chain_burn_not_validated", issuer: turn.relays["/nft-testnet-1"].issuer,
+      chainId: "postfiat-testnet-1", collectionId: "TASKNODE-PROFILE-V1", item: null,
+    }) }),
+  });
+  assert.deepEqual(turn.rows.get(TOKEN), duringRepeat);
 
   // 3. Two repeats of an unseen burn. One is paused in its checks; the other goes through and the
   //    burn is seen validated (ledger 77). The paused one then must not send, and must not wipe

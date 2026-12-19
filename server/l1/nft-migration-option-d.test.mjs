@@ -353,7 +353,7 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
     const firstClaimHash = gated.status({ nftokenId: TOKEN_A }).item.claimHashHex;
     assert.notEqual(secondSigned.claimHashHex, firstClaimHash);
     const secondJob = { ...relayJobs[0], claimEnvelopeBase64: secondBody.claimEnvelopeBase64, burnTxHash: "EF".repeat(32) };
-    const twoClaims = (name, { burnProof = null } = {}) => {
+    const twoClaims = (name, { burnProof = null, hashKnown = true } = {}) => {
       const file = path.join(tmpDir, `${name}.json`);
       const mintedHere = new Map();
       const ledger = new FileMigrationLedgerStore(file);
@@ -366,7 +366,7 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
           checkMintReady: async () => ({ ok: true }),
           connect: async () => ({
             pinRawBlock: async () => {},
-            verifyOldChainBurn: async ({ txHash }) => (burnProof && burnProof.txHash === txHash ? burnProof : null),
+            verifyOldChainBurn: async ({ txHash }) => (hashKnown && burnProof && burnProof.txHash === txHash ? burnProof : null),
             findOldChainBurn: async ({ claimHashHex }) => (burnProof && burnProof.claimHashHex === claimHashHex ? burnProof : null),
             queryL1NftInfo: async (nftId) => mintedHere.get(nftId) || null,
             mintL1Nft: async (payload) => {
@@ -410,6 +410,21 @@ test("Option D metadata & claim envelopes, relay server health/size limits, and 
     assert.equal(promoted.burnTxHash, "EF".repeat(32));
     assert.deepEqual(promoted.replacedClaims.map((c) => c.claimHashHex), [firstClaimHash]);
     assert.equal(burnedSecond.mintedHere.size, 1);
+
+    // The same, when the burn that landed is a repeat whose hash nobody recorded: the job names
+    // another hash, and the burn is found by the second claim in its memo.
+    const lostHash = twoClaims("two-claims-burned-second-unrecorded", {
+      burnProof: { validated: true, account: oldOwner, nftokenId: TOKEN_A, claimHashHex: secondSigned.claimHashHex, txHash: "9A".repeat(32), ledgerIndex: 14 },
+    });
+    await lostHash.relay.preflight(preflightBody);
+    await lostHash.relay.preflight(secondBody);
+    lostHash.relay.start(secondJob); // names "EF…", which is not on the old chain
+    await lostHash.relay.idle();
+    assert.equal(lostHash.relay.status({ nftokenId: TOKEN_A }).error, "");
+    assert.equal(lostHash.ledger.getItem(TOKEN_A).status, "minted");
+    assert.equal(lostHash.ledger.getItem(TOKEN_A).claimHashHex, secondSigned.claimHashHex);
+    assert.equal(lostHash.ledger.getItem(TOKEN_A).burnTxHash, "9A".repeat(32), "the burn actually found");
+    assert.equal(lostHash.relay.status({ nftokenId: TOKEN_A }).item.burnTxHash, "9A".repeat(32));
 
     // The burn carries the FIRST claim: a job for the second claim does not take the record over,
     // and the first claim's own job mints.
@@ -1116,6 +1131,10 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
     assert.equal((await toolAnswer(dryRun)).out.error, "option_d_account_answer_is_for_another_account", "two addresses that disagree");
     currentAccountAnswer = { ...currentShape(pubHex), address: undefined };
     assert.equal((await toolAnswer(dryRun)).out.error, "option_d_account_answer_is_for_another_account");
+    // The oldest shape naming two different keys is not read as either.
+    currentAccountAnswer = { address: issuerAccount, everyday_public_key_hex: "ee".repeat(2592), root_authority: { epoch: 1, public_key_hex: pubHex } };
+    assert.equal((await toolAnswer(dryRun)).out.error, "option_d_everyday_key_unresolved_on_chain");
+    assert.equal(parseEverydayKeyFromAccountRpc({ ok: true, result: currentAccountAnswer }, issuerAccount), null);
     // The oldest answer, with the key only as root_authority.public_key_hex, is still read.
     currentAccountAnswer = { address: issuerAccount, root_authority: { epoch: 1, public_key_hex: pubHex } };
     assert.equal((await toolAnswer(dryRun)).out.key_epoch, 1);

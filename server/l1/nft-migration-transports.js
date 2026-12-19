@@ -105,8 +105,11 @@ export function parseEverydayKeyFromAccountRpc(raw, expectedAccount = "") {
   // top of the account; older answers named it on root_authority. The shared reader accepts both
   // and refuses a superseded or inconsistent appointment.
   // The oldest answers carried the key as root_authority.public_key_hex and had no epochs list.
-  const publicKeyHex = appointedEverydayKey(acct)
-    || (rootAuth.epochs === undefined ? String(rootAuth.public_key_hex || "").trim().toLowerCase() : "");
+  // If that shape also names the key, the two must agree.
+  const legacyKeyHex = rootAuth.epochs === undefined ? String(rootAuth.public_key_hex || "").trim().toLowerCase() : "";
+  const namedKeyHex = appointedEverydayKey(acct);
+  if (namedKeyHex && legacyKeyHex && namedKeyHex !== legacyKeyHex) return null;
+  const publicKeyHex = namedKeyHex || legacyKeyHex;
   if (publicKeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2 || !isHexString(publicKeyHex)) return null;
   return {
     account: returnedAddress || normalizedExpected,

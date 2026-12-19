@@ -221,9 +221,13 @@ export function createNftMigrationRelay(
       const jobClaimHash = sha256Bytes(job.claim).toString('hex');
       const recorded = store.getItem(job.nftokenId);
       if (recorded?.claimHashHex && String(recorded.claimHashHex).toLowerCase() !== jobClaimHash && unburned(recorded)) {
-        const proof = typeof t.verifyOldChainBurn === 'function'
-          ? await t.verifyOldChainBurn({ nftokenId: job.nftokenId, oldOwner: job.entry.oldOwner, claimHashHex: jobClaimHash, txHash: job.burnTxHash })
-          : null;
+        // First by the hash the job names; failing that, by scanning the owner's history for a
+        // burn of this NFT carrying this job's claim (a repeat burn whose answer was lost has a
+        // hash nobody recorded).
+        const lookup = { nftokenId: job.nftokenId, oldOwner: job.entry.oldOwner, expectedOldOwner: job.entry.oldOwner, claimHashHex: jobClaimHash, expectedClaimHashHex: jobClaimHash };
+        const named = typeof t.verifyOldChainBurn === 'function' ? await t.verifyOldChainBurn({ ...lookup, txHash: job.burnTxHash }) : null;
+        const namedMatches = named?.validated === true && String(named.claimHashHex || '').toLowerCase() === jobClaimHash;
+        const proof = namedMatches ? named : (typeof t.findOldChainBurn === 'function' ? await t.findOldChainBurn(lookup) : null);
         if (
           proof?.validated === true && String(proof.claimHashHex || '').toLowerCase() === jobClaimHash
           && String(proof.nftokenId || '').toUpperCase() === job.nftokenId && proof.account === job.entry.oldOwner

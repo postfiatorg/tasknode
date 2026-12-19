@@ -281,7 +281,11 @@ def appointed_everyday_key(acct: Any) -> str:
         return ""
     named = names.pop() if names else ""
     if "epochs" not in root:
-        return named or lower_hex(root.get("public_key_hex"))
+        # Oldest shape: the key on root_authority itself. If it is also named, both must agree.
+        legacy = lower_hex(root.get("public_key_hex"))
+        if named and legacy and named != legacy:
+            return ""
+        return named or legacy
     epochs = root.get("epochs")
     if not isinstance(epochs, list):
         return ""
