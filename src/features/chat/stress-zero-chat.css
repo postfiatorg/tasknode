@@ -215,6 +215,9 @@
     scroll-margin-top: var(--sz-header);
   }
 }
-@media (max-width: 400px) {
-  .sz-practice .sz-controls:has(.sz-model) > strong { font-size: 0; gap: 0; }
+.sz-controls .sz-back-chat { flex: none; gap: 5px; color: var(--tn-text); white-space: nowrap; }
+@media (max-width: 600px) {
+  .sz-practice .sz-controls:has(.sz-model) > strong { display: none; }
+  .sz-controls .sz-back-chat { margin-right: auto; padding-inline: 3px; }
+  .sz-model .model-button-label { overflow: hidden; text-overflow: ellipsis; }
 }

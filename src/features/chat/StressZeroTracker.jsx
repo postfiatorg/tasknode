@@ -1,6 +1,6 @@
 import { CoachPicker, Conversation, guideThought, ReplyBox } from "./StressZeroCoach.jsx";
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, ChevronDown, History, MessageCircle, Wind, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, History, MessageCircle, Wind } from "lucide-react";
 import { requestJson } from "../../api";
 import "./stress-zero-chat.css";
 
@@ -255,12 +255,14 @@ export function StressZeroPractice({ onExit, onFocus, focus, onChat, canChat, mo
   return <div className="sz-scroller" ref={top}>
     <section className="sz-practice" aria-label="Stress Zero">
       <header className="sz-controls">
+        <button type="button" className="sz-back-chat" title="Exit Stress Zero" disabled={saving} onClick={onExit}>
+          <ArrowLeft size={16}/>Back to chat
+        </button>
         <strong><Wind size={19}/>Stress Zero</strong>
         {!history && !done && onMode && <CoachPicker modes={modes} mode={coachMode} onMode={onMode} busy={saving}/>}
         <button type="button" aria-label={history ? "Back" : "History"} disabled={saving} onClick={() => setHistory(!history)}>
           <History size={16}/><span className="sz-history-label">{history ? "Back" : "History"}</span>
         </button>
-        <button type="button" aria-label="Exit Stress Zero" disabled={saving} onClick={onExit}><X size={18}/></button>
       </header>
       {history ? <StressZeroHistory onResume={open} onRepeat={t => open(null, t)} onDelete={id => { if (id === record.id) open(); }}/> :
         <fieldset className="sz-work" disabled={saving}>

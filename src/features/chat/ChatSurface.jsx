@@ -64,12 +64,16 @@ export function ChatSurface({
   const storedChatPersona = (() => {
     if (!chatPersonaStorageKey) return "";
     try {
-      return normalizeChatPersona(window.localStorage?.getItem(chatPersonaStorageKey) || "", { fallback: "", surfaces: true });
+      const saved = normalizeChatPersona(window.localStorage?.getItem(chatPersonaStorageKey) || "", { fallback: "", surfaces: true });
+      // Older clients persisted the full-screen practice as the default chat.
+      return saved === "stress-zero" ? "" : saved;
     } catch {
       return "";
     }
   })();
-  const [selectedPersona, setSelectedPersona] = useState(storedChatPersona || DEFAULT_CHAT_PERSONA);
+  const [chatPersona, setChatPersona] = useState(storedChatPersona || DEFAULT_CHAT_PERSONA);
+  const [practiceView, setPracticeView] = useState(null);
+  const selectedPersona = practiceView ? "stress-zero" : chatPersona;
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [personaMenuOpen, setPersonaMenuOpen] = useState(false);
@@ -84,6 +88,7 @@ export function ChatSurface({
   const [decisionTier, setDecisionTier] = useState("budget");
   // Composer modes are mutually exclusive; no argument clears them all.
   function selectComposerMode(mode = "") {
+    setPracticeView(null);
     setTaskRequestMode(mode === "task");
     setContextEditMode(mode === "edit");
     setContextRewriteMode(mode === "rewrite");
@@ -109,9 +114,7 @@ export function ChatSurface({
     accountId, active: selectedPersona === "stress-zero", signedOut,
     onSavedNotice: (text) => { setSendMessage(text); setStatusTone("muted"); window.setTimeout(() => inputRef.current?.focus(), 0); },
   });
-  const [practiceView, setPracticeView] = useState(null);
   useEffect(() => { setPracticeView(null); }, [accountId, chatSelectionKey, chatResetKey]);
-  useEffect(() => { if (selectedPersona !== "stress-zero") setPracticeView(null); }, [selectedPersona]);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   useEffect(() => {
     if (signedOut || selectedPersona !== "i-ching") return undefined;
@@ -129,7 +132,7 @@ export function ChatSurface({
       })
       .catch((error) => {
         if (cancelled) return;
-        setSelectedPersona(DEFAULT_CHAT_PERSONA);
+        setChatPersona(DEFAULT_CHAT_PERSONA);
         if (chatPersonaStorageKey) {
           try {
             window.localStorage?.setItem(chatPersonaStorageKey, DEFAULT_CHAT_PERSONA);
@@ -152,7 +155,7 @@ export function ChatSurface({
     setModelMenuOpen(false);
   }
   function persistChatPersona(personaId) {
-    setSelectedPersona(personaId);
+    setChatPersona(personaId);
     if (!chatPersonaStorageKey) return;
     try {
       window.localStorage?.setItem(chatPersonaStorageKey, personaId);
@@ -161,9 +164,9 @@ export function ChatSurface({
     }
   }
   function activateChatModality(modality) {
-    persistChatPersona(modality.id);
-    if (modality.id === "stress-zero") setPracticeView({ open: true });
     selectComposerMode();
+    if (modality.id === "stress-zero") setPracticeView({ open: true });
+    else persistChatPersona(modality.id);
     setModalityMenuOpen(false);
     setPlusMenuOpen(false);
     setSendMessage("");
@@ -243,13 +246,13 @@ export function ChatSurface({
     setSelectedMode(defaultMode);
   }, [defaultMode, storedChatMode]);
   useEffect(() => {
-    setSelectedPersona(storedChatPersona || DEFAULT_CHAT_PERSONA);
+    setChatPersona(storedChatPersona || DEFAULT_CHAT_PERSONA);
   }, [accountId, storedChatPersona]);
   useEffect(() => {
     if (!signedOut) return;
     selectComposerMode();
     setSelectedMode("Help");
-    setSelectedPersona(DEFAULT_CHAT_PERSONA);
+    setChatPersona(DEFAULT_CHAT_PERSONA);
     setPlusMenuOpen(false);
     setPersonaMenuOpen(false);
     setModalityMenuOpen(false);
@@ -1081,9 +1084,7 @@ export function ChatSurface({
             )}
             <button
               aria-label={`Exit ${activeModality.name}`}
-              onClick={() => {
-                persistChatPersona(DEFAULT_CHAT_PERSONA);
-              }}
+              onClick={() => practiceView ? setPracticeView(null) : persistChatPersona(DEFAULT_CHAT_PERSONA)}
               type="button"
             >
               <X size={12} strokeWidth={2} />
@@ -1355,18 +1356,18 @@ export function ChatSurface({
     </div>
   );
   const isStressZero = !signedOut && !isHiveChat && !historicalReadOnly && selectedPersona === "stress-zero";
-  const showPractice = isStressZero && (practiceView?.open ?? displayState === "empty");
+  const showPractice = isStressZero && practiceView.open;
   return (
     <>
     {isStressZero && (
       <div className="sz-host" hidden={!showPractice}>
-        <Suspense fallback={null}>
+        <Suspense fallback={<button type="button" onClick={() => setPracticeView(null)}>Back to chat</button>}>
           <StressZeroPractice
             modes={modes} mode={selectedMode} onMode={chooseModel}
             key={JSON.stringify([accountId, chatResetKey, chatSelectionKey])}
             focus={stressZero.focus}
             onFocus={() => stressZero.setOpen(true)}
-            onExit={() => persistChatPersona(DEFAULT_CHAT_PERSONA)}
+            onExit={() => setPracticeView(null)}
             canChat={!sending}
             onChat={snapshot => {
               setPracticeView({ open: false, snapshot });
