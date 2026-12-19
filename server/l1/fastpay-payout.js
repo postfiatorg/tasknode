@@ -400,7 +400,8 @@ export function createFastPayPayoutDriver({
     // A stored order is settled from the chain before it is sent again: one the chain has cancelled is released
     // here and the reward issued as a new order below, in place of sending the dead one for ever.
     if (["order_persisted", "submit_unknown"].includes(existing?.status) && typeof readOrderFate === "function") {
-      if ((await reconcilePayout({ payoutId: id }).catch(() => null))?.ok) existing = await store.getPayout(id);
+      await reconcilePayout({ payoutId: id }).catch(() => null);
+      existing = await store.getPayout(id);
     }
     if (existing?.status === "fallback_unknown") {
       throw Object.assign(new Error("fastpay_fallback_outcome_unknown"), { submissionAttempted: true });
@@ -859,6 +860,7 @@ export function createFastPayPayoutDriver({
       }),
     executePayout,
     reconcilePayout,
+    listPayoutObjects: typeof listPayoutObjects === "function" ? listPayoutObjects : null,
   };
 }
 

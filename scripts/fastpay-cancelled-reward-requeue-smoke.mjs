@@ -201,10 +201,12 @@ try {
     ["submit_unknown", 40, 0, "verification_response_submitted", "retry_wait", true, "retry_wait"]);
   assert.ok(!JSON.stringify(waitingRow).includes(k.stored.signedOrder.owner_signature_hex));
   // The sweep leaves a row written in the last fifteen minutes to its worker, then takes it.
-  const sweep = (memory) => sweepUnsettledFastPayPayouts({ fastpayDriver: k.driver, memory, limit: 10 });
+  const sweep = (memory) => sweepUnsettledFastPayPayouts({ fastpayDriver: { ...k.driver, listPayoutObjects: async () => k.chain.objects }, memory, limit: 5 });
   assert.ok(!(await sweep({ lastRunAt: 0, cursor: "" })).outcomes.some((o) => o.payoutId === k.taskId));
   await query("UPDATE l1_fastpay_payouts SET updated_at=now()-interval '16 minutes' WHERE payout_id=$1", [k.taskId]);
-  assert.ok((await store.listUnsettledOrders({ minAgeMs: 900_000, idsOnly: true })).some((row) => row.payoutId === k.taskId && row.signedOrder === null));
+  assert.ok((await store.listUnsettledOrders({ minAgeMs: 900_000, idsOnly: true })).some((row) => row.payoutId === k.taskId && row.signedOrder === null && row.objectId === k.objectId && row.objectVersion === 40));
+  // Other fixtures' rows are unsettled too; their objects are not in this listing, so they are set aside first.
+  await query("UPDATE l1_fastpay_payouts SET updated_at=now() WHERE payout_id<>$1 AND status IN ('order_persisted','submitting','submit_unknown')", [k.taskId]);
   assert.deepEqual((await sweep({ lastRunAt: 0, cursor: "" })).outcomes.filter((o) => o.payoutId === k.taskId), [{ payoutId: k.taskId, state: "cancelled" }]);
   assert.equal((await store.getPayout(k.taskId)).status, "cancelled");
   assert.equal((await query("SELECT status FROM l1_fastpay_payout_objects WHERE object_id=$1 AND version=41", [k.objectId])).rows[0].status, "available");

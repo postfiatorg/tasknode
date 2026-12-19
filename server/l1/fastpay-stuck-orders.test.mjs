@@ -208,50 +208,78 @@ test("a reward is issued again only after the chain cancelled its order, once, f
 });
 
 test("a payout no waiting task leads to is still settled from the chain: by the sweep, and by the next send", async () => {
-  // The sweep reads unsettled payout rows in turn and lets the driver's own rules end them.
+  // The sweep lists the payout key's objects once and hands the driver only payouts whose input has moved or gone.
   const a = await stuckPayout("sweep-a");
   const b = await stuckPayout("sweep-b", { store: a.store });
   const c = await stuckPayout("sweep-c", { store: a.store });
-  for (const stuck of [a, b, c]) stuck.state.chain.height = 5000;
+  const all = [a, b, c];
+  for (const stuck of all) stuck.state.chain.height = 5000;
   const reconciled = [];
-  const listed = [];
+  const asked = { rows: [], listings: 0 };
   // One driver per payout in this fixture (each has its own stand-in chain); the sweep sees them as one.
-  const byId = new Map([a, b, c].map((stuck) => [stuck.id, stuck]));
+  const byId = new Map(all.map((stuck) => [stuck.id, stuck]));
   const fastpayDriver = {
-    store: { listUnsettledOrders: async (options) => { listed.push(options); return (await Promise.all([...byId.keys()].map((id) => a.store.getPayout(id)))).filter((row) => row.status === "submit_unknown").map((row) => ({ payoutId: row.payoutId })); } },
+    store: { listUnsettledOrders: async (options) => {
+      asked.rows.push(options);
+      return (await Promise.all([...byId.keys()].map((id) => a.store.getPayout(id)))).filter((row) => row.status === "submit_unknown")
+        .map((row) => ({ payoutId: row.payoutId, objectId: row.objectId, objectVersion: row.objectVersion }));
+    } },
+    listPayoutObjects: async () => { asked.listings += 1; if (asked.listingDown) throw new Error("listing down"); return all.flatMap((stuck) => stuck.state.chain.objects); },
     reconcilePayout: async ({ payoutId }) => { reconciled.push(payoutId); if (payoutId === c.id && c.broken) throw new Error("chain down"); return byId.get(payoutId).driver.reconcilePayout({ payoutId }); },
   };
-  const memory = { lastRunAt: 0, cursor: "" };
-  let clock = 1_000_000;
-  const sweep = () => sweepUnsettledFastPayPayouts({ fastpayDriver, memory, now: () => clock, limit: 2 });
+  const memory = { lastRunAt: 0, running: false, retryAt: new Map() };
+  let clock = 10_000_000;
+  const sweep = () => sweepUnsettledFastPayPayouts({ fastpayDriver, memory, now: () => clock });
+  const later = (ms = 5 * 60_000) => { clock += ms; };
 
-  // Nothing cancelled yet: two are read, nothing changes, nothing is reported. A second call inside the minute waits.
-  assert.deepEqual(await sweep(), { ran: true, checked: 2, outcomes: [] });
-  assert.deepEqual(reconciled, [a.id, b.id]);
-  assert.deepEqual(listed[0], { minAgeMs: 15 * 60_000, limit: 500, idsOnly: true });
+  // Every input still stands at its version: one listing, no payout read, nothing reported. Not again for five minutes.
+  assert.deepEqual(await sweep(), { ran: true, checked: 0, outcomes: [] });
+  assert.deepEqual([asked.listings, reconciled.length], [1, 0]);
+  assert.deepEqual(asked.rows[0], { minAgeMs: 15 * 60_000, limit: 500, idsOnly: true });
+  later(4 * 60_000);
   assert.equal((await sweep()).reason, "not_due");
-  assert.equal(reconciled.length, 2);
-  // The chain cancels b's order. The next turns start after the last one read, and come round to b.
+  assert.equal(asked.listings, 1);
+  // The chain cancels b's order (input at the next version) and c's input is gone. Only those two are read.
   b.state.chain.objects = [{ objectId: b.objectId, version: 41, valueAtoms: OBJECT_VALUE }];
+  c.state.chain.objects = [];
   c.broken = true;
-  clock += 60_000;
-  assert.deepEqual(await sweep(), { ran: true, checked: 2, outcomes: [{ payoutId: c.id, state: "error", reason: "chain down" }] });
-  assert.deepEqual(reconciled.slice(2), [c.id, a.id]);
-  c.broken = false;
-  clock += 60_000;
-  assert.deepEqual(await sweep(), { ran: true, checked: 2, outcomes: [{ payoutId: b.id, state: "cancelled" }] });
+  later();
+  assert.deepEqual(await sweep(), { ran: true, checked: 2, outcomes: [{ payoutId: b.id, state: "cancelled" }, { payoutId: c.id, state: "error", reason: "chain down" }] });
+  assert.deepEqual(reconciled, [b.id, c.id]);
   assert.equal((await a.store.getPayout(b.id)).status, "cancelled");
   assert.equal(a.store.pool.get(b.objectId).version, 41);
   assert.equal(a.store.pool.get(b.objectId).leasedBy, null);
   assert.equal((await a.store.getPayout(a.id)).status, "submit_unknown");
   assert.equal(a.store.pool.get(a.objectId).leasedBy, a.id);
   // It issued nothing: only the three first sends ever reached the validators.
-  assert.deepEqual([a, b, c].map((stuck) => stuck.state.sent.length), [1, 1, 1]);
-  // A released payout is no longer listed; a driver or store that cannot do this is left alone.
-  clock += 60_000;
-  await sweep();
-  assert.ok(!reconciled.slice(6).includes(b.id));
-  assert.equal((await sweepUnsettledFastPayPayouts({ fastpayDriver: { store: {}, reconcilePayout: async () => ({}) }, memory: { lastRunAt: 0, cursor: "" } })).reason, "not_available");
+  assert.deepEqual(all.map((stuck) => stuck.state.sent.length), [1, 1, 1]);
+  // c could not be ended (its input is gone and no payment is found): it is left for an hour, then read again.
+  c.broken = false;
+  later();
+  assert.deepEqual(await sweep(), { ran: true, checked: 0, outcomes: [] });
+  assert.equal(reconciled.length, 2);
+  later(60 * 60_000);
+  assert.deepEqual(await sweep(), { ran: true, checked: 1, outcomes: [] });
+  assert.deepEqual(reconciled, [b.id, c.id, c.id]);
+  assert.equal((await a.store.getPayout(c.id)).status, "submit_unknown");
+  // A paid one whose input is gone is confirmed by the same reading.
+  c.state.chain.payments.add(c.stored.orderHash);
+  later(61 * 60_000);
+  assert.deepEqual(await sweep(), { ran: true, checked: 1, outcomes: [{ payoutId: c.id, state: "confirmed" }] });
+  assert.equal((await a.store.getPayout(c.id)).status, "confirmed");
+  // A listing that fails ends the pass with nothing read. The next pass is timed from the end of this one, and a
+  // pass still running is not entered again.
+  asked.listingDown = true;
+  later();
+  await assert.rejects(sweep(), /listing down/);
+  assert.equal(memory.running, false);
+  assert.equal(memory.lastRunAt, clock);
+  assert.equal((await sweep()).reason, "not_due");
+  memory.running = true;
+  later();
+  assert.equal((await sweep()).reason, "not_due");
+  // A driver that cannot list objects is left alone.
+  assert.equal((await sweepUnsettledFastPayPayouts({ fastpayDriver: { store: fastpayDriver.store, reconcilePayout: async () => ({}) }, memory: { lastRunAt: 0 } })).reason, "not_available");
   assert.equal((await sweepUnsettledFastPayPayouts({ fastpayDriver: null })).ran, false);
 
   // The next send of a reward whose stored order the chain has cancelled does not send the dead order again: the
@@ -654,7 +682,7 @@ test("the operator route gives the signed orders of unsettled payouts to the ope
   assert.deepEqual(ok.body.payouts, []);
   // A payout asked for by id is described whatever its state, and never with an order.
   const named = await call({ authorization: `Bearer ${token}`, search: "payout=released,unknown" });
-  assert.deepEqual(describedIds.at(-1), [stored.payoutId, "no-order", "released", "unknown"]);
+  assert.deepEqual(describedIds.at(-1), [stored.payoutId, "released", "unknown"]);
   assert.deepEqual(named.body.payouts.map((row) => [row.payout_id, row.found, row.status, row.task]), [["released", true, "cancelled", null], ["unknown", false, undefined, undefined]]);
   assert.ok(!JSON.stringify(named.body.payouts).includes("owner_signature_hex"));
   assert.equal((await call({ authorization: "Bearer nope", search: "payout=released" })).body.payouts, undefined);

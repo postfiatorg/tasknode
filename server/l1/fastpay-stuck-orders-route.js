@@ -104,7 +104,7 @@ export async function handleFastPayStuckOrdersRoute({ json, req, res, url, env =
   // one already released. States and times only; an order is given by the rule above and no other way.
   const asked = String(url.searchParams?.get?.("payout") || "").split(",").map((id) => safeText(id, 180)).filter(Boolean).slice(0, 50);
   const described = typeof source.describePayoutTasks === "function"
-    ? await source.describePayoutTasks([...payouts.map((payout) => payout.payoutId), ...asked])
+    ? await source.describePayoutTasks([...orders.map((order) => order.payout_id), ...asked])
     : [];
   const stateOf = new Map(described.map((entry) => [entry.payoutId, payoutStateEntry(entry)]));
   for (const order of orders) order.task = stateOf.get(order.payout_id)?.task ?? null;

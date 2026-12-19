@@ -212,9 +212,9 @@ export class PostgresFastPayPayoutStore {
   async listUnsettledOrders({ minAgeMs = 600_000, limit = 200, idsOnly = false } = {}) {
     this.assertDatabaseReady();
     const res = await this.db.query(
-      `SELECT payout_id, status, order_hash, updated_at,
+      `SELECT payout_id, status, order_hash, updated_at, object_id, object_version,
               CASE WHEN $3 THEN NULL ELSE record_json->'signedOrder' END AS signed_order,
-              record_json->>'recipientAccount' AS recipient_account
+              CASE WHEN $3 THEN NULL ELSE record_json->>'recipientAccount' END AS recipient_account
          FROM l1_fastpay_payouts
         WHERE status IN ('order_persisted', 'submitting', 'submit_unknown')
           AND updated_at < now() - ($1::bigint * interval '1 millisecond')
@@ -223,7 +223,7 @@ export class PostgresFastPayPayoutStore {
     );
     return res.rows.map((row) => ({
       payoutId: row.payout_id, status: row.status, orderHash: row.order_hash, signedOrder: row.signed_order,
-      recipientAccount: row.recipient_account || "",
+      recipientAccount: row.recipient_account || "", objectId: row.object_id, objectVersion: Number(row.object_version),
       updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at || ""),
     }));
   }
@@ -237,7 +237,8 @@ export class PostgresFastPayPayoutStore {
     const iso = (value) => (value instanceof Date ? value.toISOString() : String(value || ""));
     const res = await this.db.query(
       `SELECT p.payout_id, p.status, p.order_hash, p.object_version, p.last_error, p.updated_at,
-              jsonb_array_length(COALESCE(p.record_json->'cancelledOrders', '[]'::jsonb)) AS cancelled_orders,
+              CASE WHEN jsonb_typeof(p.record_json->'cancelledOrders') = 'array'
+                   THEN jsonb_array_length(p.record_json->'cancelledOrders') ELSE 0 END AS cancelled_orders,
               t.status AS task_status, t.updated_at AS task_updated_at,
               t.metadata_json->'reward_payment_guard'->>'status' AS guard_status,
               t.metadata_json->'reward_payment_guard'->>'order_hash' AS guard_order_hash,
