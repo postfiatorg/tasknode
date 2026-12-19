@@ -1,0 +1,42 @@
+# systemd --user unit for the NFT relay that mints on postfiat-testnet-1. It runs BESIDE
+# nft-migration-relay.service (the first relay, port 8872) and does not replace or restart it.
+# Copy to ~/.config/systemd/user/ and adjust the paths.
+#
+# The first environment file is the L1 relay's own (it holds the shared L1_RELAY_TOKEN; nothing is
+# copied out of it). The second is this relay's, 0600, with no secrets:
+#   NFT_MIGRATION_ENABLED=true
+#   NFT_MIGRATION_RELAY_PORT=8874
+#   NFT_MIGRATION_CHAIN_ID=postfiat-testnet-1
+#   NFT_MIGRATION_COLLECTION_ID=TASKNODE-PROFILE-V1
+#   NFT_MIGRATION_ISSUER_ACCOUNT      the issuer's pf… address on postfiat-testnet-1
+#   NFT_MIGRATION_ISSUER_KEY_FILE     the issuer's everyday key backup (0600, in a 0700 directory)
+#   NFT_MIGRATION_ISSUER_WALLET_DIR   that directory; also holds issuer.json {root_address, key_epoch}
+#   NFT_MIGRATION_LEDGER_FILE         this relay's own record of finished and in-flight moves
+#   NFT_MIGRATION_L1_TOOL             path to scripts/l1-nft-settle.py
+#   NFT_MIGRATION_L1_RPC_URLS         every validator's RPC, comma-separated (tcp://host:port)
+#   NFT_MIGRATION_OLD_CHAIN_WSS       old-chain websocket, to check the owner's burn
+#   NFT_MIGRATION_PINATA_KEYS_FILE    pinning credentials file
+#   POSTFIAT_GENESIS_HASH             genesis of the running chain (changes at every reset)
+#   POSTFIAT_ROOT_ACCOUNT_BIN         postfiat-root-account from the release the validators run
+#
+# Public entry, on the same origin as the L1 relay and without touching that service:
+#   tailscale funnel --bg --https=10000 --set-path /nft-testnet-1 http://127.0.0.1:8874/nft
+# Task Node then reaches it with NFT_MIGRATION_TESTNET_1_RELAY_PATH=/nft-testnet-1.
+#
+# The validators must accept NFT transactions over RPC (mempool_submit_signed_nft_transaction_finality,
+# or mempool_submit_signed_nft_transaction with --allow-mempool-submit). Where they do not, a move
+# stops with nft_submit_not_enabled_on_validators and can be finished later; nothing is minted twice.
+[Unit]
+Description=Task Node NFT relay for postfiat-testnet-1 (old chain -> postfiat-testnet-1)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/var/nft-relay-testnet-1/tasknode
+EnvironmentFile=%h/.config/tasknode/navcoin-relay.env
+EnvironmentFile=%h/var/nft-relay-testnet-1/relay.env
+ExecStart=%h/.nvm/versions/node/v24.22.1/bin/node server/l1/nft-migration-relay-server.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
