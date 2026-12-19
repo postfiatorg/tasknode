@@ -49,6 +49,7 @@ import {
   verifyOwnedTransferV3Signature,
 } from "./fastpay-order.js";
 import { addChainObjectsToPool, recoveryWindowHeights, sameCommitteeHeights } from "./fastpay-pool-sync.js";
+import { cancellationFromOrderFate, cancelledOrderHistory } from "./fastpay-stuck-orders.js";
 
 export * from "./fastpay-order.js";
 
@@ -223,6 +224,7 @@ export function createFastPayPayoutDriver({
   fastpayRecoveryWindow = null,
   listPayoutObjects = null,
   signOwnedTransferOrder = null,
+  readOrderFate = null,
   env = process.env,
 } = {}) {
   if (!store) throw new Error("fastpay_payout_store_required");
@@ -396,10 +398,10 @@ export function createFastPayPayoutDriver({
       error.submissionAttempted = true;
       throw error;
     }
-    if (existing?.status === "cancelled") {
-      const error = new Error("fastpay_payout_cancelled");
-      error.submissionAttempted = false;
-      throw error;
+    // A cancelled order is dead on the chain. With a fate reader configured the reward is issued again, as a new
+    // order in the same payout row; without one the payout stays closed, as before.
+    if (existing?.status === "cancelled" && typeof readOrderFate !== "function") {
+      throw Object.assign(new Error("fastpay_payout_cancelled"), { submissionAttempted: false });
     }
     if (existing?.status === "confirmed") {
       return {
@@ -412,7 +414,7 @@ export function createFastPayPayoutDriver({
       };
     }
 
-    let persisted = existing;
+    let persisted = existing?.status === "cancelled" ? null : existing;
     let pinPromise = null;
 
     if (!persisted || !persisted.orderHash || !persisted.signedOrderBytesHex) {
@@ -594,6 +596,7 @@ export function createFastPayPayoutDriver({
             keyEpoch: signer.keyEpoch,
             badge: TASK_REWARD_BADGE_LABEL,
             pointerVersion: "v5",
+            ...cancelledOrderHistory(existing),
           };
           if (typeof store.commitPreparedPayout === "function") {
             const committed = await store.commitPreparedPayout(id, recordToPersist, {
@@ -819,7 +822,7 @@ export function createFastPayPayoutDriver({
       }
       return { ok: true, state: "confirmed", recoveredFromChain: true, receipt: committed?.receipt || receipt };
     }
-    const cancelled = await provenLockCancellation(checked, persisted);
+    const cancelled = await provenLockCancellation(checked, persisted) || await cancellationFromOrderFate(readOrderFate, persisted);
     if (cancelled) {
       let updatedPayout = persisted;
       if (typeof store.cancelPayout === "function") {

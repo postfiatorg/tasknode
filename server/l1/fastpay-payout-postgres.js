@@ -232,7 +232,8 @@ export class PostgresFastPayPayoutStore {
         "SELECT * FROM l1_fastpay_payouts WHERE payout_id = $1",
         [id]
       );
-      if (persisted.rows[0]) {
+      // A cancelled row holds a dead order; the reward takes a fresh object and replaces it (commitPreparedPayout).
+      if (persisted.rows[0] && persisted.rows[0].status !== "cancelled") {
         return { alreadyPersisted: true, existingPayout: rowToPayout(persisted.rows[0]) };
       }
 
@@ -310,7 +311,8 @@ export class PostgresFastPayPayoutStore {
         "SELECT * FROM l1_fastpay_payouts WHERE payout_id = $1 FOR UPDATE",
         [id]
       );
-      if (existing.rows[0]) {
+      const reissue = existing.rows[0]?.status === "cancelled";
+      if (existing.rows[0] && !reissue) {
         return { created: false, payout: rowToPayout(existing.rows[0]) };
       }
 
@@ -329,8 +331,18 @@ export class PostgresFastPayPayoutStore {
         throw error;
       }
 
+      // Issued again after a cancellation: the same row takes the new order, only while it is still cancelled.
       const inserted = await client.query(
+        reissue
+          ? `
+          UPDATE l1_fastpay_payouts
+          SET task_id = $2, lane = $3, status = 'order_persisted', object_id = $4, object_version = $5,
+              order_hash = $6, lock_id = $7, cid = $8, raw_envelope_hex = $9, record_json = $10::jsonb,
+              active_worker_token = '', active_worker_claimed_at = NULL, last_error = '', updated_at = now()
+          WHERE payout_id = $1 AND status = 'cancelled'
+          RETURNING *
         `
+          : `
           INSERT INTO l1_fastpay_payouts (
             payout_id, task_id, lane, status, object_id, object_version,
             order_hash, lock_id, cid, raw_envelope_hex, record_json
@@ -352,6 +364,10 @@ export class PostgresFastPayPayoutStore {
         ]
       );
 
+      if (!inserted.rows[0]) {
+        throw Object.assign(new Error("fastpay_payout_reissue_lost"), { submissionAttempted: false, retryable: true });
+      }
+
       if (pinOutbox?.cid && pinOutbox?.rawEnvelopeHex) {
         await client.query(
           `
@@ -359,7 +375,9 @@ export class PostgresFastPayPayoutStore {
               payout_id, cid, raw_envelope_hex, task_id, schema_name, status
             )
             VALUES ($1, $2, $3, $4, $5, 'queued')
-            ON CONFLICT (payout_id) DO NOTHING
+            ON CONFLICT (payout_id) DO ${reissue ? `UPDATE SET cid = EXCLUDED.cid, raw_envelope_hex = EXCLUDED.raw_envelope_hex,
+              status = 'queued', attempts = 0, last_error = '', next_attempt_at = now(), claimed_by = '', claimed_at = NULL,
+              pinned_at = NULL, updated_at = now()` : "NOTHING"}
           `,
           [
             id,
