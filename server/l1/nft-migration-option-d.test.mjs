@@ -889,6 +889,7 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
   let height = 50;
   let acceptReceipt = true;
   let submitNotAllowed = false;
+  const statusHeights = [];
   let finalitySubmitAnswer = { ok: false, error: "unknown method" };
   let receiptTxId = "tx_optd_1";
   // What the mock validator answers when a submit method is called with no transaction.
@@ -909,6 +910,7 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
         res.end(JSON.stringify(obj));
       };
       if (body.method === "status") {
+        if (statusHeights.length) return reply({ ok: true, result: { block_height: statusHeights.shift(), block_tip_hash: "aa".repeat(48), state_root: "bb".repeat(48), genesis_hash: POSTFIAT_TESTNET_1_GENESIS_HASH } });
         return reply({ ok: true, result: { block_height: height, block_tip_hash: "aa".repeat(48), state_root: "bb".repeat(48), genesis_hash: POSTFIAT_TESTNET_1_GENESIS_HASH } });
       }
       if (body.method === "account") {
@@ -1006,6 +1008,12 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
     assert.deepEqual(methodsSeen, ["status", "account", "nft_fee_quote", "mempool_submit_signed_nft_transaction_finality", "mempool_submit_signed_nft_transaction"]);
     // The signer was tried, on a transaction bound to a genesis no chain has.
     assert.deepEqual(signerSaw().at(-1), { genesis_hash: "00".repeat(48) });
+
+    // Around each block the validators report different heights for a moment. That is waited out,
+    // not refused.
+    statusHeights.push(height, height + 1);
+    assert.deepEqual(await mintReady({ rpcUrls: [url, url] }), { ok: true, submitMethod: "mempool_submit_signed_nft_transaction" });
+    assert.equal(statusHeights.length, 0);
 
     // The signer a real mint would use must run and must hold the key the chain has appointed,
     // and that key must be the one this relay signs metadata with.

@@ -300,6 +300,29 @@ def appointed_everyday_key(acct: Any) -> str:
     return key
 
 
+def settled_fleet_status(
+    rpc_urls: list[str],
+    *,
+    genesis_hash: str,
+    timeout: float = 30.0,
+    bearer_token: str = "",
+    wait_s: float = 15.0,
+) -> dict[str, Any]:
+    """fleet_status, asked again for a short while when the validators are mid-block.
+
+    For a moment around each block the validators report different heights. That is not a fault,
+    so it is waited out. A wrong genesis, or disagreement that lasts, is still refused.
+    """
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            return fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
+        except SettleError as exc:
+            if "exact fleet convergence" not in str(exc) or time.monotonic() >= deadline:
+                raise
+            time.sleep(1.0)
+
+
 def verify_option_d_account(
     rpc_url: str,
     source: str,
@@ -547,7 +570,7 @@ def mint_ready(
         raise SettleError("mint_issuer_is_not_this_wallet")
     if not wallet["public_hex"]:
         raise SettleError("issuer_wallet_public_key_required")
-    status = fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
+    status = settled_fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
     if not genesis_hash or status.get("genesis_hash") != genesis_hash:
         raise SettleError("genesis differs from configured postfiat-testnet-1 authority")
     appointed: list[str] = []
@@ -662,7 +685,7 @@ def submit(
     if not rpc_urls:
         raise SettleError("rpc_urls_required_for_live_or_quoted_submit")
 
-    status = fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
+    status = settled_fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
     target_height = int(status["height"]) + 1
     lap("status_s")
 
