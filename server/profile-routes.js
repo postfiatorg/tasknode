@@ -46,11 +46,11 @@ import { recordUserObservabilityEvent } from "./repositories/user-observability.
 import { evaluateExpertBadge } from "./expert-badge.js";
 
 // The account's network setting decides which NFT relay a new move uses. It is read only when the
-// postfiat-testnet-1 relay is configured. A failed read counts as the old chain: nothing new is
-// offered or started on the new relay.
+// postfiat-testnet-1 relay is configured. A read that fails is reported as "unknown", which opens
+// no new move on either relay; a move whose old copy is already destroyed still finishes.
 async function accountNetworkModeForNftMigration(accountId) {
   if (!accountId || !nftMigrationTestnet1RelayPath(process.env)) return "";
-  return getAccountNetworkMode(accountId).catch(() => "");
+  return getAccountNetworkMode(accountId).catch(() => "unknown");
 }
 
 const recommendedConnectionsPrompt = loadPrompt("profile/recommended_connections_v1.md");

@@ -901,6 +901,16 @@ test("Relay finishes a migration only for a claim the owner signed and a burn th
     await other.idle();
     assert.match(other.status({ nftokenId: TOKEN_1 }).error, /claim_envelope_invalid|claim_field_mismatch/);
     assert.equal(mintCalls, 1);
+
+    // A relay for an earlier network checks a claim exactly as before: it never asks the validators
+    // whether they take NFT transactions, even when validator addresses and a tool are configured.
+    const earlier = createNftMigrationRelay(
+      { ...settings, ledgerFile: path.join(tmpDir, "l3.json"), rpcUrls: ["tcp://127.0.0.1:9"], l1Tool: path.join(tmpDir, "no-such-tool"), issuerWalletDir: tmpDir },
+      { connect, issuer: migrationIssuer, checkMintReady: async () => { throw new Error("must not be asked"); } }
+    );
+    const checked = await earlier.preflight({ entry: job.entry, newOwnerAccount: owner.account, claimEnvelopeBase64: job.claimEnvelopeBase64 });
+    assert.equal(checked.verified, true);
+    assert.equal(checked.chainId, "postfiat-wan-devnet-2");
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

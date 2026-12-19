@@ -17,7 +17,7 @@ import { RETIREMENT_MODE, computeMigratedSerial, decodeMigrationClaim } from './
 import {
   connectNftMigrationTransports,
   createL1EverydayKeyResolver,
-  queryL1NftSubmitReady,
+  queryL1NftMintReady,
   signerFromKeyFile,
 } from './nft-migration-transports.js';
 
@@ -43,17 +43,22 @@ export function nftMigrationRelaySettings(env = process.env) {
   };
 }
 
-// `connect`, `ledgerStore`, `issuer`, `resolveEverydayKey` and `checkSubmitReady` are injectable for tests.
+// `connect`, `ledgerStore`, `issuer`, `resolveEverydayKey` and `checkMintReady` are injectable for tests.
 export function createNftMigrationRelay(
   settings,
-  { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null, resolveEverydayKey = null, checkSubmitReady = null, env = process.env } = {}
+  { connect = connectNftMigrationTransports, ledgerStore = null, issuer = null, resolveEverydayKey = null, checkMintReady = null, env = process.env } = {}
 ) {
-  // With validator addresses configured, a claim is only called good while those validators take
-  // NFT transactions. Without them (the first relay's settings) nothing is asked, as before.
-  const submitReady = checkSubmitReady
-    || (Array.isArray(settings.rpcUrls) && settings.rpcUrls.length
-      ? () => queryL1NftSubmitReady({ l1Tool: settings.l1Tool, rpcUrls: settings.rpcUrls, chainId: settings.chainId })
-      : null);
+  // On postfiat-testnet-1 a claim is called good only while this exact mint can be made: the
+  // owner destroys the old copy next. The check is not optional there; if it cannot be run, the
+  // claim is refused. A relay for an earlier network asks nothing, as before.
+  const mintReadinessRequired = settings.chainId === DEFAULT_L1_CHAIN_ID;
+  const mintReady = !mintReadinessRequired
+    ? null
+    : checkMintReady
+      || ((operation) => queryL1NftMintReady({
+        l1Tool: settings.l1Tool, rpcUrls: settings.rpcUrls || [], chainId: settings.chainId,
+        issuerWalletDir: settings.issuerWalletDir, operation,
+      }));
   const store = ledgerStore || new FileMigrationLedgerStore(settings.ledgerFile);
   const signer = issuer || signerFromKeyFile(settings.issuerKeyFile, { account: settings.issuerAccount || '' });
   const defaultResolveEverydayKey = resolveEverydayKey || createL1EverydayKeyResolver({ rpcUrls: settings.rpcUrls || [], env });
@@ -114,9 +119,15 @@ export function createNftMigrationRelay(
       : Number(claim.retirementMode) !== RETIREMENT_MODE.BURN_FIRST ? 'retirement_mode'
       : '';
     if (mismatch) throw Error(`claim_field_mismatch:${mismatch}`);
-    if (submitReady) {
-      const ready = await submitReady();
-      if (ready?.ok !== true) throw Error(text(ready?.error || 'nft_submit_not_enabled_on_validators', 80));
+    if (mintReady) {
+      // The metadata is signed only after the burn, so its hash and address are stand-ins of the
+      // real size here. Issuer, collection, serial and owner are the real ones.
+      const ready = await mintReady({
+        operation: 'nft_mint', issuer: signer.account, collection_id: settings.collectionId,
+        serial: expectedSerial.toString(), owner: parsed.newOwnerAccount,
+        metadata_hash: '00'.repeat(48), metadata_uri: `ipfs://${'b'.repeat(59)}`, flags: 1,
+      });
+      if (ready?.ok !== true) throw Error(text(ready?.error || 'nft_mint_readiness_unknown', 80));
     }
     const cid = computeRawCidV1(parsed.claim);
     const claimHashHex = sha256Bytes(parsed.claim).toString('hex');

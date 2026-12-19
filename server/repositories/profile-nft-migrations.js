@@ -43,18 +43,24 @@ export async function listNftMigrationsForAccount(accountId) {
 }
 
 // Creates the row, or updates the named columns of an existing one. Returns the row.
-export async function saveNftMigration(nftokenId, patch = {}) {
+// `unlessStatus` names statuses that must not be overwritten: if the row is in one of them when
+// the update runs, nothing is written and the row is returned as it stands. The check and the
+// write are one statement, so a request that read the row earlier cannot undo a later one.
+export async function saveNftMigration(nftokenId, patch = {}, { unlessStatus = [] } = {}) {
   const tokenId = String(nftokenId || "").toUpperCase();
   const keys = COLUMNS.filter((key) => key in patch);
+  const guarded = Array.isArray(unlessStatus) ? unlessStatus.map(String) : [];
   const existing = await getNftMigration(tokenId);
   if (existing) {
     if (!keys.length) return existing;
     const sets = [...keys.map((key, i) => `${key} = $${i + 2}`), "updated_at = now()"].join(", ");
-    const res = await query(`UPDATE profile_nft_migrations SET ${sets} WHERE nftoken_id = $1 RETURNING *`, [
+    const guard = guarded.length ? ` AND NOT (status = ANY($${keys.length + 2}::text[]))` : "";
+    const res = await query(`UPDATE profile_nft_migrations SET ${sets} WHERE nftoken_id = $1${guard} RETURNING *`, [
       tokenId,
       ...keys.map((key) => patch[key]),
+      ...(guarded.length ? [guarded] : []),
     ]);
-    return res.rows[0];
+    return res.rows[0] || getNftMigration(tokenId);
   }
   const values = [tokenId, ...keys.map((key) => patch[key])];
   const res = await query(

@@ -104,7 +104,9 @@ export function parseEverydayKeyFromAccountRpc(raw, expectedAccount = "") {
   // The chain now lists appointments in root_authority.epochs and carries the active key at the
   // top of the account; older answers named it on root_authority. The shared reader accepts both
   // and refuses a superseded or inconsistent appointment.
-  const publicKeyHex = appointedEverydayKey(acct);
+  // The oldest answers carried the key as root_authority.public_key_hex and had no epochs list.
+  const publicKeyHex = appointedEverydayKey(acct)
+    || (rootAuth.epochs === undefined ? String(rootAuth.public_key_hex || "").trim().toLowerCase() : "");
   if (publicKeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2 || !isHexString(publicKeyHex)) return null;
   return {
     account: returnedAddress || normalizedExpected,
@@ -187,26 +189,62 @@ export function createL1EverydayKeyResolver({
   };
 }
 
-// Asks the validators, without submitting anything, whether they take NFT transactions over RPC.
-// The relay asks this before it tells anyone a claim is good, because the next thing the owner
-// does is destroy the old copy: a chain that cannot mint must stop the move before that.
-export async function queryL1NftSubmitReady({ l1Tool, rpcUrls = [], chainId = "", timeoutMs = 45_000 } = {}) {
-  const flags = [
-    ...(chainId ? ["--chain-id", String(chainId)] : []),
-    ...(Array.isArray(rpcUrls) && rpcUrls.length ? ["--rpc-urls", rpcUrls.join(",")] : []),
-  ];
+// Runs l1-nft-settle.py and returns the one JSON object it prints. A success is believed only
+// from a clean exit. When the tool exits non-zero it has printed its refusal: that answer is kept
+// (the bare exec error carries the command line and hides the reason), but only as a refusal.
+// A timeout, a signal, unreadable output, or "ok" beside a failed exit is a plain failure.
+async function runL1NftTool(l1Tool, args, label, { timeoutMs = 600_000, maxBuffer = 32 * 1024 * 1024 } = {}) {
   let stdout = "";
+  let failed = null;
   try {
-    ({ stdout } = await run(l1Tool, [...flags, "submit-ready"], { maxBuffer: 1024 * 1024, timeout: timeoutMs }));
+    ({ stdout } = await run(l1Tool, args, { maxBuffer, timeout: timeoutMs }));
   } catch (error) {
+    failed = error;
     stdout = String(error?.stdout || "");
   }
+  let out = null;
   try {
-    const out = JSON.parse(stdout);
-    return out?.ok === true ? { ok: true, submitMethod: String(out.submit_method || "") } : { ok: false, error: String(out?.error || "l1_nft_submit_ready_unknown").slice(0, 80) };
+    out = JSON.parse(stdout);
   } catch {
-    return { ok: false, error: "l1_nft_submit_ready_unknown" };
+    out = null;
   }
+  const isObject = out !== null && typeof out === "object" && !Array.isArray(out);
+  if (!failed) {
+    if (!isObject) throw new Error(`l1_nft_tool_failed:${label}:unreadable_answer`);
+    return out;
+  }
+  const exited = typeof failed.code === "number" && !failed.killed && !failed.signal;
+  if (exited && isObject && out.ok === false) return out;
+  throw new Error(`l1_nft_tool_failed:${label}:${exited ? `exit_${failed.code}` : "did_not_finish"}`);
+}
+
+const L1_NFT_SUBMIT_METHODS = ["mempool_submit_signed_nft_transaction_finality", "mempool_submit_signed_nft_transaction"];
+
+// Asks, without signing or submitting anything, whether this mint can be made now: validators
+// agreed and on the configured chain and genesis, the issuer's key appointed, the operation
+// quoted and affordable, and a submit method served. The relay asks this before it tells anyone
+// a claim is good, because the next thing the owner does is destroy the old copy.
+// `operation` is the nft_mint operation with `serial` as a decimal string.
+export async function queryL1NftMintReady({ l1Tool, rpcUrls = [], chainId = "", issuerWalletDir = "", operation = null, timeoutMs = 60_000 } = {}) {
+  if (!l1Tool || !issuerWalletDir || !Array.isArray(rpcUrls) || !rpcUrls.length || !operation) {
+    return { ok: false, error: "nft_mint_readiness_unconfigured" };
+  }
+  const operationJson = JSON.stringify({ ...operation, serial: "__SERIAL__" }).replace('"__SERIAL__"', String(BigInt(operation.serial)));
+  const args = [
+    ...(chainId ? ["--chain-id", String(chainId)] : []),
+    "--rpc-urls", rpcUrls.join(","),
+    "mint-ready", "--wallet-dir", issuerWalletDir, "--operation-json", operationJson,
+  ];
+  let out;
+  try {
+    out = await runL1NftTool(l1Tool, args, "mint-ready", { timeoutMs, maxBuffer: 1024 * 1024 });
+  } catch {
+    return { ok: false, error: "nft_mint_readiness_unknown" };
+  }
+  if (out.ok === true && L1_NFT_SUBMIT_METHODS.includes(out.submit_method) && (!chainId || out.chain_id === chainId)) {
+    return { ok: true, submitMethod: out.submit_method };
+  }
+  return { ok: false, error: out.ok === false ? String(out.error || "nft_mint_readiness_unknown").slice(0, 80) : "nft_mint_readiness_unknown" };
 }
 
 // `l1Tool` is the path of l1-nft-settle.py; `issuerWalletDir` holds the migration issuer's wallet.
@@ -235,16 +273,7 @@ export async function connectNftMigrationTransports({
   ];
   const tool = async (args) => {
     const started = Date.now();
-    let stdout = "";
-    try {
-      ({ stdout } = await run(l1Tool, [...baseToolFlags, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 }));
-    } catch (error) {
-      // The tool prints one JSON object and exits non-zero when it refuses. Keep that answer:
-      // the bare exec error carries the command line (local paths) and hides the reason.
-      stdout = String(error?.stdout || "");
-      if (!stdout.trim().startsWith("{")) throw new Error(`l1_nft_tool_failed:${args[0]}:${String(error?.code ?? "no_answer")}`);
-    }
-    const out = JSON.parse(stdout);
+    const out = await runL1NftTool(l1Tool, [...baseToolFlags, ...args], args[0]);
     // One line per call, so a slow move can be explained from the log. No secrets pass through here.
     console.error(`nft-l1-tool ${args[0]} ${Date.now() - started}ms${out.timings ? ` ${JSON.stringify(out.timings)}` : ""}`);
     return out;
@@ -356,6 +385,7 @@ export async function connectNftMigrationTransports({
 
   const accountNfts = async (account) => {
     const out = await tool(["account-nfts", "--account", account]);
+    if (out?.ok === false) throw new Error("l1_account_nfts_unavailable");
     return out?.result?.nfts || [];
   };
 

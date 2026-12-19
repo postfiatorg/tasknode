@@ -253,9 +253,26 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
         key_epoch: 1,
       })
     );
-    // Stands in for scripts/l1-nft-settle.py: these validators take NFT transactions.
-    const readyTool = path.join(tmpDir, "ready-tool.sh");
-    writeFileSync(readyTool, '#!/bin/sh\necho \'{"ok": true, "submit_method": "mempool_submit_signed_nft_transaction_finality"}\'\n', { mode: 0o755 });
+    // Stands in for scripts/l1-nft-settle.py. It says yes only to the question the relay must ask:
+    // mint-ready, from the issuer's wallet, for this issuer, collection and owner.
+    const readyTool = path.join(tmpDir, "ready-tool.py");
+    writeFileSync(
+      readyTool,
+      [
+        "#!/usr/bin/env python3",
+        "import json, sys",
+        "a = sys.argv[1:]",
+        "def after(flag): return a[a.index(flag) + 1] if flag in a else ''",
+        "op = json.loads(after('--operation-json') or '{}')",
+        `good = ('mint-ready' in a and after('--chain-id') == ${JSON.stringify(CHAIN_ID)} and after('--wallet-dir') == ${JSON.stringify(tmpDir)}`,
+        `    and after('--rpc-urls') == ${JSON.stringify(rpcUrl)} and op.get('operation') == 'nft_mint' and op.get('issuer') == ${JSON.stringify(issuerAccount)}`,
+        `    and op.get('owner') == ${JSON.stringify(ownerAccount)} and op.get('collection_id') == ${JSON.stringify(DEFAULT_OFFICIAL_COLLECTION_ID)}`,
+        "    and isinstance(op.get('serial'), int) and op['serial'] >= 2**63)",
+        `print(json.dumps({'ok': True, 'submit_method': 'mempool_submit_signed_nft_transaction_finality', 'chain_id': ${JSON.stringify(CHAIN_ID)}} if good else {'ok': False, 'error': 'unexpected_arguments'}))`,
+        "sys.exit(0 if good else 1)",
+      ].join("\n") + "\n",
+      { mode: 0o755 }
+    );
     const relayToken = "r".repeat(40);
     const relayEnv = {
       L1_RELAY_TOKEN: relayToken,
