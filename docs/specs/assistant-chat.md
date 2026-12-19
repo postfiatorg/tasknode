@@ -62,7 +62,7 @@ name one thing you are grateful for, or go directly to a quick check-in.
 Enter a negative thought, rate the pain it causes now and choose how much
 pain feels appropriate. Both questions use a 1–10 scale. Explain in your
 own words why the chosen level fits this thought, then select Talk it through.
-This reason stays with the thought in History. The Instant guide uses the reason, both ratings,
+This reason stays with the thought in History. The selected coach uses the reason, both ratings,
 the higher-order intention, gratitude, optional saved focus and the current
 session to suggest a positive intention behind the pain, identify supported
 distortions and explain how the thought affects the goal. It opens the
@@ -163,6 +163,11 @@ The optional focus dialog reads and updates
 `/api/stress-zero/profile`. Migration 184 keys `stress_zero_profiles` by
 account and `account_context_briefings` by account and purpose. The digest
 records its source hash and time.
+
+The header picker shares the account’s model selection with Chat. Switch before
+the first analysis or between replies without leaving the practice. Each new
+request, including a retry, uses the model selected at submission. The menu shows
+free options and API prices. Paid selections use chat credit.
 
 The inline guide submits thought and talk requests to `/api/stress-zero/guide`.
 Both accept an optional focus. Thought returns structured analysis with the

@@ -144,6 +144,13 @@ export function ChatSurface({
       cancelled = true;
     };
   }, [chatPersonaStorageKey, selectedPersona, signedOut]);
+  function chooseModel(mode) {
+    if (!mode.enabled) return;
+    setSelectedMode(mode.label);
+    try { if (chatModeStorageKey) window.localStorage?.setItem(chatModeStorageKey, mode.label); }
+    catch { /* Keep the selection in memory if storage is unavailable. */ }
+    setModelMenuOpen(false);
+  }
   function persistChatPersona(personaId) {
     setSelectedPersona(personaId);
     if (!chatPersonaStorageKey) return;
@@ -1329,18 +1336,7 @@ export function ChatSurface({
                       key={mode.label}
                       mode={mode}
                       selected={mode.label === selectedMode}
-                      onClick={() => {
-                        if (!mode.enabled) return;
-                        setSelectedMode(mode.label);
-                        if (chatModeStorageKey) {
-                          try {
-                            window.localStorage?.setItem(chatModeStorageKey, mode.label);
-                          } catch {
-                            /* storage unavailable: selection still applies for this session */
-                          }
-                        }
-                        setModelMenuOpen(false);
-                      }}
+                      onClick={() => chooseModel(mode)}
                     />
                   ))}
                 </div>
@@ -1366,6 +1362,7 @@ export function ChatSurface({
       <div className="sz-host" hidden={!showPractice}>
         <Suspense fallback={null}>
           <StressZeroPractice
+            modes={modes} mode={selectedMode} onMode={chooseModel}
             key={JSON.stringify([accountId, chatResetKey, chatSelectionKey])}
             focus={stressZero.focus}
             onFocus={() => stressZero.setOpen(true)}

@@ -1,4 +1,4 @@
-import { Conversation, guideThought, ReplyBox } from "./StressZeroCoach.jsx";
+import { CoachPicker, Conversation, guideThought, ReplyBox } from "./StressZeroCoach.jsx";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, ChevronDown, History, MessageCircle, Wind, X } from "lucide-react";
 import { requestJson } from "../../api";
@@ -151,7 +151,9 @@ export function StressZeroHistory({ onResume, onRepeat, onDelete, refresh = 0 })
   </div>;
 }
 
-export function StressZeroPractice({ onExit, onFocus, focus, onChat, canChat }) {
+export function StressZeroPractice({ onExit, onFocus, focus, onChat, canChat, modes = [], mode = "Instant", onMode }) {
+  const coachMode = mode === "Help" ? "Instant" : mode;
+  const selection = modes.find(option => option.label === coachMode);
   const [record, setRecord] = useState(() => ({ id: crypto.randomUUID(), revision: 0, practice: empty }));
   const [history, setHistory] = useState(false);
   const [text, setText] = useState("");
@@ -191,6 +193,10 @@ export function StressZeroPractice({ onExit, onFocus, focus, onChat, canChat }) 
   // resume this exact thought without appending the same message a second time.
   async function save(nextStep, nextThoughts = thoughts, guide = false, retry = false) {
     if (saving) return;
+    if (guide && onMode && !selection?.enabled) {
+      setError("This model is unavailable. Choose another model above.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -198,7 +204,7 @@ export function StressZeroPractice({ onExit, onFocus, focus, onChat, canChat }) 
       resetFields();
       if (guide) {
         setWaiting(true);
-        const answered = await guideThought(saved.practice);
+        const answered = await guideThought(saved.practice, coachMode);
         await persist(saved, { ...saved.practice, thoughts: [...saved.practice.thoughts.slice(0, -1), answered] });
       }
     } catch (e) {
@@ -248,13 +254,19 @@ export function StressZeroPractice({ onExit, onFocus, focus, onChat, canChat }) 
   </button>;
   return <div className="sz-scroller" ref={top}>
     <section className="sz-practice" aria-label="Stress Zero">
-      <header>
+      <header className="sz-controls">
         <strong><Wind size={19}/>Stress Zero</strong>
-        <button type="button" disabled={saving} onClick={() => setHistory(!history)}><History size={16}/>{history ? "Back" : "History"}</button>
+        {!history && !done && onMode && <CoachPicker modes={modes} mode={coachMode} onMode={onMode} busy={saving}/>}
+        <button type="button" aria-label={history ? "Back" : "History"} disabled={saving} onClick={() => setHistory(!history)}>
+          <History size={16}/><span className="sz-history-label">{history ? "Back" : "History"}</span>
+        </button>
         <button type="button" aria-label="Exit Stress Zero" disabled={saving} onClick={onExit}><X size={18}/></button>
       </header>
       {history ? <StressZeroHistory onResume={open} onRepeat={t => open(null, t)} onDelete={id => { if (id === record.id) open(); }}/> :
         <fieldset className="sz-work" disabled={saving}>
+          {!done && selection?.billingPolicy === "provider_api_cost" && <small className="sz-cost">
+            {coachMode} uses chat credit at API rates. Your next request includes the current thought and recent discussion.
+          </small>}
           {!done && <ol>{stages.map((title, i) => <li key={title} aria-current={title.toLowerCase() === step ? "step" : undefined}>
             {i + 1} {title === "Reflect" ? "Discuss" : title}</li>)}</ol>}
           {step === "start" && <>

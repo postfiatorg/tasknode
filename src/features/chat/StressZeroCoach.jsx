@@ -1,9 +1,54 @@
-import { useEffect, useRef } from "react";
-import { ArrowUp, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowUp, ChevronDown, Sparkles } from "lucide-react";
 import { distortionMeanings } from "../../../shared/stress-zero-distortions.js";
 import { requestJson } from "../../api";
+import { ModelOption } from "./AppChatDialogs.jsx";
 
-export async function guideThought(practice) {
+export function CoachPicker({ modes, mode, onMode, busy }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  const button = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = e => { if (!root.current?.contains(e.target)) setOpen(false); };
+    const escape = e => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      button.current?.focus();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const paid = modes.some(option => option.label === mode && option.billingPolicy === "provider_api_cost");
+  return <div className="sz-model" ref={root} onBlur={e => {
+    if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+  }}>
+    <button type="button" ref={button} className="model-button" aria-expanded={open}
+      aria-label={`Choose model, current model: ${mode}`} title={mode} disabled={busy}
+      onClick={() => setOpen(!open)}>
+      <span className="model-button-label">{mode}</span>
+      {paid && <span title="Uses chat credit" aria-hidden="true">$</span>}<ChevronDown size={14}/>
+    </button>
+    {open && !busy && <div className="model-menu" role="group" aria-label="Stress Zero models">
+      {modes.filter(option => option.label !== "Help").map(option => {
+        const free = option.label === "Instant" || option.label === "Thinking";
+        const description = free ? "Free · DeepSeek Flash" + (option.label === "Thinking" ? " · More reasoning" : "") : option.description;
+        return <ModelOption key={option.label} mode={{ ...option, description }} disabled={!option.enabled}
+          selected={option.label === mode} onClick={() => {
+            onMode(option);
+            setOpen(false);
+            button.current?.focus();
+          }}/>;
+      })}
+    </div>}
+  </div>;
+}
+
+export async function guideThought(practice, mode) {
   const active = practice.thoughts.at(-1);
   const analysis = active.analysis;
   const state = {
@@ -19,8 +64,8 @@ export async function guideThought(practice) {
   });
   const result = await requestJson("/api/stress-zero/guide", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: analysis ? "talk" : "thought", mode: "Instant", state }),
-    signal: AbortSignal.timeout(60000),
+    body: JSON.stringify({ kind: analysis ? "talk" : "thought", mode, state }),
+    signal: AbortSignal.timeout(mode === "Instant" ? 60000 : 300000),
   });
   const body = result.body;
   if (!result.ok || !body?.ok || !(analysis ? body.text : body.opening && body.positive_intention)) {
