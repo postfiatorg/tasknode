@@ -182,7 +182,7 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
           return wallet.address;
         },
         sealContextDocument: (args) => sealContextDocumentBrowser({ ...keys, expectedEverydayPublicKeyHex: keys.publicKeyHex, chainId: CHAIN_ID, keyEpoch: 1, ...args }),
-        quoteFastPay: async (args) => { state.quotes.push(args); return { minimum_fee: state.quotedFee, quorum: 5, inputs: 1 }; },
+        quoteFastPay: async (args) => { state.quotes.push(args); state.onQuote?.(); return { minimum_fee: state.quotedFee, quorum: 5, inputs: 1 }; },
         call: async (method, params) => {
           assert.equal(method, "tx");
           state.walletReads += 1;
@@ -190,8 +190,10 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
           return { result: { confirmed: true, receipt: { accepted: true }, tx_id: params.tx_id } };
         },
         sendFastPay: async (args) => {
-          // The payment goes to whoever the client names; only the wallet's own address has this wallet's key.
-          const recipientPubkeyHex = args.to === keys.l1Address ? keys.publicKeyHex : walletKeys(`other:${args.to}`).publicKeyHex;
+          // As the real wallet does: `toSelf` pays the key the wallet holds; a named address pays whatever key the
+          // chain reports for it, which here is never this wallet's.
+          const recipientPubkeyHex = args.toSelf === true ? keys.publicKeyHex : walletKeys(`other:${args.to}`).publicKeyHex;
+          args = { ...args, to: args.toSelf === true ? keys.l1Address : args.to };
           const order = fastPayOrder({ ownerPubkeyHex: keys.publicKeyHex, recipientPubkeyHex, memo: args.memo, amount: Number(args.amountAtoms) });
           state.payments.push({ ...args, order });
           const digest = fastpayTransferOrderDigestV3(order);
@@ -233,6 +235,8 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     assert.equal(payment.amountAtoms, CONTEXT_ANCHOR_ATOMS);
     assert.equal(payment.to, paid.state.keys.l1Address);
     assert.equal(payment.maxFeeAtoms, "1471");
+    assert.equal(payment.toSelf, true);
+    assert.deepEqual(paid.state.quotes.map((quote) => [quote.toSelf, quote.to, quote.amountAtoms]), [[true, undefined, CONTEXT_ANCHOR_ATOMS]]);
     assert.deepEqual(payment.order.outputs.map((output) => output.owner_pubkey_hex), [paid.state.keys.publicKeyHex, paid.state.keys.publicKeyHex]);
     assert.equal(result.destination, paid.state.keys.l1Address);
     assert.equal(result.txHash, fastpayTransferOrderDigestV3(payment.order));
@@ -267,6 +271,11 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     left.state.tamper = (phase, answer) => { if (phase === "prepare") left.state.current = false; return answer; };
     await assert.rejects(left.publish(), (error) => error.code === "context_publish_abandoned");
     assert.deepEqual([left.state.payments.length, left.state.quotes.length, left.state.disposed], [0, 0, 1]);
+    // The same when the page is left, or the network switched, while the fee was being quoted.
+    const leftLate = await setup("left-late", { blocksUntilAnchored: 0 });
+    leftLate.state.onQuote = () => { leftLate.state.current = false; };
+    await assert.rejects(leftLate.publish(), (error) => error.code === "context_publish_abandoned");
+    assert.deepEqual([leftLate.state.payments.length, leftLate.state.quotes.length, leftLate.state.stored.size], [0, 1, 0]);
 
     // No passphrase, a wrong one, or another wallet in this browser: nothing is prepared and nothing is paid.
     const locked = await setup("locked");
@@ -367,10 +376,16 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     dead.state.tamper = (phase, answer) => {
       if (phase !== "submit" || refusedOnce) return answer;
       refusedOnce = true;
-      return { ok: false, status: 409, body: { ok: false, error: "context_publish_l1_tx_not_accepted", message: "On-chain L1 transaction is not confirmed and accepted." } };
+      return { ok: false, status: 409, body: { ok: false, error: "context_publish_l1_sender_mismatch", message: "On-chain L1 transaction sender does not match the caller's linked Option D wallet." } };
     };
     assert.equal((await dead.publish()).resumed, undefined);
     assert.equal(dead.state.payments.length, 2);
+    // "Not accepted" can also mean the confirmation is not there yet, so it keeps the pointer.
+    const unsure = await setup("unsure", { blocksUntilAnchored: 0 });
+    unsure.state.tamper = (phase, answer) => (phase === "submit" ? { ok: false, status: 409, body: { ok: false, error: "context_publish_l1_tx_not_accepted" } } : answer);
+    await assert.rejects(unsure.publish(), (error) => error.code === "context_publish_anchor_pending");
+    await assert.rejects(unsure.publish(), (error) => error.code === "context_publish_anchor_pending");
+    assert.deepEqual([unsure.state.payments.length, unsure.state.stored.size], [1, 1]);
 
     // The wallet sees the block before the server's own read does: the server is asked again, a few times at most.
     const lagging = await setup("lagging", { blocksUntilAnchored: 0, serverLag: 1 });

@@ -44,7 +44,6 @@ export function contextPointerMemoHex({ cidBinHex, contextId = "" }) {
 const SUBMIT_FINAL_REFUSALS = new Set([
   "context_publish_cid_required", "context_publish_cid_invalid", "context_publish_l1_tx_hash_required",
   "context_publish_l1_memo_cid_mismatch", "context_publish_l1_sender_mismatch", "context_publish_l1_chain_mismatch",
-  "context_publish_l1_tx_not_accepted",
 ]);
 const PENDING_KEY_PREFIX = "tasknode.context.l1.pending-anchor:";
 const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -177,8 +176,6 @@ export async function publishContextToL1({
     if (address !== config.body.l1Address) {
       throw publishError("The wallet in this browser is not the one linked to your account. Open the Wallet tab to link it.", "context_publish_wallet_mismatch");
     }
-    // Only now, with the wallet open for another text, is an older remembered pointer given up.
-    writePending(storage, accountId, null);
 
     onProgress("Encrypting");
     const sealed = await wallet.sealContextDocument({
@@ -219,16 +216,18 @@ export async function publishContextToL1({
 
     onProgress("Signing the pointer");
     if (!isCurrent()) throw publishError("Publishing was left before the pointer was signed. Nothing was sent.", "context_publish_abandoned");
+    // `toSelf` makes the wallet use the key it holds as the recipient, not a key the chain reports for its address.
     const destination = address;
     const anchorMemo = { memo_type: POINTER_MEMO_TYPE_HEX, memo_format: POINTER_MEMO_FORMAT_V5_HEX, memo_data: memoData };
-    const quote = await wallet.quoteFastPay({ to: destination, amountAtoms: CONTEXT_ANCHOR_ATOMS, memo: anchorMemo });
+    const quote = await wallet.quoteFastPay({ toSelf: true, amountAtoms: CONTEXT_ANCHOR_ATOMS, memo: anchorMemo });
     let quotedFee = null;
     try { quotedFee = BigInt(quote?.minimum_fee); } catch { quotedFee = null; }
     if (quotedFee === null || quotedFee < 0n || quotedFee > BigInt(CONTEXT_ANCHOR_MAX_FEE_ATOMS)) {
       throw publishError("The network fee quoted for the pointer is higher than this page allows. Nothing was sent.", "context_publish_fee_too_high");
     }
+    if (!isCurrent()) throw publishError("Publishing was left before the pointer was signed. Nothing was sent.", "context_publish_abandoned");
     const payment = await wallet.sendFastPay({
-      to: destination,
+      toSelf: true,
       amountAtoms: CONTEXT_ANCHOR_ATOMS,
       maxFeeAtoms: quotedFee.toString(),
       memo: anchorMemo,
@@ -237,7 +236,8 @@ export async function publishContextToL1({
     const order = payment?.certificate?.order;
     if (!order) throw publishError("The pointer payment returned no order. Check the Wallet tab before publishing again.", "context_publish_anchor_unknown");
     const txHash = await orderDigest(order);
-    // From here the pointer is paid for. It is remembered until the server has recorded it.
+    // From here the pointer is paid for. It is remembered until the server has recorded it, in place of any older
+    // one this browser still held for other text.
     const record = { cid: prepared.body.cid, txHash, pointer: prepared.body.pointer, context: prepared.body.context, digest, destination, l1Address: address, savedAt: now() };
     writePending(storage, accountId, record);
 

@@ -37,6 +37,8 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
   useEffect(() => { if (dirty) setPublishNote(""); }, [dirty]);
   // The prompt, the passphrase typed into it and the last result belong to one network and one visit.
   const mountedRef = useRef(true);
+  const isL1Ref = useRef(isL1);
+  isL1Ref.current = isL1;
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => { setL1UnlockOpen(false); setL1Passphrase(""); setPublishNote(""); }, [isL1]);
   const [now, setNow] = useState(() => Date.now());
@@ -823,7 +825,7 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
         revision: (isL1 ? latestContextDocumentRef.current?.revision : 0) || documentState.revision || 0,
         wordCount: contextWordCount(body),
         path: manifestAction?.path || "/api/context/manifest/ink",
-        ...(isL1 ? { passphrase, onProgress: (step) => { if (mountedRef.current) setPublishStep(step); }, isCurrent: () => mountedRef.current } : {}),
+        ...(isL1 ? { passphrase, onProgress: (step) => { if (mountedRef.current) setPublishStep(step); }, isCurrent: () => mountedRef.current && isL1Ref.current } : {}),
       });
       setSaveMessage(result?.message || "Published to PFT.");
       if (isL1) {
