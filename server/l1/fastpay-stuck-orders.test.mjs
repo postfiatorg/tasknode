@@ -38,9 +38,13 @@ function fakeChain({ height = 1200, objects = [] } = {}) {
   const chain = { height, objects, payments: new Set(), calls: [], submitted: [], attest: null };
   chain.rpc = async (method, params = {}) => {
     chain.calls.push(method);
-    if (method === "status") return { block_height: chain.height };
+    if (method === "status") return { block_height: chain.height, ...(chain.compactFrom ? { fastpay_compact_recovery_activation_height: chain.compactFrom } : {}) };
     if (method === "tx") return chain.payments.has(params.tx_id) ? { confirmed: true, tx_id: params.tx_id } : notFound();
-    if (method === "fastpay_recovery_committee") return chain.committeeReport;
+    if (method === "fastpay_recovery_committee") {
+      (chain.committeeAsked ||= []).push(params);
+      if (chain.noActiveCommittee && params.epoch === undefined) throw new Error("no FastPay v3 committee admits new orders at the current height");
+      return chain.committeeReport;
+    }
     if (method === "owned_cancel_attest_v3") return chain.attest(params);
     if (method === "mempool_submit_fastlane_primary_finality") {
       chain.submitted.push(params.fastlane_primary_json);
@@ -245,6 +249,38 @@ test("reward reconciliation requeues a reward whose order the chain cancelled, a
   assert.equal(after.outcomes[0].state, "held");
   assert.equal(requeued.length, 1);
 
+  // A cancellation proved by fence answers alone, with the payout store still holding the order as live, marks the
+  // guard failed but does not requeue: the worker would only send the dead order again.
+  const fenced = await stuckPayout("requeue-fenced");
+  fenced.state.chain.height = 5000;
+  const fencedGuard = { status: "submit_unknown", lane: "fastpay", order_hash: fenced.stored.orderHash, fastpay_lock_id: fenced.stored.lockId };
+  const fencedRun = await reconcileRewardPayments({ apply: true, env: {} }, {
+    fastpayDriver: fenced.driver,
+    queryFastPayOrder: async () => ({ confirmed: false, cancellation: { kind: "cancelled_fence", lockId: fenced.stored.lockId } }),
+    verifyFastPayLockCancellation: async () => true,
+    loadPendingRows: async () => [{ task_id: fenced.id, guard: fencedGuard }],
+    applyFastPayUpdate: async () => true,
+    touchReconciliationTimestamp: async () => {},
+    requeueCancelledReward: async () => { throw new Error("must not be called"); },
+  });
+  assert.deepEqual([fencedRun.outcomes[0].state, fencedRun.outcomes[0].evidence.cancelled], ["failed_payment_requires_retry", true]);
+  assert.equal((await fenced.store.getPayout(fenced.id)).status, "submit_unknown");
+
+  // A paid reward is confirmed and never requeued, whatever the objects look like.
+  const paidOne = await stuckPayout("requeue-paid");
+  paidOne.state.chain.height = 5000;
+  paidOne.state.chain.payments.add(paidOne.stored.orderHash);
+  paidOne.state.chain.objects = [{ objectId: paidOne.objectId, version: 41, valueAtoms: OBJECT_VALUE }];
+  const paidRun = await reconcileRewardPayments({ apply: true, env: {} }, {
+    fastpayDriver: paidOne.driver,
+    loadPendingRows: async () => [{ task_id: paidOne.id, guard: { status: "submit_unknown", lane: "fastpay", order_hash: paidOne.stored.orderHash } }],
+    applyFastPayUpdate: async () => true,
+    touchReconciliationTimestamp: async () => {},
+    requeueCancelledReward: async () => { throw new Error("must not be called"); },
+  });
+  assert.equal(paidRun.outcomes[0].state, "paid_reconciled");
+  assert.equal((await paidOne.store.getPayout(paidOne.id)).status, "confirmed");
+
   // A guard write that did not take (another worker moved it) means no requeue from this pass.
   const other = await stuckPayout("requeue-lost");
   other.state.chain.height = 5000;
@@ -277,6 +313,8 @@ function signedAttestation(member, order, { signedLock = fastpayCancelReservatio
 test("cancelling a stored order: dry run asks no validator, a quorum of verified attestations files one decision", async () => {
   const committee = makeTestCommittee(6, "validator");
   const report = committee.asLiveCommitteeResponse({ genesisHash: fastpayDomain.genesis_hash, registryId: fastpayDomain.registry_id, epoch: 1 });
+  // The live report repeats the chain's identity inside the committee.
+  Object.assign(report.committee, { chain_id: fastpayDomain.chain_id, genesis_hash: fastpayDomain.genesis_hash });
   const arrange = async (label) => {
     const stuck = await stuckPayout(label);
     const { chain } = stuck.state;
@@ -288,7 +326,7 @@ test("cancelling a stored order: dry run asks no validator, a quorum of verified
       return signedAttestation(committee.members.find((member) => member.validatorId === validatorId), signedOrder.order);
     };
     const filings = [];
-    const buildFiling = async (input) => { filings.push(input); return JSON.stringify({ operation: { kind: "fast_pay_compact_recovery_decision", compact: "00" } }); };
+    const buildFiling = async (input) => { filings.push(input); return JSON.stringify({ operation: { kind: input.compact ? "fast_pay_compact_recovery_decision" : "fast_pay_recovery_decision" } }); };
     const cancel = (options = {}) => cancelStoredOrderOnChain({ rpc: chain.rpc, signedOrder, listPayoutObjects: chain.listPayoutObjects, buildFiling, ...options });
     return { stuck, chain, signedOrder, filings, cancel };
   };
@@ -321,6 +359,9 @@ test("cancelling a stored order: dry run asks no validator, a quorum of verified
   assert.deepEqual(Object.keys(transaction.operation.request.signed_order.signed_order), ["order", "owner_pubkey_hex", "owner_signature_hex"]);
   assert.deepEqual(transaction.operation.request.cancel_attestations.map((entry) => entry.validator_id), ["validator-1", "validator-2", "validator-3", "validator-4", "validator-5"]);
   assert.equal(first.filings[0].committee, report.committee);
+  // This chain names no activation height for the compact filing, so the text form is asked for.
+  assert.equal(first.filings[0].compact, false);
+  assert.deepEqual(first.chain.committeeAsked, [{ epoch: 1 }, {}]);
   // The payout worker then sees the cancellation and frees the reward.
   assert.equal((await first.stuck.driver.reconcilePayout({ payoutId: first.stuck.id })).state, "cancelled");
   // Asked again, there is nothing to cancel.
@@ -366,10 +407,49 @@ test("cancelling a stored order: dry run asks no validator, a quorum of verified
   assert.deepEqual(late.filings.map((filing) => filing.transaction.operation.request.submitted_at_height), [5001, 5002]);
   assert.equal(late.chain.calls.filter((method) => method === "owned_cancel_attest_v3").length, 5);
 
+  // From the chain's activation height the compact filing is asked for. With no committee admitting new orders the
+  // order's own committee attests, and a named attesting epoch is passed on. A refused receipt is reported.
+  const compact = await arrange("cancel-compact");
+  Object.assign(compact.chain, { compactFrom: 1, noActiveCommittee: true });
+  const attestParams = [];
+  const attestCompact = compact.chain.attest;
+  compact.chain.attest = (params) => { attestParams.push(params); return attestCompact(params); };
+  compact.chain.onSubmit = () => ({ tx_id: "aa".repeat(48), finality: { receipt: { accepted: false, code: "rejected", message: "NotYetValid" } } });
+  const refusedReceipt = await compact.cancel({ submit: true, attestingEpoch: 1, maxSubmitAttempts: 1 });
+  assert.deepEqual([refusedReceipt.action, refusedReceipt.reason], ["not_cancelled", "receipt_refused:rejected:NotYetValid"]);
+  assert.equal(compact.filings[0].compact, true);
+  assert.deepEqual(compact.chain.committeeAsked, [{ epoch: 1 }, { epoch: 1 }]);
+  assert.ok(attestParams.every((params) => params.attesting_epoch === 1));
+  const fallback = await arrange("cancel-own-committee");
+  fallback.chain.noActiveCommittee = true;
+  fallback.chain.onSubmit = () => { fallback.chain.objects = [{ objectId: fallback.stuck.objectId, version: 41, valueAtoms: OBJECT_VALUE }]; return {}; };
+  assert.equal((await fallback.cancel({ submit: true })).action, "cancelled");
+  // An order that names another committee than the chain recorded for its epoch is not sent to any validator.
+  const foreign = await arrange("cancel-foreign");
+  foreign.chain.committeeReport = { ...report, committee: { ...report.committee, registry_root: "9".repeat(96) } };
+  assert.deepEqual([(await foreign.cancel({ submit: true })).reason, foreign.chain.calls.includes("owned_cancel_attest_v3")], ["fastpay_cancel_order_committee_mismatch", false]);
+
+  // Validators that sign two different forms do not make one quorum: three of one and three of the other is none,
+  // and the form that reaches five is the one filed, alone.
+  const mixed = await arrange("cancel-mixed");
+  const signForm = (params, lockForm) => signedAttestation(
+    committee.members.find((member) => member.validatorId === params.validator_id), mixed.signedOrder.order,
+    lockForm ? { signedLock: mixed.signedOrder.order.recovery.lock_id } : {},
+  );
+  mixed.chain.attest = (params) => signForm(params, ["validator-1", "validator-3", "validator-5"].includes(params.validator_id));
+  const split = await mixed.cancel({ submit: true });
+  assert.deepEqual([split.action, split.reason, mixed.chain.submitted.length], ["refused", "fastpay_cancel_quorum_not_met:3:5", 0]);
+  mixed.chain.attest = (params) => signForm(params, params.validator_id !== "validator-1");
+  mixed.chain.onSubmit = () => { mixed.chain.objects = [{ objectId: mixed.stuck.objectId, version: 41, valueAtoms: OBJECT_VALUE }]; return {}; };
+  assert.equal((await mixed.cancel({ submit: true })).action, "cancelled");
+  assert.deepEqual(mixed.filings[0].transaction.operation.request.cancel_attestations.map((entry) => entry.validator_id), ["validator-2", "validator-3", "validator-4", "validator-5", "validator-6"]);
+
   // Never before the decision height, never for an order that is paid, and never with a signature that is not the owner's.
   const early = await arrange("cancel-early");
-  early.chain.height = 1140;
-  assert.deepEqual([(await early.cancel({ submit: true })).action, early.chain.submitted.length], ["none", 0]);
+  for (const height of [1140, 1141]) {
+    early.chain.height = height;
+    assert.deepEqual([(await early.cancel({ submit: true })).reason, early.chain.submitted.length], ["order_is_open", 0]);
+  }
   early.chain.height = 5000;
   early.chain.payments.add(early.stuck.stored.orderHash);
   assert.equal((await early.cancel({ submit: true })).reason, "order_is_anchored");
@@ -382,11 +462,16 @@ test("cancelling a stored order: dry run asks no validator, a quorum of verified
   // The attestation bytes: a validator signs the reservation of the lock; a chain before that rule signed the lock.
   const { order } = early.signedOrder;
   const [member, otherMember] = committee.members;
-  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order), member.publicKeyHex, order), true);
-  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order, { signedLock: order.recovery.lock_id }), member.publicKeyHex, order), true);
-  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order, { signedLock: "ab".repeat(48) }), member.publicKeyHex, order), false);
-  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order), otherMember.publicKeyHex, order), false);
-  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order, { overrides: { inputs: [{ id: order.inputs[0].id, version: 41 }] } }), member.publicKeyHex, order), false);
+  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order), member.publicKeyHex, order), "reservation");
+  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order, { signedLock: order.recovery.lock_id }), member.publicKeyHex, order), "lock");
+  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order, { signedLock: "ab".repeat(48) }), member.publicKeyHex, order), "");
+  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order), otherMember.publicKeyHex, order), "");
+  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order, { overrides: { inputs: [{ id: order.inputs[0].id, version: 41 }] } }), member.publicKeyHex, order), "");
+  assert.equal(verifyFastPayCancelAttestation(signedAttestation(member, order, { overrides: { domain: { ...order.domain, schema: "postfiat-owned-certificate-domain-v2" } } }), member.publicKeyHex, order), "");
+  // Field order inside an input does not matter; the fields do.
+  const reordered = signedAttestation(member, order);
+  reordered.inputs = reordered.inputs.map((input) => ({ version: input.version, id: input.id }));
+  assert.equal(verifyFastPayCancelAttestation(reordered, member.publicKeyHex, order), "reservation");
   assert.match(fastpayCancelReservationId(order.recovery.lock_id), /^[0-9a-f]{96}$/);
   assert.throws(() => buildCancelDecisionTransaction({ signedOrder: early.signedOrder, attestations: [], submittedAtHeight: 5001 }), /fastpay_cancel_attestations_required/);
   await assert.rejects(collectCancelAttestations({ rpc: early.chain.rpc, signedOrder: early.signedOrder, committeeReport: {} }), /fastpay_cancel_committee_unavailable/);

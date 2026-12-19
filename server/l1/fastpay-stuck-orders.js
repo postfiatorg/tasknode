@@ -202,23 +202,32 @@ export function fastpayCancelAttestationSigningBytes(attestation = {}) {
 // The attestation on the wire names the order's lock. What a validator signs names the reservation of that lock,
 // `fastpayCancelReservationId(lock)`; a chain before that rule signs the lock itself. Both are taken, as the
 // chain's own filing builder does (verify_fastpay_cancel_reservation, then verify_fastpay_cancel_attestation_v1).
+// Returns which form verified, "reservation" or "lock", or "" when neither did. The two forms never count towards
+// one quorum: the chain's builder refuses a mix.
 export function verifyFastPayCancelAttestation(attestation, validatorPublicKeyHex, order) {
   try {
-    if (!attestation || attestation.schema !== FASTPAY_CANCEL_ATTESTATION_SCHEMA_V1) return false;
+    if (!attestation || attestation.schema !== FASTPAY_CANCEL_ATTESTATION_SCHEMA_V1) return "";
     const lockId = order?.recovery?.lock_id;
-    if (attestation.lock_id !== lockId || JSON.stringify(attestation.inputs) !== JSON.stringify(order.inputs)) return false;
+    const inputs = Array.isArray(attestation.inputs) ? attestation.inputs : [];
+    if (attestation.lock_id !== lockId || inputs.length !== order.inputs.length
+        || inputs.some((input, index) => input?.id !== order.inputs[index].id || Number(input.version) !== Number(order.inputs[index].version))) {
+      return "";
+    }
     const { domain } = attestation;
-    if (!domain || domain.chain_id !== order.domain.chain_id || domain.genesis_hash !== order.domain.genesis_hash
-        || Number(domain.protocol_version) !== Number(order.domain.protocol_version)) return false;
+    if (!domain || domain.schema !== order.domain.schema || domain.chain_id !== order.domain.chain_id
+        || domain.genesis_hash !== order.domain.genesis_hash
+        || Number(domain.protocol_version) !== Number(order.domain.protocol_version)) return "";
     const publicKey = Buffer.from(String(validatorPublicKeyHex), "hex");
     const signature = Buffer.from(String(attestation.signature_hex), "hex");
-    if (publicKey.length !== ml_dsa87.lengths.publicKey || signature.length !== ml_dsa87.lengths.signature) return false;
+    if (publicKey.length !== ml_dsa87.lengths.publicKey || signature.length !== ml_dsa87.lengths.signature) return "";
     const context = Buffer.from(FASTPAY_CANCEL_ATTESTATION_CONTEXT_V1, "utf8");
-    return [fastpayCancelReservationId(lockId), lockId].some((signedLock) => ml_dsa87.verify(
+    const signedOver = (signedLock) => ml_dsa87.verify(
       signature, fastpayCancelAttestationSigningBytes({ ...attestation, lock_id: signedLock }), publicKey, { context }
-    ));
+    );
+    if (signedOver(fastpayCancelReservationId(lockId))) return "reservation";
+    return signedOver(lockId) ? "lock" : "";
   } catch {
-    return false;
+    return "";
   }
 }
 
@@ -252,35 +261,42 @@ export function assertCancellableOrder(signedOrder, { height } = {}) {
 
 // Asks the committee's validators, one after another, to attest that the expired order may be cancelled, and stops
 // at a quorum. Asking makes a validator reserve the order's inputs, so this is not a read: call it only to cancel.
-export async function collectCancelAttestations({ rpc, signedOrder, committeeReport } = {}) {
+export async function collectCancelAttestations({ rpc, signedOrder, committeeReport, attestingEpoch = null } = {}) {
   const { committee, validators, quorum } = committeeMembers(committeeReport);
   const order = signedOrder.order;
   const orderJson = JSON.stringify({ operation: "transfer", signed_order: wireSignedOrder(signedOrder) });
-  const attestations = [];
+  const byForm = { reservation: [], lock: [] };
+  let attestations = [];
   const refusals = [];
   for (const validator of validators) {
     const validatorId = safeText(validator.validator_id, 256);
     let answer = null;
     try {
-      answer = await rpc("owned_cancel_attest_v3", { validator_id: validatorId, order_json: orderJson });
+      answer = await rpc("owned_cancel_attest_v3", {
+        validator_id: validatorId, order_json: orderJson, ...(attestingEpoch ? { attesting_epoch: Number(attestingEpoch) } : {}),
+      });
     } catch (error) {
       refusals.push({ validatorId, error: safeText(error?.message || error, 300) });
       continue;
     }
-    if (
-      answer?.validator_id !== validatorId
-      || Number(answer.committee_epoch) !== Number(committee.committee_epoch)
-      || answer.domain?.registry_id !== committee.registry_root
-      || !verifyFastPayCancelAttestation(answer, validator.public_key_hex, order)
-    ) {
+    const form = answer?.validator_id === validatorId
+      && Number(answer.committee_epoch) === Number(committee.committee_epoch)
+      && answer.domain?.registry_id === committee.registry_root
+      ? verifyFastPayCancelAttestation(answer, validator.public_key_hex, order)
+      : "";
+    if (!form) {
       refusals.push({ validatorId, error: "attestation_not_verified" });
       continue;
     }
-    attestations.push(answer);
-    if (attestations.length === quorum) break;
+    byForm[form].push(answer);
+    if (byForm[form].length === quorum) {
+      attestations = byForm[form];
+      break;
+    }
   }
   if (attestations.length < quorum) {
-    throw Object.assign(new Error(`fastpay_cancel_quorum_not_met:${attestations.length}:${quorum}`), { refusals, attestations: attestations.length });
+    const most = Math.max(byForm.reservation.length, byForm.lock.length);
+    throw Object.assign(new Error(`fastpay_cancel_quorum_not_met:${most}:${quorum}`), { refusals, attestations: most });
   }
   attestations.sort((left, right) => Buffer.compare(Buffer.from(left.validator_id, "utf8"), Buffer.from(right.validator_id, "utf8")));
   return { attestations, refusals, committee, quorum };

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { cancelledOrderHistory } from "./fastpay-stuck-orders.js";
 import { databaseEnabled, query as defaultQuery, transaction as defaultTransaction } from "../db/pool.js";
 
 function safeText(value = "", max = 2000) {
@@ -169,7 +170,7 @@ export class PostgresFastPayPayoutStore {
               object_id, version, value_atoms, nonce, status
             )
             VALUES ($1, $2, $3, $4, 'available')
-            ON CONFLICT (object_id, version) DO NOTHING
+            ON CONFLICT DO NOTHING
           `,
           [objectId, version, valueAtoms.toString(), nonce]
         );
@@ -332,12 +333,15 @@ export class PostgresFastPayPayoutStore {
       }
 
       // Issued again after a cancellation: the same row takes the new order, only while it is still cancelled.
+      // The cancelled order goes into the row's history here, under the row lock, whatever the caller last read.
+      if (reissue) record = { ...record, ...cancelledOrderHistory(rowToPayout(existing.rows[0])) };
       const inserted = await client.query(
         reissue
           ? `
           UPDATE l1_fastpay_payouts
           SET task_id = $2, lane = $3, status = 'order_persisted', object_id = $4, object_version = $5,
               order_hash = $6, lock_id = $7, cid = $8, raw_envelope_hex = $9, record_json = $10::jsonb,
+              fallback_attempt_id = NULL, fallback_tx_hash = NULL,
               active_worker_token = '', active_worker_claimed_at = NULL, last_error = '', updated_at = now()
           WHERE payout_id = $1 AND status = 'cancelled'
           RETURNING *
@@ -454,7 +458,7 @@ export class PostgresFastPayPayoutStore {
           active_worker_claimed_at = CASE WHEN $7::boolean THEN NULL ELSE active_worker_claimed_at END,
           record_json = $8::jsonb,
           updated_at = now()
-        WHERE payout_id = $1
+        WHERE payout_id = $1 AND order_hash = $9 AND status NOT IN ('confirmed', 'cancelled')
         RETURNING *
       `,
       [
@@ -466,9 +470,11 @@ export class PostgresFastPayPayoutStore {
         safeText(record.lastError, 1000),
         clearClaim,
         JSON.stringify(record),
+        safeText(record.orderHash, 128).toLowerCase(),
       ]
     );
-    return rowToPayout(res.rows[0]);
+    // A row that is closed, or that now holds another order, is not this record's to write; it is returned as it is.
+    return res.rows[0] ? rowToPayout(res.rows[0]) : this.getPayout(id);
   }
 
   async confirmPayout({ payoutId, record, objectId, objectVersion, changeObject = null, changeObjects = null, createdObjects = null } = {}) {
@@ -493,7 +499,7 @@ export class PostgresFastPayPayoutStore {
             last_error = '',
             record_json = $4::jsonb,
             updated_at = now()
-          WHERE payout_id = $1 AND ${statusClause}
+          WHERE payout_id = $1 AND order_hash = $5 AND ${statusClause}
           RETURNING *
         `,
         [
@@ -501,6 +507,7 @@ export class PostgresFastPayPayoutStore {
           safeText(record.lane || "fastpay", 40),
           record.receipt?.lane === "consensus_pft" ? safeText(record.receipt.txHash, 128).toLowerCase() : null,
           JSON.stringify({ ...record, status: "confirmed" }),
+          safeText(record.orderHash, 128).toLowerCase(),
         ]
       );
       if (!updated.rows[0]) {
@@ -528,7 +535,7 @@ export class PostgresFastPayPayoutStore {
               object_id, version, value_atoms, nonce, status
             )
             VALUES ($1, $2, $3, $4, 'available')
-            ON CONFLICT (object_id, version) DO NOTHING
+            ON CONFLICT DO NOTHING
           `,
           [
             nextObj.objectId,
@@ -555,6 +562,13 @@ export class PostgresFastPayPayoutStore {
     const id = safeText(payoutId, 180);
     const attemptId = safeText(fallbackAttemptId, 180) || `fp_fb_${randomUUID()}`;
     return this.db.transaction(async (client) => {
+      // The fallback pays on another lane. It may start only for the order the row still holds, and never for a
+      // row that is closed; a worker left behind by an earlier order of this payout stops here.
+      const current = await client.query("SELECT order_hash, status FROM l1_fastpay_payouts WHERE payout_id = $1 FOR UPDATE", [id]);
+      if (current.rows[0]?.order_hash !== safeText(record?.orderHash, 128).toLowerCase()
+          || ["confirmed", "cancelled"].includes(current.rows[0].status)) {
+        throw Object.assign(new Error("fastpay_fallback_payout_superseded"), { submissionAttempted: false });
+      }
       await client.query(
         `
           UPDATE l1_fastpay_payout_objects
@@ -575,7 +589,7 @@ export class PostgresFastPayPayoutStore {
               object_id, version, value_atoms, nonce, status
             )
             VALUES ($1, $2, $3, $4, 'available')
-            ON CONFLICT (object_id, version) DO NOTHING
+            ON CONFLICT DO NOTHING
           `,
           [
             safeText(recoveredObject.objectId, 200),
@@ -638,10 +652,10 @@ export class PostgresFastPayPayoutStore {
             last_error = $2,
             record_json = $3::jsonb,
             updated_at = now()
-          WHERE payout_id = $1 AND status NOT IN ('confirmed', 'cancelled', 'fallback_unknown')
+          WHERE payout_id = $1 AND order_hash = $4 AND status NOT IN ('confirmed', 'cancelled', 'fallback_unknown')
           RETURNING *
         `,
-        [id, safeText(cancellationKind, 160), JSON.stringify(nextRecord)]
+        [id, safeText(cancellationKind, 160), JSON.stringify(nextRecord), safeText(record?.orderHash, 128).toLowerCase()]
       );
       if (!updated.rows[0]) {
         const current = await client.query("SELECT * FROM l1_fastpay_payouts WHERE payout_id = $1", [id]);
@@ -669,7 +683,7 @@ export class PostgresFastPayPayoutStore {
               object_id, version, value_atoms, nonce, status
             )
             VALUES ($1, $2, $3, $4, 'available')
-            ON CONFLICT (object_id, version) DO NOTHING
+            ON CONFLICT DO NOTHING
           `,
           [
             safeText(recoveredObject.objectId, 200),
@@ -715,7 +729,7 @@ export class PostgresFastPayPayoutStore {
               object_id, version, value_atoms, nonce, status
             )
             VALUES ($1, $2, $3, $4, 'available')
-            ON CONFLICT (object_id, version) DO NOTHING
+            ON CONFLICT DO NOTHING
           `,
           [
             nextObj.objectId,
@@ -749,7 +763,7 @@ export class PostgresFastPayPayoutStore {
               object_id, version, value_atoms, nonce, status
             )
             VALUES ($1, $2, $3, $4, 'available')
-            ON CONFLICT (object_id, version) DO NOTHING
+            ON CONFLICT DO NOTHING
           `,
           [
             safeText(replaceObject.objectId, 200),
@@ -759,11 +773,19 @@ export class PostgresFastPayPayoutStore {
           ]
         );
       } else {
+        // An object that a stored, live order of this payout names stays leased: that order may still spend it.
         await client.query(
           `
             UPDATE l1_fastpay_payout_objects
             SET status = 'available', leased_by_payout_id = NULL, lease_token = '', leased_at = NULL, updated_at = now()
             WHERE ${targetFilter.sql}
+              AND NOT EXISTS (
+                SELECT 1 FROM l1_fastpay_payouts live
+                WHERE live.payout_id = l1_fastpay_payout_objects.leased_by_payout_id
+                  AND live.object_id = l1_fastpay_payout_objects.object_id
+                  AND live.object_version = l1_fastpay_payout_objects.version
+                  AND live.status <> 'cancelled'
+              )
           `,
           targetFilter.params
         );
@@ -780,7 +802,7 @@ export class PostgresFastPayPayoutStore {
     return rowToPinJob(res.rows[0]);
   }
 
-  async markPinOutboxPinned({ payoutId } = {}) {
+  async markPinOutboxPinned({ payoutId, cid = "" } = {}) {
     this.assertDatabaseReady();
     const res = await this.db.query(
       `
@@ -793,15 +815,15 @@ export class PostgresFastPayPayoutStore {
           claimed_at = NULL,
           pinned_at = now(),
           updated_at = now()
-        WHERE payout_id = $1
+        WHERE payout_id = $1 AND ($2 = '' OR cid = $2)
         RETURNING *
       `,
-      [safeText(payoutId, 180)]
+      [safeText(payoutId, 180), safeText(cid, 240)]
     );
     return rowToPinJob(res.rows[0]);
   }
 
-  async markPinOutboxFailed({ payoutId, error = "pin_failed", retryDelayMs = 5_000, maxAttempts = 20 } = {}) {
+  async markPinOutboxFailed({ payoutId, cid = "", error = "pin_failed", retryDelayMs = 5_000, maxAttempts = 20 } = {}) {
     this.assertDatabaseReady();
     const delayMs = clampMs(retryDelayMs, 5_000, 0, 3_600_000);
     const max = Math.max(1, Number(maxAttempts) || 20);
@@ -816,10 +838,10 @@ export class PostgresFastPayPayoutStore {
           claimed_by = '',
           claimed_at = NULL,
           updated_at = now()
-        WHERE payout_id = $1 AND status <> 'pinned'
+        WHERE payout_id = $1 AND status <> 'pinned' AND ($5 = '' OR cid = $5)
         RETURNING *
       `,
-      [safeText(payoutId, 180), safeText(error, 1000), max, String(delayMs)]
+      [safeText(payoutId, 180), safeText(error, 1000), max, String(delayMs), safeText(cid, 240)]
     );
     return rowToPinJob(res.rows[0]);
   }
@@ -883,11 +905,12 @@ export async function drainFastPayPinOutbox({
       if (res && res.ok === false) {
         throw new Error(safeText(res.error || "pin_returned_not_ok", 500));
       }
-      const updated = await store.markPinOutboxPinned({ payoutId: job.payoutId });
+      const updated = await store.markPinOutboxPinned({ payoutId: job.payoutId, cid: job.cid });
       results.push({ ok: true, payoutId: job.payoutId, cid: job.cid, job: updated });
     } catch (error) {
       const updated = await store.markPinOutboxFailed({
         payoutId: job.payoutId,
+        cid: job.cid,
         error: error?.message || "pin_failed",
         retryDelayMs,
       });

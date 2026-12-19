@@ -19,8 +19,9 @@ export function storedOrderView(signedOrder = {}, ownerPubkeyHex = "") {
   const order = signedOrder?.order;
   const outputs = Array.isArray(order?.outputs) ? order.outputs : [];
   const owner = safeText(ownerPubkeyHex || signedOrder?.owner_pubkey_hex, 8192).toLowerCase();
-  const toOwner = outputs.filter((output) => output.owner_pubkey_hex === owner);
-  const toOthers = outputs.filter((output) => output.owner_pubkey_hex !== owner);
+  const isOwner = (output) => safeText(output?.owner_pubkey_hex, 8192).toLowerCase() === owner;
+  const toOwner = outputs.filter(isOwner);
+  const toOthers = outputs.filter((output) => !isOwner(output));
   const sum = (rows) => rows.reduce((total, row) => total + BigInt(row.value), 0n);
   return {
     order,
@@ -41,6 +42,7 @@ export async function cancelStoredOrderOnChain({
   listPayoutObjects,
   buildFiling,
   submit = false,
+  attestingEpoch = null,
   maxSubmitAttempts = 3,
   log = () => {},
 } = {}) {
@@ -59,10 +61,20 @@ export async function cancelStoredOrderOnChain({
   if (!submit) return { ...base, action: "would_cancel" };
   if (typeof buildFiling !== "function") throw new Error("fastpay_cancel_filing_builder_required");
 
-  const committeeReport = await rpc("fastpay_recovery_committee", {});
+  // The order must name the committee the chain recorded for its epoch. The attesting committee is the one named,
+  // else the one admitting orders now, else the order's own when none admits orders any more.
+  const { order } = signedOrder;
+  const orderCommittee = await rpc("fastpay_recovery_committee", { epoch: Number(order.recovery.committee_epoch) }).catch(() => null);
+  if (!orderCommittee?.committee || orderCommittee.committee.registry_root !== order.domain.registry_id
+      || orderCommittee.committee.chain_id !== order.domain.chain_id || orderCommittee.committee.genesis_hash !== order.domain.genesis_hash) {
+    return { ...base, action: "refused", reason: "fastpay_cancel_order_committee_mismatch" };
+  }
+  const committeeReport = attestingEpoch
+    ? await rpc("fastpay_recovery_committee", { epoch: Number(attestingEpoch) })
+    : await rpc("fastpay_recovery_committee", {}).catch(() => orderCommittee);
   let collected = null;
   try {
-    collected = await collectCancelAttestations({ rpc, signedOrder, committeeReport });
+    collected = await collectCancelAttestations({ rpc, signedOrder, committeeReport, attestingEpoch });
   } catch (error) {
     return { ...base, action: "refused", reason: safeText(error?.message, 200), refusals: error?.refusals || [] };
   }
@@ -72,12 +84,17 @@ export async function cancelStoredOrderOnChain({
   for (let attempt = 1; attempt <= maxSubmitAttempts; attempt += 1) {
     // The decision names the block it is meant for. A block that passes in between makes it stale, not wrong.
     const status = await rpc("status", {});
-    const submittedAtHeight = Number(status?.block_height) + 1;
+    const submittedAtHeight = Number(status?.block_height ?? status?.height) + 1;
     const transaction = buildCancelDecisionTransaction({ signedOrder, attestations: collected.attestations, submittedAtHeight });
-    const filingJson = await buildFiling({ committee: collected.committee, transaction });
+    // The chain takes the compact filing from its activation height and the text form before it.
+    const activation = status?.fastpay_compact_recovery_activation_height;
+    const compact = Number.isSafeInteger(activation) && activation > 0 && submittedAtHeight >= activation;
+    const filingJson = await buildFiling({ committee: collected.committee, transaction, compact });
     try {
       const result = await rpc("mempool_submit_fastlane_primary_finality", { fastlane_primary_json: filingJson });
-      log("submitted", { orderHash: persisted.orderHash, attempt, submittedAtHeight, txId: result?.tx_id || result?.finality?.receipt?.tx_id || "" });
+      const receipt = result?.finality?.receipt;
+      if (receipt?.accepted === false) lastError = safeText(`receipt_refused:${receipt.code || ""}:${receipt.message || ""}`, 300);
+      log("submitted", { orderHash: persisted.orderHash, attempt, submittedAtHeight, compact, txId: result?.tx_id || receipt?.tx_id || "", accepted: receipt?.accepted ?? null });
     } catch (error) {
       lastError = safeText(error?.message || error, 300);
       log("submit_failed", { orderHash: persisted.orderHash, attempt, submittedAtHeight, error: lastError });

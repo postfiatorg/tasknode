@@ -201,7 +201,7 @@ async function cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, l
       outcome = { ok: true, state: "cancelled", cancellation: stored.cancellation, payout: stored };
     }
   }
-  if (!outcome?.ok || outcome.state !== "cancelled") return null;
+  if (!outcome?.ok || outcome.state !== "cancelled" || outcome.payout?.status !== "cancelled") return null;
   // The store keeps the last order of a payout. A payout already issued again holds another order; its guard is
   // not this cancelled one's to requeue.
   if (safeText(outcome.payout?.orderHash, 128).toLowerCase() !== orderHash) return null;
@@ -220,6 +220,11 @@ async function cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, l
     result: kind,
     source: "fastpay_payout_store",
   };
+}
+
+function requeueStillOwed(guard, evidence) {
+  return guard?.status === "failed_validated" && evidence.cancelled === true && guard.reconciliation?.cancelled === true
+    && guard.reconciliation.paid === false && guard.reconciliation.txHash === evidence.txHash;
 }
 
 async function findReceipt(row, guard, { readTransaction, readPayload }) {
@@ -270,7 +275,10 @@ async function defaultLoadPendingRows({ taskId, limit }) {
   const res = await query(
     `SELECT task_id,account_id,subject_wallet,metadata_json->'reward_payment_guard' AS guard
     FROM task_projections WHERE ($1='' OR task_id=$1) AND status='verification_response_submitted'
-    AND metadata_json->'reward_payment_guard'->>'status' IN ('submitting','submitted','submit_unknown')
+    AND (metadata_json->'reward_payment_guard'->>'status' IN ('submitting','submitted','submit_unknown')
+      OR (metadata_json->'reward_payment_guard'->>'status' = 'failed_validated'
+        AND metadata_json->'reward_payment_guard'->'reconciliation'->>'cancelled' = 'true'
+        AND metadata_json->'reward_payment_guard'->'reconciliation'->>'paid' = 'false'))
     AND updated_at < now() - interval '15 minutes'
     AND COALESCE(NULLIF(metadata_json->'reward_payment_guard'->>'last_reconciliation_at','')::timestamptz,'-infinity'::timestamptz) < now() - interval '15 minutes'
     ORDER BY updated_at LIMIT $2`,
@@ -379,15 +387,20 @@ export async function reconcileRewardPayments(
           evidence = await cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply });
           if (!evidence) throw notConfirmed;
         }
+        // A cancellation is requeued only once the payout store holds this order as cancelled; until then the
+        // worker would only send the dead order again.
+        const storeCancelled = !evidence.paid && evidence.cancelled && (evidence.source === "fastpay_payout_store"
+          || Boolean(await cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply })));
         let changed = false;
         let requeued = false;
         if (apply) {
-          changed = await applyFastPayUpdate({ row, guard, evidence });
+          // A guard already marked failed for this cancelled order is a pass that stopped before its requeue.
+          changed = requeueStillOwed(guard, evidence) || await applyFastPayUpdate({ row, guard, evidence });
           if (evidence.paid) {
             await syncConfirmedFastPayStore({ store: activeStore, taskId: row.task_id, evidence });
-          } else if (changed && evidence.cancelled) {
+          } else if (changed && storeCancelled) {
             // The cancelled order can never pay, so the reward goes back into the queue. The requeue itself takes
-            // the guard only in the state just written and moves it on, so it happens once per cancelled order.
+            // the guard only in the failed state and moves it on, so it happens once per cancelled order.
             requeued = Boolean((await requeueCancelledReward({ taskId: row.task_id, txHash: evidence.txHash }))?.requeued);
           }
         }

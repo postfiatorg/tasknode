@@ -4,6 +4,7 @@
 //
 //   node scripts/l1-fastpay-cancel-order.mjs --orders-file stuck.json                 # read only: what would happen
 //   node scripts/l1-fastpay-cancel-order.mjs --orders-file stuck.json --payout <id> --submit --filing-bin <path>
+//   (optional with --submit: --attesting-epoch N, when a later committee than the order's holds the locks)
 //
 // The orders file is the output of
 //   SELECT json_agg(json_build_object('payout_id', payout_id, 'status', status, 'signed_order', record_json->'signedOrder'))
@@ -22,7 +23,15 @@ import { fetchOwnedObjectsPaged } from "../server/l1/terminal-balance.js";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
-const value = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : "");
+const value = (name) => {
+  if (!args.includes(name)) return "";
+  const next = args[args.indexOf(name) + 1];
+  if (next === undefined || next.startsWith("--")) {
+    console.error(`${name} needs a value`);
+    process.exit(2);
+  }
+  return next;
+};
 const ordersFile = value("--orders-file");
 if (!ordersFile) {
   console.error("usage: l1-fastpay-cancel-order.mjs --orders-file FILE [--payout ID] [--submit --filing-bin PATH]");
@@ -40,7 +49,13 @@ if (submit && !value("--payout")) {
 }
 
 const parsed = JSON.parse(await readFile(ordersFile, "utf8"));
-const rows = (Array.isArray(parsed) ? parsed : [parsed])
+const attestingEpoch = value("--attesting-epoch") ? Number(value("--attesting-epoch")) : null;
+if (attestingEpoch !== null && !(Number.isSafeInteger(attestingEpoch) && attestingEpoch > 0)) {
+  console.error("--attesting-epoch must be a positive integer");
+  process.exit(2);
+}
+const rows = (Array.isArray(parsed) ? parsed : parsed ? [parsed] : [])
+  .filter((row) => row && typeof row === "object")
   .map((row) => ({ payoutId: row.payout_id || row.payoutId || "", status: row.status || "", signedOrder: row.signed_order || row.signedOrder || row }))
   .filter((row) => !value("--payout") || row.payoutId === value("--payout"));
 if (!rows.length) {
@@ -54,13 +69,13 @@ if (!rpc) {
   process.exit(2);
 }
 
-async function buildFiling({ committee, transaction }) {
+async function buildFiling({ committee, transaction, compact }) {
   const dir = await mkdtemp(path.join(tmpdir(), "fastpay-cancel-"));
   try {
     const [committeeFile, transactionFile, outputFile] = ["committee.json", "collected.json", "filing.json"].map((name) => path.join(dir, name));
     await writeFile(committeeFile, JSON.stringify(committee));
     await writeFile(transactionFile, JSON.stringify(transaction));
-    await promisify(execFile)(filingBin, ["fastpay-recovery-filing", committeeFile, transactionFile, outputFile]);
+    await promisify(execFile)(filingBin, ["fastpay-recovery-filing", ...(compact ? [] : ["--text-form"]), committeeFile, transactionFile, outputFile]);
     return await readFile(outputFile, "utf8");
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -75,7 +90,7 @@ try {
       .filter((object) => object?.asset === "PFT")
       .map((object) => ({ objectId: object.id, version: object.version, valueAtoms: BigInt(object.value) }));
     const outcome = await cancelStoredOrderOnChain({
-      rpc, signedOrder: row.signedOrder, listPayoutObjects, buildFiling, submit,
+      rpc, signedOrder: row.signedOrder, listPayoutObjects, buildFiling, submit, attestingEpoch,
       log: (event, detail) => console.error(JSON.stringify({ event, ...detail })),
     }).catch((error) => ({ action: "error", reason: String(error?.message || error).slice(0, 300) }));
     console.log(JSON.stringify({ payoutId: row.payoutId, storedStatus: row.status, ...outcome }));
