@@ -276,9 +276,10 @@ function solanaBrowser(t, { intent, reply = sent => ({ ok: true, signature: sent
   const run = () => sendSolanaDeposit({ key: 'k', provider, request: solana.request, ready: solana.ready, save, active: () => true });
   return { run, saved, posted, opened };
 }
-const solana = { program: pub(2), mint: pub(7), owner: pub(5), source: pub(9), nonce: 'ab'.repeat(32) };
+import { SOLANA_TESTNET } from '../../../../../shared/solana-testnet.js';
+const solana = { program: SOLANA_TESTNET.program, mint: SOLANA_TESTNET.mint, owner: pub(5), source: pub(9), nonce: 'ab'.repeat(32) };
 solana.request = { owner: solana.owner, amount_atoms: '1000000', pftl_recipient: address };
-solana.ready = { vault_program_id: solana.program, mint: solana.mint };
+solana.ready = { vault_program_id: solana.program, mint: solana.mint, route_binding: SOLANA_TESTNET.binding };
 solana.durable = { nonce_account: pub(20), nonce_authority: pub(21), nonce_value: pub(22) };
 const solanaShape = { ...solana, ...solana.request };
 const serverBudget = [unitLimit(200450), unitPrice(100000)];
@@ -606,4 +607,16 @@ test(`the set-aside list keeps at most ${MAX_SET_ASIDE} deposits by dropping end
   assert.deepEqual(nonces(setAside(open, row(10))), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'every row can still land: none goes and the list grows past the cap');
   assert.deepEqual(nonces(setAside([...open.slice(1), { ...row(10), lapsed: Date.now() - RECOVERY_WINDOW_MS + 60_000 }], row(11))), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 'a row inside its day stays');
   assert.equal(setAside(open, row(3)).length, 10, 'the same deposit is not added twice');
+});
+
+test('testnet-1 rejects a matching wrong program in readiness and intent before Phantom', async t => {
+  const wrong = pub(61);
+  const browser = solanaBrowser(t, { intent: { ...await solanaIntent({ program: wrong }), vault_program_id: wrong } });
+  const original = solana.ready;
+  try {
+    solana.ready = { ...original, vault_program_id: wrong };
+    await assert.rejects(browser.run(), /vault does not match/);
+    assert.deepEqual(browser.opened, []);
+    assert.deepEqual(browser.posted, []);
+  } finally { solana.ready = original; }
 });

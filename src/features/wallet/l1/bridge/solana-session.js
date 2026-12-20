@@ -1,3 +1,5 @@
+import { CHAIN_ID } from "../../../../../shared/l1-domain.js";
+import { matchesSolanaRoute, SOLANA_TESTNET } from "../../../../../shared/solana-testnet.js";
 import bs58 from "bs58";
 import { bridgeJson } from "./bridge-relay.js";
 import { knownRefusal, refusalText, RECONNECT_PHANTOM, RELOAD_DEPOSIT } from "./solana-refusal.js";
@@ -7,9 +9,15 @@ const signature = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
 const jobId = /^0x[0-9a-f]{64}$/;
 const pageBuild = import.meta.env?.VITE_WALLET_BUILD_ID ?? "dev";
 const buildHeader = { "X-Tasknode-Build": pageBuild };
+function verifyRoute(ready) {
+  if (!matchesSolanaRoute(CHAIN_ID, ready.vault_program_id, ready.mint, ready.route_binding)) {
+    throw Error("The Solana vault does not match this network. Nothing was sent.");
+  }
+}
 export async function solanaReadiness() {
   const ready = await bridgeJson("/solana/readiness", { headers: buildHeader });
   if (ready.build_id !== pageBuild) throw Error(RELOAD_DEPOSIT);
+  verifyRoute(ready);
   return ready;
 }
 export const postSolana = (path, body) => bridgeJson("/solana/" + path, {
@@ -81,6 +89,7 @@ const shapeReason = error => knownRefusal(error?.message) ? error.message : refu
 // The browser owns one durable intent per recipient. The Web Lock covers preparation
 // and the first write across tabs. No recovery path calls Phantom.
 export async function sendDeposit({ key, provider, request, ready, save, active }) {
+  verifyRoute(ready);
   await navigator.locks.request(key, { ifAvailable: true }, async lock => {
     if (!lock || readSaved(key)) throw Error("A Solana deposit is already in progress.");
     const intent = await postSolana("intent", request);
@@ -158,6 +167,9 @@ export async function advanceDeposit(record, client) {
 }
 
 async function advance(record, client) {
+  if (CHAIN_ID === "postfiat-testnet-1" && record.vault_program_id !== SOLANA_TESTNET.program) {
+    throw Error("Saved deposit belongs to a different Solana vault.");
+  }
   if (!record.signature) {
     const recovered = await postSolana("recovery", { nonce: record.nonce, vault_program_id: record.vault_program_id,
       last_valid_block_height: record.last_valid_block_height, before: record.before,

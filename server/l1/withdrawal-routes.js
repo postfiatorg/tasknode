@@ -1,3 +1,4 @@
+import { walletWithdrawal } from './solana-proxy.js';
 import { isOffCurveAddress } from '@solana/addresses';
 import bs58 from 'bs58';
 import { recipientKind } from '../../src/features/wallet/l1/bridge/solana-recipient.js';
@@ -97,7 +98,8 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
     json(res, 200, { ok: true, ready: false, ...(enabled === false && { enabled }), message: UNAVAILABLE });
     return true;
   };
-  if (solana && !withdrawViaRelay && !solanaOrigin) return unavailable(false);
+  const viaWallet = solana && !withdrawViaRelay && env.L1_SOLANA_WALLET_PROXY === 'true' && env.L1_SOLANA_WITHDRAWALS_ENABLED === 'true';
+  if (solana && !withdrawViaRelay && !viaWallet && !solanaOrigin) return unavailable(false);
   if (wRecipient && !withdrawViaRelay) {
     let answer;
     try { answer = await recipientAnswer(env, wRecipient[1]); }
@@ -133,6 +135,11 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
     if (!mine) return fail(403, "withdrawal_not_owner", "This burn is not an accepted withdrawal from your wallet.");
   }
   try {
+    if (viaWallet) {
+      const result = await walletWithdrawal({ env, proxyToken, proxyOrigin, path, body });
+      json(res, result.status, result.payload);
+      return true;
+    }
     // Through the relay on Fly; straight to the local payout service on the relay host.
     const localBase = solana ? solanaOrigin : WITHDRAW_SERVICE + "/api/bridge";
     if (solana && wReady && !withdrawViaRelay) {

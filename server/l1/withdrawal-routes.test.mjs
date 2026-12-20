@@ -170,3 +170,29 @@ test('Solana readiness is served from a one-minute cache and refreshed in the ba
   assert.equal((await solanaReadiness('u', opts)).n, 4);
   resetSolanaReadinessCache();
 });
+
+test('wallet proxy offers only the governed testnet series and forwards only the burn ID', async t => {
+  const { withdrawalOffer, walletWithdrawal } = await import('./solana-proxy.js');
+  const { SOLANA_TESTNET: route } = await import('../../shared/solana-testnet.js');
+  const { PFUSDC_ASSET_ID } = await import('../../shared/l1-domain.js');
+  const data = {
+    status: { chain_id: 'postfiat-testnet-1', genesis_hash: route.genesis },
+    vault_bridge_route: { genesis_hash: route.genesis, active: true, burns_open: true, min_withdrawal_atoms: 10000 },
+    vault_bridge_status: { asset_id: PFUSDC_ASSET_ID, issuer: 'pf' + '01'.repeat(32), finalized_epoch: 8, nav_per_unit: 1000000,
+      finalized_reserve_packet_hash: '12'.repeat(48), buckets: [{ bucket_id: route.bucket, source_series_id: route.series, outstanding_vault_bridge_atoms: 20000 }] },
+  };
+  const offer = () => withdrawalOffer(method => data[method]);
+  assert.equal((await offer()).min_withdrawal_atoms, '10000');
+  assert.equal((await offer()).series_asset_id, route.series);
+  data.vault_bridge_route.burns_open = false;
+  await assert.rejects(offer(), /Inactive/);
+  const tx = 'aa'.repeat(48);
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.pathname, '/api/bridge/withdrawals');
+    assert.deepEqual(JSON.parse(options.body), { route_id: 'solana-mainnet-usdc-v1', burn_tx_id: tx });
+    return Response.json({ burn_tx_id: tx, stage: 'queued' }, { status: 202 });
+  });
+  const result = await walletWithdrawal({ env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test' }, proxyToken: 'fixture-only',
+    path: '/withdrawals', body: { burn_tx_id: tx } });
+  assert.equal(result.payload.stage, 'queued');
+});

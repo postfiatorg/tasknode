@@ -203,7 +203,7 @@ test('Solana proxy forwards job create and status to configured endpoints and gu
   assert.equal(result.body.signature, signature);
   assert.deepEqual(result.body.stage_history[0], { stage: 'proof', status: 'running', started_at_unix: 100.25, completed_at_unix: undefined });
   assert.equal(calls[1].href, 'http://local.test/api/bridge/jobs/' + id);
-  const remote = { ...read, env: { L1_SOLANA_VAULT_PROGRAM_ID: program }, withdrawViaRelay: true, bridgeProxyUrl: 'https://relay.test', proxyToken: 'test-token', proxyOrigin: 'https://relay.test' };
+  const remote = { ...read, env: { TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program }, withdrawViaRelay: true, bridgeProxyUrl: 'https://relay.test', proxyToken: 'test-token', proxyOrigin: 'https://relay.test' };
   const jobPayload = payload;
   payload = { ok: true, ready: true, vault_program_id: program, mint: USDC };
   assert.equal((await route('readiness', remote)).status, 200);
@@ -222,7 +222,7 @@ test('readiness and intent use the same current route through the Solana JSON-RP
   const { account, health } = fixture();
   let epoch = 3;
   const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_RELAY_URL: 'http://jobs.test', L1_SOLANA_ROUTE_EPOCH: '7', L1_SOLANA_RPC_URL: 'http://solana.test',
-    L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+    TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
   t.mock.method(globalThis, 'fetch', async (url, opt) => {
     if (new URL(url).host === 'jobs.test') {
       if (url.pathname === '/api/bridge/jobs') {
@@ -262,7 +262,7 @@ test('deposits closed by the relay: no intent, no nonce lease and no broadcast o
   let open = true;
   const rpcCalls = [], sent = [];
   const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_RELAY_URL: 'http://jobs.test', L1_SOLANA_RPC_URL: 'http://solana.test',
-    L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+    TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
   t.mock.method(globalThis, 'fetch', async (url, opt) => {
     if (new URL(url).host === 'jobs.test') {
       if (url.pathname === '/api/bridge/jobs') return Response.json({ ok: true, jobs: [] });
@@ -545,7 +545,7 @@ test('/send through the route: the loop re-checks the relay and stops when it re
   const { account } = fixture();
   let open = true, sends = 0;
   const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_RELAY_URL: 'http://jobs.test', L1_SOLANA_RPC_URL: 'http://solana.test',
-    L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+    TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
   t.mock.method(globalThis, 'fetch', async (url, opt) => {
     if (new URL(url).host === 'jobs.test') {
       if (url.pathname === '/api/bridge/jobs') return Response.json({ ok: true, jobs: [] });
@@ -741,7 +741,7 @@ test('Task Node pins the vault program and mint itself: a relay host naming othe
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => { calls.push({ href: url.href, headers: options.headers }); return Response.json(payload); });
   const remote = env => ({ env, withdrawViaRelay: true, bridgeProxyUrl: 'https://relay.test', proxyToken: 'test-token', proxyOrigin: 'https://relay.test' });
-  const pinned = remote({ L1_SOLANA_VAULT_PROGRAM_ID: program });
+  const pinned = remote({ TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program });
   const ready = { ok: true, ready: true, vault_program_id: program, mint: USDC };
   const get = { req: { method: 'GET', headers: { 'x-tasknode-build': walletBuildId() } } };
   payload = ready;
@@ -839,4 +839,15 @@ test('the Solana client moves to the next provider when one is slow, down or ref
   assert.deepEqual(seen, ['https://first.test getEpochInfo', 'https://second.test getEpochInfo',
     'https://first.test getTokenAccountsByOwner', 'https://second.test getTokenAccountsByOwner', 'https://first.test sendTransaction']);
   await assert.rejects(solanaRpc('https://first.test').getEpochInfo(), /Solana RPC unavailable/);
+});
+
+test('testnet-1 refuses misconfigured vaults before any upstream request', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw Error('unexpected upstream'); });
+  const env = { TASKNODE_L1_CHAIN_ID: 'postfiat-testnet-1', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_ROUTE_BINDING: binding };
+  for (const withdrawViaRelay of [true, false]) {
+    assert.equal((await route('intent', { env, withdrawViaRelay })).status, 503);
+    assert.equal((await route('send', { env, withdrawViaRelay,
+      readJson: async () => ({ nonce: '12'.repeat(32), transaction_b64: 'A'.repeat(100) }) })).status, 503);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });
