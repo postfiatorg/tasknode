@@ -177,13 +177,29 @@ test('wallet proxy offers only the governed testnet series and forwards only the
   const { PFUSDC_ASSET_ID } = await import('../../shared/l1-domain.js');
   const data = {
     status: { chain_id: 'postfiat-testnet-1', genesis_hash: route.genesis },
-    vault_bridge_route: { genesis_hash: route.genesis, active: true, burns_open: true, min_withdrawal_atoms: 10000 },
+    vault_bridge_route: { genesis_hash: route.genesis, active: true, burns_open: true, min_withdrawal_atoms: 10000,
+      profile_hash: route.exitProfile, covered_bucket_ids: [route.bucket] },
     vault_bridge_status: { asset_id: PFUSDC_ASSET_ID, issuer: 'pf' + '01'.repeat(32), finalized_epoch: 8, nav_per_unit: 1000000,
-      finalized_reserve_packet_hash: '12'.repeat(48), buckets: [{ bucket_id: route.bucket, source_series_id: route.series, outstanding_vault_bridge_atoms: 20000 }] },
+      finalized_reserve_packet_hash: '12'.repeat(48), buckets: [{ bucket_id: route.bucket, source_series_id: route.series,
+        source_domain: route.sourceDomain, status: 'active', outstanding_vault_bridge_atoms: 20000 }] },
   };
   const offer = () => withdrawalOffer(method => data[method]);
   assert.equal((await offer()).min_withdrawal_atoms, '10000');
   assert.equal((await offer()).series_asset_id, route.series);
+  const [original] = data.vault_bridge_status.buckets;
+  const next = { ...original, source_series_id: 'bb'.repeat(48), bucket_id: 'cc'.repeat(48) };
+  data.vault_bridge_status.buckets.push(next);
+  await assert.rejects(offer(), /Inconsistent/);
+  data.vault_bridge_route.covered_bucket_ids.push(next.bucket_id);
+  assert.equal((await offer()).buckets.length, 2);
+  original.outstanding_vault_bridge_atoms = 0;
+  assert.deepEqual((await offer()).buckets, [{ bucket_id: next.bucket_id, series_asset_id: next.source_series_id, outstanding_atoms: '20000' }]);
+  next.source_domain = 'other';
+  await assert.rejects(offer(), /Inactive/);
+  next.source_domain = route.sourceDomain;
+  data.vault_bridge_route.profile_hash = 'aa'.repeat(48);
+  await assert.rejects(offer(), /Inactive/);
+  data.vault_bridge_route.profile_hash = route.exitProfile;
   data.vault_bridge_route.burns_open = false;
   await assert.rejects(offer(), /Inactive/);
   const tx = 'aa'.repeat(48);
