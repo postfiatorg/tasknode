@@ -1,4 +1,5 @@
 import test from "node:test";
+import { migrationStore, testBurnHash } from "../profile-nft-migrate-test-kit.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -253,6 +254,26 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
         key_epoch: 1,
       })
     );
+    // Stands in for scripts/l1-nft-settle.py. It says yes only to the question the relay must ask:
+    // mint-ready, from the issuer's wallet, for this issuer, collection and owner.
+    const readyTool = path.join(tmpDir, "ready-tool.py");
+    writeFileSync(
+      readyTool,
+      [
+        "#!/usr/bin/env python3",
+        "import json, sys",
+        "a = sys.argv[1:]",
+        "def after(flag): return a[a.index(flag) + 1] if flag in a else ''",
+        "op = json.loads(after('--operation-json') or '{}')",
+        `good = ('mint-ready' in a and after('--chain-id') == ${JSON.stringify(CHAIN_ID)} and after('--wallet-dir') == ${JSON.stringify(tmpDir)}`,
+        `    and after('--rpc-urls') == ${JSON.stringify(rpcUrl)} and op.get('operation') == 'nft_mint' and op.get('issuer') == ${JSON.stringify(issuerAccount)}`,
+        `    and op.get('owner') == ${JSON.stringify(ownerAccount)} and op.get('collection_id') == ${JSON.stringify(DEFAULT_OFFICIAL_COLLECTION_ID)}`,
+        "    and isinstance(op.get('serial'), int) and op['serial'] >= 2**63)",
+        `print(json.dumps({'ok': True, 'submit_method': 'mempool_submit_signed_nft_transaction_finality', 'chain_id': ${JSON.stringify(CHAIN_ID)}, 'issuer_public_key_sha256': ${JSON.stringify(createHash("sha256").update(Buffer.from(issuer.publicKeyHex, "hex")).digest("hex"))}} if good else {'ok': False, 'error': 'unexpected_arguments'}))`,
+        "sys.exit(0 if good else 1)",
+      ].join("\n") + "\n",
+      { mode: 0o755 }
+    );
     const relayToken = "r".repeat(40);
     const relayEnv = {
       L1_RELAY_TOKEN: relayToken,
@@ -260,7 +281,7 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
       NFT_MIGRATION_ISSUER_KEY_FILE: issuerKeyFile,
       NFT_MIGRATION_ISSUER_WALLET_DIR: tmpDir,
       NFT_MIGRATION_LEDGER_FILE: path.join(tmpDir, "relay-ledger.json"),
-      NFT_MIGRATION_L1_TOOL: "/bin/true",
+      NFT_MIGRATION_L1_TOOL: readyTool,
       NFT_MIGRATION_OLD_CHAIN_WSS: "wss://old.example",
       NFT_MIGRATION_PINATA_KEYS_FILE: issuerKeyFile,
       NFT_MIGRATION_L1_RPC_URLS: rpcUrl,
@@ -316,9 +337,15 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
         claimEnvelopeBase64: signedConflict.rawEnvelopeBytes.toString("base64"),
       }),
     });
-    assert.equal(preflightConflict.status, 400);
+    // While nothing has been burned for the first claim, a second valid claim is checked and kept
+    // beside it; it never displaces the first, which a burn may already be on its way for.
+    assert.equal(preflightConflict.status, 200);
     const conflictBody = await preflightConflict.json();
-    assert.match(conflictBody.reason, /preflight_claim_conflict/);
+    assert.equal(conflictBody.verified, true);
+    assert.equal(conflictBody.claimHashHex, signedConflict.claimHashHex);
+    const recordedAfter = new FileMigrationLedgerStore(relayEnv.NFT_MIGRATION_LEDGER_FILE).getItem(TOKEN_C);
+    assert.equal(recordedAfter.claimHashHex, signedClaim.claimHashHex, "the first claim is still the recorded one");
+    assert.deepEqual(recordedAfter.candidateClaims.map((c) => c.claimHashHex), [signedConflict.claimHashHex]);
 
     // Unappointed key fails /nft/preflight closed with 400
     rpcAccounts.delete(ownerAccount);
@@ -430,14 +457,8 @@ test("ZOZ NFT Migration: L1 everyday-key resolver, production relay wiring, pre-
           submittedBurns.push(f);
           return { txHash: "AB".repeat(32), ledgerIndex: 8800001 };
         },
-        store: {
-          get: async (id) => rows.get(id) || null,
-          save: async (id, patch) => {
-            const next = { nftoken_id: id, ...(rows.get(id) || {}), ...patch, updated_at: "now" };
-            rows.set(id, next);
-            return next;
-          },
-        },
+        hashBurn: testBurnHash,
+        store: migrationStore(rows),
       });
       return { ok: res.status < 300, status: res.status, body: res.body };
     };

@@ -11,11 +11,14 @@ Usage:
   l1-nft-settle.py [--rpc-urls URL,...] issuer-nfts --issuer ADDR [--collection-id ID]
   l1-nft-settle.py [--rpc-urls URL,...] account-nfts --account ADDR
   l1-nft-settle.py [--rpc-urls URL,...] status
+  l1-nft-settle.py [--rpc-urls URL,...] submit-ready
+  l1-nft-settle.py [--rpc-urls URL,...] mint-ready --wallet-dir DIR --operation-json JSON
 Prints one JSON object. Private backup seeds never leave this machine or appear in output.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -247,6 +250,83 @@ def fleet_status(
     }
 
 
+def appointed_everyday_key(acct: Any) -> str:
+    """The account's appointed everyday key, or "" when the answer does not establish one.
+
+    Same rules as shared/l1-everyday-key.js. Current answers list appointments in
+    root_authority.epochs and carry the active key at the top of the account: exactly one row for
+    the current epoch, not superseded, ML-DSA-87 on both levels, equal to the top-level key and to
+    a named key if one is given. Older answers named the key on root_authority.
+    """
+    root = acct.get("root_authority") if isinstance(acct, dict) else None
+    if not isinstance(root, dict):
+        return ""
+    epoch = root.get("epoch")
+    if type(epoch) is not int or epoch < 1:
+        return ""
+
+    def lower_hex(value: Any) -> str:
+        return str(value or "").strip().lower()
+
+    # Every place the answer names the key must name the same one.
+    names = {
+        lower_hex(value)
+        for value in (
+            root.get("everyday_public_key_hex"), root.get("everydayPubkeyHex"),
+            acct.get("everyday_public_key_hex"), acct.get("everydayPubkeyHex"),
+        )
+        if lower_hex(value)
+    }
+    if len(names) > 1:
+        return ""
+    named = names.pop() if names else ""
+    if "epochs" not in root:
+        # Oldest shape: the key on root_authority itself. If it is also named, both must agree.
+        legacy = lower_hex(root.get("public_key_hex"))
+        if named and legacy and named != legacy:
+            return ""
+        return named or legacy
+    epochs = root.get("epochs")
+    if not isinstance(epochs, list):
+        return ""
+    # `type(...) is int` on purpose: JSON true is not epoch 1.
+    matches = [row for row in epochs if isinstance(row, dict) and type(row.get("epoch")) is int and row["epoch"] == epoch]
+    if len(matches) != 1:
+        return ""
+    current = matches[0]
+    if "superseded_at_height" not in current or current["superseded_at_height"] is not None:
+        return ""
+    if current.get("everyday_scheme") != DEFAULT_SIGNATURE_ALGORITHM or root.get("everyday_scheme") != DEFAULT_SIGNATURE_ALGORITHM:
+        return ""
+    key = lower_hex(current.get("public_key_hex"))
+    if not key or key != lower_hex(acct.get("public_key_hex")) or (named and named != key):
+        return ""
+    return key
+
+
+def settled_fleet_status(
+    rpc_urls: list[str],
+    *,
+    genesis_hash: str,
+    timeout: float = 30.0,
+    bearer_token: str = "",
+    wait_s: float = 15.0,
+) -> dict[str, Any]:
+    """fleet_status, asked again for a short while when the validators are mid-block.
+
+    For a moment around each block the validators report different heights. That is not a fault,
+    so it is waited out. A wrong genesis, or disagreement that lasts, is still refused.
+    """
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            return fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
+        except SettleError as exc:
+            if "exact fleet convergence" not in str(exc) or time.monotonic() >= deadline:
+                raise
+            time.sleep(1.0)
+
+
 def verify_option_d_account(
     rpc_url: str,
     source: str,
@@ -255,23 +335,34 @@ def verify_option_d_account(
     key_epoch_override: int = 0,
     timeout: float = 30.0,
     bearer_token: str = "",
+    key_out: list[str] | None = None,
 ) -> int:
     resp = rpc_call(rpc_url, "account", {"address": source}, timeout=timeout, bearer_token=bearer_token)
     result = _unwrap_result(resp, "account")
     acct = result.get("account") if isinstance(result.get("account"), dict) else result
+    # Every address the answer carries must be the issuer's, and there must be at least one.
+    answered_for = {
+        str(acct.get(key)).strip().lower() for key in ("address", "account_address") if acct.get(key)
+    } if isinstance(acct, dict) else set()
+    if answered_for != {source.lower()}:
+        raise SettleError("option_d_account_answer_is_for_another_account")
     authority = acct.get("root_authority") if isinstance(acct, dict) else None
-    epoch = int((authority or {}).get("epoch") or 0)
+    raw_epoch = (authority or {}).get("epoch")
+    epoch = raw_epoch if type(raw_epoch) is int else 0
     if epoch < 1:
         raise SettleError("option_d_everyday_key_not_appointed: root_authority.epoch < 1")
     if key_epoch_override > 0 and epoch != key_epoch_override:
         raise SettleError(f"option_d_key_epoch_mismatch: on-chain {epoch} != configured {key_epoch_override}")
-    onchain_pub = str(
-        (authority or {}).get("everyday_public_key_hex")
-        or (authority or {}).get("public_key_hex")
-        or ""
-    ).strip().lower()
-    if expected_public_hex and onchain_pub and onchain_pub != expected_public_hex.lower():
-        raise SettleError("option_d_everyday_pubkey_mismatch_with_onchain_authority")
+    onchain_pub = appointed_everyday_key(acct)
+    if key_out is not None:
+        key_out.append(onchain_pub)
+    if expected_public_hex:
+        # The issuer's key is known here, so the chain must name the same one. An appointment that
+        # cannot be read is a refusal, not a pass.
+        if not onchain_pub:
+            raise SettleError("option_d_everyday_key_unresolved_on_chain")
+        if onchain_pub != expected_public_hex.lower():
+            raise SettleError("option_d_everyday_pubkey_mismatch_with_onchain_authority")
     return epoch
 
 
@@ -360,9 +451,181 @@ def extract_explicit_receipt(tx_id: str, payload: Any) -> dict[str, Any] | None:
     return None
 
 
-def _is_unknown_method_error(response: dict[str, Any]) -> bool:
-    err_text = json.dumps(response).lower()
-    return "unknown method" in err_text or "unsupported method" in err_text or "method_not_found" in err_text
+def _admitted_but_not_final_tx_id(response: Any) -> str:
+    """The transaction id from a `rpc_finality_timeout` answer, or "".
+
+    That answer means the transaction was admitted and stays pending: it may still be included.
+    Submitting again would be a second transaction, so the caller waits for this one's receipt.
+    """
+    if not isinstance(response, dict) or response.get("ok") is not False:
+        return ""
+    error = response.get("error")
+    if not isinstance(error, dict) or error.get("code") != "rpc_finality_timeout":
+        return ""
+    parts = str(error.get("message") or "").split("`")
+    tx_id = parts[1] if len(parts) >= 3 else ""
+    return tx_id if len(tx_id) == 96 and all(ch in "0123456789abcdef" for ch in tx_id) else ""
+
+
+def _is_method_unavailable(method: str, response: Any) -> bool:
+    """The validator says, as an explicit failure, that it does not have or does not serve `method`.
+
+    Used both to decide whether a submit falls back to the plain method and whether the readiness
+    probe looks at the plain method, so the two cannot disagree. Only these exact answers count:
+    the code rpc_method_not_allowed; the chain's own message naming this very method; or the bare
+    strings older servers sent. A failure about anything else is not "no such method".
+    """
+    if not isinstance(response, dict) or response.get("ok") is not False:
+        return False
+    error = response.get("error")
+    if isinstance(error, dict):
+        if error.get("code") == "rpc_method_not_allowed":
+            return True
+        return error.get("code") == "rpc_error" and error.get("message") == f"unknown rpc method `{method}`"
+    return isinstance(error, str) and error in ("unknown method", "unsupported method", "method_not_found")
+
+
+def _is_method_not_allowed_error(response: Any) -> bool:
+    if not isinstance(response, dict) or response.get("ok") is not False:
+        return False
+    error = response.get("error")
+    return isinstance(error, dict) and error.get("code") == "rpc_method_not_allowed"
+
+
+# What a validator that serves a submit method answers when the transaction is left out. Only
+# these exact answers count as "served": anything else, including an error that merely mentions
+# the parameter, is not proof of anything.
+SERVED_ANSWERS = {
+    DEFAULT_SUBMIT_METHOD: ("rpc_protocol_error", "missing or empty signed_nft_transaction_json"),
+    FALLBACK_SUBMIT_METHOD: ("rpc_error", "missing --signed-nft-transaction-json"),
+}
+
+
+def _serves_submit_method(method: str, response: Any) -> bool:
+    if not isinstance(response, dict) or response.get("ok") is not False:
+        return False
+    error = response.get("error")
+    return isinstance(error, dict) and (error.get("code"), error.get("message")) == SERVED_ANSWERS[method]
+
+
+def _answer_label(response: Any) -> str:
+    error = response.get("error") if isinstance(response, dict) else None
+    if isinstance(error, dict):
+        return str(error.get("code") or "error_without_code")[:80]
+    return "unexpected_answer"
+
+
+def choose_submit_method(rpc_url: str, *, timeout: float = 30.0, bearer_token: str = "") -> tuple[str, dict[str, str]]:
+    """Which submit method this validator serves, found without submitting anything.
+
+    Follows the order `submit` uses: the finality method first, and the plain method only when
+    the finality method is unknown or not allowed. Returns ("", answers) when neither is served.
+    """
+    answers: dict[str, str] = {}
+    first = rpc_call(rpc_url, DEFAULT_SUBMIT_METHOD, {}, timeout=timeout, bearer_token=bearer_token)
+    answers[DEFAULT_SUBMIT_METHOD] = _answer_label(first)
+    if _serves_submit_method(DEFAULT_SUBMIT_METHOD, first):
+        return DEFAULT_SUBMIT_METHOD, answers
+    if not _is_method_unavailable(DEFAULT_SUBMIT_METHOD, first):
+        return "", answers
+    second = rpc_call(rpc_url, FALLBACK_SUBMIT_METHOD, {}, timeout=timeout, bearer_token=bearer_token)
+    answers[FALLBACK_SUBMIT_METHOD] = _answer_label(second)
+    if _serves_submit_method(FALLBACK_SUBMIT_METHOD, second):
+        return FALLBACK_SUBMIT_METHOD, answers
+    return "", answers
+
+
+def submit_ready(rpc_urls: list[str], *, timeout: float = 30.0, bearer_token: str = "") -> dict[str, Any]:
+    """Ask, without submitting anything, whether the validator takes NFT transactions over RPC."""
+    if not rpc_urls:
+        raise SettleError("rpc_urls_required")
+    method, answers = choose_submit_method(rpc_urls[0], timeout=timeout, bearer_token=bearer_token)
+    if not method:
+        return {"ok": False, "error": "nft_submit_not_enabled_on_validators", "answers": answers}
+    return {"ok": True, "submit_method": method}
+
+
+def mint_ready(
+    *,
+    wallet_dir: Path | None,
+    operation: dict[str, Any],
+    rpc_urls: list[str],
+    chain_id: str,
+    genesis_hash: str,
+    signer_bin: str,
+    timeout: float = 30.0,
+    bearer_token: str = "",
+) -> dict[str, Any]:
+    """Everything that can be checked about a mint without submitting anything.
+
+    The validators agree and are on the configured chain and genesis; the issuer's key in this
+    wallet is the one appointed on chain; the chain quotes this operation and the issuer can pay
+    for it; the signer a real mint would use runs and signs with that appointed key; and the
+    validator serves a submit method. Raises SettleError naming the first failure.
+
+    The signer is tried on a copy of the transaction bound to an all-zero genesis, which no
+    chain accepts, so the trial leaves nothing that could be submitted.
+    """
+    validate_operation_json(operation)
+    if not rpc_urls:
+        raise SettleError("rpc_urls_required")
+    wallet = load_option_d_wallet(wallet_dir)
+    if operation.get("issuer") != wallet["source"]:
+        raise SettleError("mint_issuer_is_not_this_wallet")
+    if not wallet["public_hex"]:
+        raise SettleError("issuer_wallet_public_key_required")
+    status = settled_fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
+    if not genesis_hash or status.get("genesis_hash") != genesis_hash:
+        raise SettleError("genesis differs from configured postfiat-testnet-1 authority")
+    appointed: list[str] = []
+    epoch = verify_option_d_account(
+        rpc_urls[0],
+        wallet["source"],
+        expected_public_hex=wallet["public_hex"],
+        key_epoch_override=wallet["key_epoch"],
+        timeout=timeout,
+        bearer_token=bearer_token,
+        key_out=appointed,
+    )
+    quote = _unwrap_result(
+        rpc_call(
+            rpc_urls[0],
+            "nft_fee_quote",
+            {"source": wallet["source"], "operation_json": json.dumps(operation, separators=(",", ":"))},
+            timeout=timeout,
+            bearer_token=bearer_token,
+        ),
+        "nft_fee_quote",
+    )
+    if quote.get("chain_id") != chain_id or quote.get("genesis_hash") != genesis_hash:
+        raise SettleError(f"nft_fee_quote domain mismatch: expected {chain_id}/{genesis_hash}")
+    if quote.get("sender_meets_reserve_after_fee") is not True:
+        raise SettleError("insufficient_pft_for_nft_fee_and_reserve")
+    trial = build_unsigned_nft_transaction(quote, source=wallet["source"], epoch=epoch)
+    trial["genesis_hash"] = "00" * 48
+    try:
+        signed_trial = sign_unsigned_nft_transaction(signer_bin, wallet["everyday_backup"], epoch, trial)
+    except (OSError, ValueError) as exc:
+        raise SettleError(f"issuer_signer_unusable:{type(exc).__name__}") from exc
+    except SettleError as exc:
+        raise SettleError("issuer_signer_unusable:sign_failed") from exc
+    signer_key = str(signed_trial.get("public_key_hex") or "").strip().lower() if isinstance(signed_trial, dict) else ""
+    if not signer_key or not signed_trial.get("signature_hex") or signer_key != appointed[0]:
+        raise SettleError("issuer_signer_key_is_not_the_appointed_key")
+    method, answers = choose_submit_method(rpc_urls[0], timeout=timeout, bearer_token=bearer_token)
+    if not method:
+        return {"ok": False, "error": "nft_submit_not_enabled_on_validators", "answers": answers}
+    return {
+        "ok": True,
+        "submit_method": method,
+        "chain_id": chain_id,
+        "genesis_hash": genesis_hash,
+        "height": status["height"],
+        "key_epoch": epoch,
+        "fee": quote.get("minimum_fee"),
+        # Lets the caller check that the key it signs metadata with is this same appointed key.
+        "issuer_public_key_sha256": hashlib.sha256(bytes.fromhex(signer_key)).hexdigest(),
+    }
 
 
 def submit(
@@ -426,7 +689,7 @@ def submit(
     if not rpc_urls:
         raise SettleError("rpc_urls_required_for_live_or_quoted_submit")
 
-    status = fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
+    status = settled_fleet_status(rpc_urls, genesis_hash=genesis_hash, timeout=timeout, bearer_token=bearer_token)
     target_height = int(status["height"]) + 1
     lap("status_s")
 
@@ -479,10 +742,15 @@ def submit(
     params = {"signed_nft_transaction_json": json.dumps(signed, separators=(",", ":"))}
     used_method = submit_method
     admit = rpc_call(rpc_urls[0], used_method, params, timeout=max(timeout, 120.0), bearer_token=bearer_token)
-    if admit.get("ok") is not True and used_method == DEFAULT_SUBMIT_METHOD and _is_unknown_method_error(admit):
+    if used_method == DEFAULT_SUBMIT_METHOD and _is_method_unavailable(used_method, admit):
         used_method = FALLBACK_SUBMIT_METHOD
         admit = rpc_call(rpc_urls[0], used_method, params, timeout=max(timeout, 120.0), bearer_token=bearer_token)
-    result = _unwrap_result(admit, used_method)
+    if _is_method_not_allowed_error(admit):
+        # The validators answered, and their RPC does not take NFT transactions from outside.
+        # Nothing was submitted. This is a chain setting, not a fault in this request.
+        raise SettleError(f"nft_submit_not_enabled_on_validators:{used_method}")
+    pending_tx_id = _admitted_but_not_final_tx_id(admit)
+    result = {"tx_id": pending_tx_id} if pending_tx_id else _unwrap_result(admit, used_method)
     tx_id = str(result.get("tx_id") or admit.get("tx_id") or "")
     if not tx_id:
         raise SettleError("nft_submit_missing_tx_id")
@@ -625,6 +893,10 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--account", required=True)
 
     sub.add_parser("status")
+    sub.add_parser("submit-ready")
+    m = sub.add_parser("mint-ready")
+    m.add_argument("--wallet-dir", required=True)
+    m.add_argument("--operation-json", required=True)
     return parser
 
 
@@ -663,6 +935,19 @@ def main(argv: list[str] | None = None) -> int:
                 raise SettleError("rpc_urls_required")
             params = {"issuer": args.issuer, **({"collection_id": args.collection_id} if args.collection_id else {})}
             out = rpc_call(rpc_urls[0], "issuer_nfts", params, timeout=args.timeout, bearer_token=args.rpc_token)
+        elif args.cmd == "mint-ready":
+            out = mint_ready(
+                wallet_dir=Path(args.wallet_dir),
+                operation=json.loads(args.operation_json),
+                rpc_urls=rpc_urls,
+                chain_id=args.chain_id,
+                genesis_hash=args.genesis_hash,
+                signer_bin=args.signer_bin,
+                timeout=args.timeout,
+                bearer_token=args.rpc_token,
+            )
+        elif args.cmd == "submit-ready":
+            out = submit_ready(rpc_urls, timeout=args.timeout, bearer_token=args.rpc_token)
         elif args.cmd == "account-nfts":
             if not rpc_urls:
                 raise SettleError("rpc_urls_required")

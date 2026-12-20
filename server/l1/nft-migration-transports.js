@@ -13,6 +13,7 @@ import {
   isHexString,
   isOptionDAddress,
 } from "./message-protocol.js";
+import { appointedEverydayKey } from "../../shared/l1-everyday-key.js";
 import { localRpc, readRpc } from "./read-rpc.js";
 
 const run = promisify(execFile);
@@ -99,10 +100,16 @@ export function parseEverydayKeyFromAccountRpc(raw, expectedAccount = "") {
   const rootAuth = acct.root_authority && typeof acct.root_authority === "object" ? acct.root_authority : null;
   if (!rootAuth) return null;
   const epoch = Number(rootAuth.epoch ?? 0);
-  const publicKeyHex = String(
-    rootAuth.everyday_public_key_hex || rootAuth.everydayPubkeyHex || rootAuth.public_key_hex || ""
-  ).trim().toLowerCase();
   if (!Number.isInteger(epoch) || epoch < 1) return null;
+  // The chain now lists appointments in root_authority.epochs and carries the active key at the
+  // top of the account; older answers named it on root_authority. The shared reader accepts both
+  // and refuses a superseded or inconsistent appointment.
+  // The oldest answers carried the key as root_authority.public_key_hex and had no epochs list.
+  // If that shape also names the key, the two must agree.
+  const legacyKeyHex = rootAuth.epochs === undefined ? String(rootAuth.public_key_hex || "").trim().toLowerCase() : "";
+  const namedKeyHex = appointedEverydayKey(acct);
+  if (namedKeyHex && legacyKeyHex && namedKeyHex !== legacyKeyHex) return null;
+  const publicKeyHex = namedKeyHex || legacyKeyHex;
   if (publicKeyHex.length !== ML_DSA_87_PUBLIC_KEY_BYTES * 2 || !isHexString(publicKeyHex)) return null;
   return {
     account: returnedAddress || normalizedExpected,
@@ -185,6 +192,71 @@ export function createL1EverydayKeyResolver({
   };
 }
 
+// Runs l1-nft-settle.py and returns the one JSON object it prints. A success is believed only
+// from a clean exit. When the tool exits non-zero it has printed its refusal: that answer is kept
+// (the bare exec error carries the command line and hides the reason), but only as a refusal.
+// A timeout, a signal, unreadable output, or "ok" beside a failed exit is a plain failure.
+async function runL1NftTool(l1Tool, args, label, { timeoutMs = 600_000, maxBuffer = 32 * 1024 * 1024 } = {}) {
+  let stdout = "";
+  let failed = null;
+  try {
+    ({ stdout } = await run(l1Tool, args, { maxBuffer, timeout: timeoutMs }));
+  } catch (error) {
+    failed = error;
+    stdout = String(error?.stdout || "");
+  }
+  let out = null;
+  try {
+    out = JSON.parse(stdout);
+  } catch {
+    out = null;
+  }
+  const isObject = out !== null && typeof out === "object" && !Array.isArray(out);
+  if (!failed) {
+    if (!isObject) throw new Error(`l1_nft_tool_failed:${label}:unreadable_answer`);
+    return out;
+  }
+  const exited = typeof failed.code === "number" && !failed.killed && !failed.signal;
+  if (exited && isObject && out.ok === false) return out;
+  throw new Error(`l1_nft_tool_failed:${label}:${exited ? `exit_${failed.code}` : "did_not_finish"}`);
+}
+
+const L1_NFT_SUBMIT_METHODS = ["mempool_submit_signed_nft_transaction_finality", "mempool_submit_signed_nft_transaction"];
+
+// Asks, without signing or submitting anything, whether this mint can be made now: validators
+// agreed and on the configured chain and genesis, the issuer's key appointed, the operation
+// quoted and affordable, and a submit method served. The relay asks this before it tells anyone
+// a claim is good, because the next thing the owner does is destroy the old copy.
+// `operation` is the nft_mint operation with `serial` as a decimal string.
+// `issuerPublicKeyHex` is the key this relay signs metadata with: the answer is yes only if the
+// tool's signer holds that same key and the chain has it appointed for the issuer.
+export async function queryL1NftMintReady({
+  l1Tool, rpcUrls = [], chainId = "", issuerWalletDir = "", operation = null, issuerPublicKeyHex = "", signerBin = "", timeoutMs = 60_000,
+} = {}) {
+  if (!l1Tool || !issuerWalletDir || !Array.isArray(rpcUrls) || !rpcUrls.length || !operation || !issuerPublicKeyHex) {
+    return { ok: false, error: "nft_mint_readiness_unconfigured" };
+  }
+  const issuerKeyDigest = createHash("sha256").update(Buffer.from(String(issuerPublicKeyHex), "hex")).digest("hex");
+  const operationJson = JSON.stringify({ ...operation, serial: "__SERIAL__" }).replace('"__SERIAL__"', String(BigInt(operation.serial)));
+  const args = [
+    ...(chainId ? ["--chain-id", String(chainId)] : []),
+    "--rpc-urls", rpcUrls.join(","),
+    ...(signerBin ? ["--signer-bin", String(signerBin)] : []),
+    "mint-ready", "--wallet-dir", issuerWalletDir, "--operation-json", operationJson,
+  ];
+  let out;
+  try {
+    out = await runL1NftTool(l1Tool, args, "mint-ready", { timeoutMs, maxBuffer: 1024 * 1024 });
+  } catch {
+    return { ok: false, error: "nft_mint_readiness_unknown" };
+  }
+  if (out.ok === true && L1_NFT_SUBMIT_METHODS.includes(out.submit_method) && (!chainId || out.chain_id === chainId)) {
+    if (out.issuer_public_key_sha256 !== issuerKeyDigest) return { ok: false, error: "issuer_signer_key_is_not_the_relay_key" };
+    return { ok: true, submitMethod: out.submit_method };
+  }
+  return { ok: false, error: out.ok === false ? String(out.error || "nft_mint_readiness_unknown").slice(0, 80) : "nft_mint_readiness_unknown" };
+}
+
 // `l1Tool` is the path of l1-nft-settle.py; `issuerWalletDir` holds the migration issuer's wallet.
 export async function connectNftMigrationTransports({
   oldChainWss = "",
@@ -206,11 +278,12 @@ export async function connectNftMigrationTransports({
     ...(chainId ? ["--chain-id", String(chainId)] : []),
     ...(genesisHash ? ["--genesis-hash", String(genesisHash)] : []),
     ...(Array.isArray(rpcUrls) && rpcUrls.length ? ["--rpc-urls", rpcUrls.join(",")] : []),
+    // A tool-wide flag: it has to come before the sub-command.
+    ...(signerBin ? ["--signer-bin", String(signerBin)] : []),
   ];
   const tool = async (args) => {
     const started = Date.now();
-    const { stdout } = await run(l1Tool, [...baseToolFlags, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 600_000 });
-    const out = JSON.parse(stdout);
+    const out = await runL1NftTool(l1Tool, [...baseToolFlags, ...args], args[0]);
     // One line per call, so a slow move can be explained from the log. No secrets pass through here.
     console.error(`nft-l1-tool ${args[0]} ${Date.now() - started}ms${out.timings ? ` ${JSON.stringify(out.timings)}` : ""}`);
     return out;
@@ -308,7 +381,6 @@ export async function connectNftMigrationTransports({
       "submit",
       "--wallet-dir", issuerWalletDir,
       "--operation-json", operation,
-      ...(signerBin ? ["--signer-bin", signerBin] : []),
       ...(keyEpoch > 0 ? ["--key-epoch", String(keyEpoch)] : []),
     ];
     const out = await tool(submitArgs);
@@ -323,6 +395,7 @@ export async function connectNftMigrationTransports({
 
   const accountNfts = async (account) => {
     const out = await tool(["account-nfts", "--account", account]);
+    if (out?.ok === false) throw new Error("l1_account_nfts_unavailable");
     return out?.result?.nfts || [];
   };
 

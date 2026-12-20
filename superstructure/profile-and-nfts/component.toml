@@ -116,6 +116,7 @@ paths = [
   "server/db/migrations/176_profile_nft_migrations.sql",
   "server/db/migrations/177_profile_nft_face_preferences.sql",
   "server/db/migrations/178_profile_nft_generation_limits.sql",
+  "server/db/migrations/187_profile_nft_migration_burn_attempts.sql",
   "server/l1/dual-chain-nfts.js",
   "server/l1/fastpay-daily-airdrop.js",
   "server/l1/nft-burn-migrator.js",
@@ -127,6 +128,7 @@ paths = [
   "server/l1/nft-migration-transports.js",
   "server/l1/nft-migration.test.mjs",
   "server/l1/nft-protocol.js",
+  "server/l1/nft-settle-tool.test.mjs",
   "server/l1/wave-c-zoz-nft-migration.test.mjs",
   "server/pftl-nfts.js",
   "server/profile-daily-airdrop-feedback-notice.js",
@@ -148,6 +150,7 @@ paths = [
   "server/profile-nft-image-proxy.js",
   "server/profile-nft-image-review.js",
   "server/profile-nft-migrate.js",
+  "server/profile-nft-migrate-test-kit.mjs",
   "server/profile-nft-migrate.test.mjs",
   "server/profile-nft-mint.js",
   "server/profile-nft-privacy-corpus.test.mjs",
@@ -190,6 +193,10 @@ kind = "test"
 
 [[verification]]
 path = "server/l1/nft-migration-option-d.test.mjs"
+kind = "test"
+
+[[verification]]
+path = "server/l1/nft-settle-tool.test.mjs"
 kind = "test"
 
 [[verification]]
