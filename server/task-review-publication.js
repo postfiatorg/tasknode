@@ -464,8 +464,9 @@ export const REWARD_CLAIM_BLACKLIST_EXCLUSION_SQL = `
 export const BLACKLIST_PARK_RETRY = Object.freeze({ retryMode: "fixed", retryDelayMs: 6 * 60 * 60 * 1000 });
 
 // A recipient with no key on the chain cannot be paid until they open their wallet there. Retrying every few
-// minutes only fills the queue, so the task is set aside for an hour at a time.
-export const NO_RECIPIENT_KEY_PARK_RETRY = Object.freeze({ retryMode: "fixed", retryDelayMs: 60 * 60 * 1000 });
+// minutes only fills the queue, so the task is set aside for two hours at a time.
+// Two hours keeps a backlog of a few hundred such tasks well under the reviewer's one-per-pass capacity.
+export const NO_RECIPIENT_KEY_PARK_RETRY = Object.freeze({ retryMode: "fixed", retryDelayMs: 2 * 60 * 60 * 1000 });
 
 export function isRecipientKeyMissingError(error) {
   if (!error) return false;
@@ -515,9 +516,10 @@ export async function claimVerificationResponses({ limit = 1 } = {}) {
                 NULLIF(metadata_json->'workers'->'reward_scoring'->>'retry_after', '')::timestamptz,
                 '-infinity'::timestamptz
               ) <= now()
-        -- A task that has never failed goes before every task that failed before, so answers that can be paid
-        -- do not wait behind ones that cannot (for example a recipient with no key on the chain yet).
-        ORDER BY (COALESCE(metadata_json->'workers'->'reward_scoring'->>'last_error', '') <> '') ASC,
+        -- Answers last refused because the recipient has no key on the chain go after all others, so answers
+        -- that can be paid do not wait behind ones that cannot. Any other failure keeps its place in line.
+        ORDER BY (COALESCE(metadata_json->'workers'->'reward_scoring'->>'last_error', '')
+                    = 'fastpay_recipient_key_not_on_chain') ASC,
                  updated_at ASC, task_id ASC
         LIMIT $2
         FOR UPDATE SKIP LOCKED
