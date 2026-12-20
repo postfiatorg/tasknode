@@ -278,7 +278,7 @@ function solanaBrowser(t, { intent, reply = sent => ({ ok: true, signature: sent
 }
 import { SOLANA_TESTNET } from '../../../../../shared/solana-testnet.js';
 const solana = { program: SOLANA_TESTNET.program, mint: SOLANA_TESTNET.mint, owner: pub(5), source: pub(9), nonce: 'ab'.repeat(32) };
-solana.request = { owner: solana.owner, amount_atoms: '1000000', pftl_recipient: address };
+solana.request = { owner: solana.owner, amount_atoms: '1000000', pftl_recipient: 'pf' + '33'.repeat(32) };
 solana.ready = { vault_program_id: solana.program, mint: solana.mint, route_binding: SOLANA_TESTNET.binding };
 solana.durable = { nonce_account: pub(20), nonce_authority: pub(21), nonce_value: pub(22) };
 const solanaShape = { ...solana, ...solana.request };
@@ -619,4 +619,48 @@ test('testnet-1 rejects a matching wrong program in readiness and intent before 
     assert.deepEqual(browser.opened, []);
     assert.deepEqual(browser.posted, []);
   } finally { solana.ready = original; }
+});
+
+test('browser pins custody in wire bytes and rejects short recipients and old saved deposits before signing or resend', async t => {
+  const old = 'GFkpeTibgdRAAAndgUMYsJnSTck91tUbrpuWBWan6z1G';
+  const intent = await solanaIntent();
+  const bytes = Buffer.from(bs58.decode(intent.message_b58));
+  const custody = Buffer.from(bs58.decode('BBqrfjiB9DqTw1fXxduW1EYMnfQ4C9L7vgy9SU95XvEy'));
+  const offset = bytes.indexOf(custody);
+  assert.ok(offset > 65);
+  bytes[offset] ^= 1;
+  const browser = solanaBrowser(t, { intent: { ...intent, message_b58: bs58.encode(bytes) } });
+  await assert.rejects(browser.run(), /deposit accounts/);
+  const original = solana.request;
+  try {
+    solana.request = { ...original, pftl_recipient: address };
+    await assert.rejects(browser.run(), /testnet-1 recipient/);
+  } finally { solana.request = original; }
+  await assert.rejects(advanceDeposit({ ...intent, vault_program_id: old }, {}), /different Solana vault/);
+  assert.deepEqual(browser.opened, []);
+  assert.deepEqual(browser.posted.map(row => row.path), ['intent', 'release']);
+});
+
+test('browser readiness and recovery fail closed on malformed chains even with matching server metadata', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const session = new URL('./solana-session.js', import.meta.url);
+  // Load a fresh copy of the entire module graph for each build-time domain.
+  for (const chain of ['', '  ', 'POSTFIAT-TESTNET-1', 'unknown']) {
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { solanaReadiness, advanceDeposit } from '${session.href}';
+      const ready = ${JSON.stringify(solana.ready)};
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return Response.json({ ...ready, ok: true, build_id: 'dev', ready: true });
+      };
+      if (process.env.TASKNODE_L1_CHAIN_ID.trim()) await assert.rejects(solanaReadiness(), /vault does not match/);
+      else await solanaReadiness();
+      ready.vault_program_id = 'GFkpeTibgdRAAAndgUMYsJnSTck91tUbrpuWBWan6z1G';
+      await assert.rejects(solanaReadiness(), /vault does not match/);
+      await assert.rejects(advanceDeposit({ ...ready, pftl_recipient: 'pf' + '11'.repeat(32) }, {}), /different Solana vault/);
+      assert.equal(calls, 2);
+    `], { env: { TASKNODE_L1_CHAIN_ID: chain } });
+  }
 });

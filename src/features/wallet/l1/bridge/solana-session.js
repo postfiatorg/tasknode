@@ -3,7 +3,7 @@ import { matchesSolanaRoute, SOLANA_TESTNET } from "../../../../../shared/solana
 import bs58 from "bs58";
 import { bridgeJson } from "./bridge-relay.js";
 import { knownRefusal, refusalText, RECONNECT_PHANTOM, RELOAD_DEPOSIT } from "./solana-refusal.js";
-import { checkDepositShape, instructionLayout } from "./solana-shape.js";
+import { checkIntent, checkDepositShape, instructionLayout } from "./solana-shape.js";
 
 const signature = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
 const jobId = /^0x[0-9a-f]{64}$/;
@@ -52,33 +52,8 @@ const settled = ({ transaction_b64: _bytes, resent: _resent, ...record }) => rec
 const dayOver = record => record.lapsed && !record.signature && Date.now() - record.lapsed >= RECOVERY_WINDOW_MS
   ? { ...settled(record), terminal: "lapsed", finished: Date.now() } : null;
 
-// The fields of the intent that name a durable nonce, all three or none.
-function nonceFields(intent) {
-  const named = ["nonce_account", "nonce_authority", "nonce_value"].filter(field => intent[field] !== undefined);
-  if (named.length && named.length !== 3) throw Error(refusalText("partial nonce"));
-  if (named.some(field => typeof intent[field] !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(intent[field]))) throw Error(refusalText("nonce account"));
-  return named.length ? { nonce_account: intent.nonce_account, nonce_authority: intent.nonce_authority, nonce_value: intent.nonce_value } : null;
-}
-
-// Decode the server-built transaction and require exactly the deposit this browser asked for.
-async function checkIntent(intent, request, ready) {
-  if (intent.owner !== request.owner) throw Error(refusalText("prepared owner"));
-  if (intent.amount_atoms !== request.amount_atoms) throw Error(refusalText("prepared amount"));
-  if (intent.pftl_recipient !== request.pftl_recipient) throw Error(refusalText("prepared recipient"));
-  if (intent.vault_program_id !== ready.vault_program_id) throw Error(refusalText("prepared vault program"));
-  if (!/^[0-9a-f]{64}$/.test(intent.nonce)) throw Error(refusalText("deposit nonce"));
-  if (!Number.isSafeInteger(intent.last_valid_block_height) || intent.last_valid_block_height < 1) throw Error(refusalText("validity height"));
-  if (!/^[1-9A-HJ-NP-Za-km-z]{1,1683}$/.test(intent.message_b58)) throw Error(refusalText("invalid deposit encoding"));
-  const named = nonceFields(intent);
-  const bytes = bs58.decode(intent.message_b58);
-  const shape = await checkDepositShape(bytes, { ...request, program: ready.vault_program_id, mint: ready.mint, nonce: intent.nonce, ...named });
-  // Nothing is signed yet: Phantom signs first, and with a nonce the authority named by the intent signs on send.
-  if (!bytes.subarray(1, 1 + 64 * bytes[0]).every(byte => byte === 0) || !shape.durable !== !named) throw Error(refusalText("signature slots"));
-  return shape;
-}
-
-async function checkSigned(signed, intent, request, ready, prepared) {
-  await checkDepositShape(signed, { ...request, program: ready.vault_program_id, mint: ready.mint,
+async function checkSigned(signed, intent, request, prepared) {
+  await checkDepositShape(signed, { ...request, program: SOLANA_TESTNET.program, mint: SOLANA_TESTNET.mint,
     source: prepared.source, nonce: intent.nonce, ...prepared.durable }, { signed: true });
   if (signed[0] !== prepared.signers) throw Error(refusalText("signer count"));
   if (signed.subarray(1, 65).every(byte => byte === 0)) throw Error(refusalText("missing depositor signature"));
@@ -90,6 +65,9 @@ const shapeReason = error => knownRefusal(error?.message) ? error.message : refu
 // and the first write across tabs. No recovery path calls Phantom.
 export async function sendDeposit({ key, provider, request, ready, save, active }) {
   verifyRoute(ready);
+  if (typeof request.pftl_recipient !== "string" || !/^pf[0-9a-f]{64}$/.test(request.pftl_recipient)) {
+    throw Error("A testnet-1 recipient is required.");
+  }
   await navigator.locks.request(key, { ifAvailable: true }, async lock => {
     if (!lock || readSaved(key)) throw Error("A Solana deposit is already in progress.");
     const intent = await postSolana("intent", request);
@@ -101,7 +79,7 @@ export async function sendDeposit({ key, provider, request, ready, save, active 
     if (intent.build_id !== pageBuild) await refuse(RELOAD_DEPOSIT);
     if (!active() || provider.publicKey?.toString() !== request.owner) await refuse(RECONNECT_PHANTOM);
     let shape;
-    try { shape = await checkIntent(intent, request, ready); } catch (error) { await refuse(shapeReason(error), ". Phantom was not opened."); }
+    try { shape = await checkIntent(intent, request); } catch (error) { await refuse(shapeReason(error), ". Phantom was not opened."); }
     if (!active()) await refuse(RECONNECT_PHANTOM);
     // A durable-nonce deposit expires only when its nonce moves, so keep what it signed.
     const record = { ...request, nonce: intent.nonce, last_valid_block_height: intent.last_valid_block_height,
@@ -122,7 +100,7 @@ export async function sendDeposit({ key, provider, request, ready, save, active 
       // Legacy web3 transactions otherwise require a signature in the still-empty authority slot.
       bytes = Uint8Array.from(signed.serialize({ requireAllSignatures: false }));
       if (!bytes.length) throw Error(refusalText("unreadable Phantom reply"));
-      await checkSigned(bytes, intent, request, ready, shape);
+      await checkSigned(bytes, intent, request, shape);
     } catch (error) {
       save(null);
       let reason = shapeReason(error);
@@ -167,7 +145,8 @@ export async function advanceDeposit(record, client) {
 }
 
 async function advance(record, client) {
-  if (CHAIN_ID === "postfiat-testnet-1" && record.vault_program_id !== SOLANA_TESTNET.program) {
+  if (CHAIN_ID !== "postfiat-testnet-1" || record.vault_program_id !== SOLANA_TESTNET.program ||
+      !/^pf[0-9a-f]{64}$/.test(record.pftl_recipient)) {
     throw Error("Saved deposit belongs to a different Solana vault.");
   }
   if (!record.signature) {
@@ -186,8 +165,10 @@ async function advance(record, client) {
       return { ...settled(record), lapsed, ...(recovered.before !== undefined && { before: recovered.before }) };
     }
     if (recovered.resend === true && record.transaction_b64 && Date.now() - (record.resent ?? 0) >= RESEND_SIGNED_MS) {
+      const bytes = Uint8Array.from(atob(record.transaction_b64), char => char.charCodeAt(0));
+      await checkDepositShape(bytes, { ...record, program: SOLANA_TESTNET.program, mint: SOLANA_TESTNET.mint }, { signed: true });
       const sent = await postSolana("send", { nonce: record.nonce, transaction_b64: record.transaction_b64 }).catch(() => null);
-      const own = bs58.encode(Uint8Array.from(atob(record.transaction_b64), char => char.charCodeAt(0)).subarray(1, 65));
+      const own = bs58.encode(bytes.subarray(1, 65));
       return sent?.signature === own ? { ...settled(record), signature: own } : { ...record, resent: Date.now() };
     }
     return record.before === recovered.before ? record : { ...record, before: recovered.before };

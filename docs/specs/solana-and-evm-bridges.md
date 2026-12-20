@@ -58,7 +58,9 @@ vault program and derived addresses.
 `src/features/wallet/l1/bridge/solana-shape.js` checks the transaction against
 expected deposit parameters. `src/features/wallet/l1/bridge/solana-session.js`
 checks intent before opening Phantom and checks the signed reply before
-forwarding bytes.
+forwarding bytes. The web gateway also decodes the intent and signed bytes.
+This Solana route requires the exact testnet-1 chain, program, mint, binding,
+derived custody and 32-byte recipient. Unknown chains are refused.
 
 A durable nonce lease belongs to the signed-in holder. Refusal before signing
 releases it. A signature can outlive a brief readiness interval, so the
@@ -79,6 +81,18 @@ address.
 The holder signs the burn. Registration checks accepted burn evidence against
 the wallet at the session boundary. The payout job has its own status. An
 accepted burn alone cannot establish a Solana transfer.
+
+Migration 188 stores rolling account limits and a permanent claim per Solana
+burn. The authenticated relay requires a private, writable, persistent
+`L1_SOLANA_CLAIM_DIR` shared by its processes across releases. Each hop claims
+before sending a POST. Even after a timeout, repeated requests read job
+status. If a claim exists without a job, reconcile the burn with the payout
+worker and the on-chain marker. Never clear claims to retry a payment.
+
+With `L1_SOLANA_WALLET_PROXY=true`, configure `L1_BRIDGE_PROXY_URL` as an
+HTTP(S) origin, a wallet proxy credential and an explicit bridge or wallet
+Origin. The proxy receives the burn ID as the idempotency key. It derives
+payment details from the accepted burn.
 
 The application may display a recent ready response during refresh. Chain
 reserve checks, a working prover, the vault program-derived address and payout

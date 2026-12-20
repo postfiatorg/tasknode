@@ -2,6 +2,7 @@
 // The browser and both server hops check this independently of relay configuration.
 export const SOLANA_TESTNET = Object.freeze({
   program: 'AebTncyxHCbe5hhJjYHXfNagvKWxyfEdhyCfVAhwaPPp',
+  custody: 'BBqrfjiB9DqTw1fXxduW1EYMnfQ4C9L7vgy9SU95XvEy',
   mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
   binding: '844e67f799753ad6033534f6a59c92573e0bde2aa92fbc8ae757244eb1c278f9',
   sourceDomain: 'spl:45296998a6f8e2a784db5d9f95e18fc23f70441a1039446801089879b08c7ef0:8f5aa36df41e6f7e6560fecfa6555c825ec469f37022786a42e5c1c6ad5f6a0b:c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61',
@@ -12,6 +13,6 @@ export const SOLANA_TESTNET = Object.freeze({
 });
 
 export function matchesSolanaRoute(chain, program, mint, binding) {
-  return chain !== 'postfiat-testnet-1' || (program === SOLANA_TESTNET.program &&
-    mint === SOLANA_TESTNET.mint && binding === SOLANA_TESTNET.binding);
+  return chain === 'postfiat-testnet-1' && program === SOLANA_TESTNET.program &&
+    mint === SOLANA_TESTNET.mint && binding === SOLANA_TESTNET.binding;
 }

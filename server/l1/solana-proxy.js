@@ -44,21 +44,34 @@ export async function withdrawalOffer(read) {
     destination_prefix: 'solana-spl:45296998a6f8e2a784db5d9f95e18fc23f70441a1039446801089879b08c7ef0:' };
 }
 
+// Resolve credentials only against the explicitly configured wallet HTTP origin.
+// A missing Origin must stop the call before fetch can stringify it as "undefined".
+export function walletEndpoint(env, proxyToken, proxyOrigin) {
+  const url = new URL(env.L1_BRIDGE_PROXY_URL);
+  const origin = String(proxyOrigin || '').trim();
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash || !proxyToken?.trim() ||
+      !/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) {
+    throw Error('Invalid wallet proxy configuration');
+  }
+  return { base: url.origin, token: proxyToken, origin };
+}
+
 export async function walletWithdrawal({ env, proxyToken, proxyOrigin, path, body }) {
-  if (!proxyToken) throw Error('Missing wallet credential');
+  const { base, token, origin } = walletEndpoint(env, proxyToken, proxyOrigin);
   const ready = path === '/withdrawals/readiness';
   const burn = body?.burn_tx_id ?? path.split('/').at(-1);
-  const url = new URL(ready ? '/api/bridge/withdrawals/readiness' : '/api/bridge/withdrawals', env.L1_BRIDGE_PROXY_URL);
+  const url = new URL(ready ? '/api/bridge/withdrawals/readiness' : '/api/bridge/withdrawals', base);
   if (!body) {
     url.searchParams.set('route', id);
     if (!ready) url.searchParams.set('burn_tx_id', burn);
   }
-  const response = await fetch(url, { method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
-    headers: { Authorization: 'Bearer ' + proxyToken, Origin: proxyOrigin, 'Content-Type': 'application/json' },
-    ...(body && { body: JSON.stringify({ route_id: id, burn_tx_id: burn }) }) });
+  const response = await fetch(url, { method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(45000),
+    headers: { Authorization: 'Bearer ' + token, Origin: origin, 'Content-Type': 'application/json' },
+    ...(body && { body: JSON.stringify({ route_id: id, burn_tx_id: burn, idempotency_key: burn }) }) });
   const job = await response.json();
-  if (JSON.stringify(job).includes(proxyToken)) throw Error('Unsafe response');
-  if (ready) return { status: 200, payload: response.ok && job.ready === true
+  if (!job || typeof job !== 'object' || Array.isArray(job) || JSON.stringify(job).includes(token)) throw Error('Unsafe response');
+  if (ready) return { status: 200, payload: response.ok && job.ok !== false && job.ready === true
     ? await withdrawalOffer(localRpc(env)) : { ok: true, enabled: true, ready: false } };
   if (!response.ok) return { status: response.status, payload: { ok: false, code: 'solana_job_unavailable' } };
   if (job.burn_tx_id !== burn) throw Error('Mismatched burn');
