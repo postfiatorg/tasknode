@@ -19,7 +19,7 @@ let stage, open = false, epoch = ready.epoch;
 const payout = createServer(async (req, res) => {
   // Also the stub Solana RPC: the recipient has no account yet, which is a fresh wallet.
   if (req.method === 'POST' && req.url === '/') return json(res, 200, { jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: null } });
-  if (req.url === '/solana/withdrawals/readiness') return json(res, 200, open ? { ...ready, epoch } : { ok: true, ready: false, message: 'paused' });
+  if (req.url === '/solana/withdrawals/readiness') return json(res, 200, open ? { ...ready, epoch } : { ok: true, ready: false, code: 'payout_reconciling' });
   if (req.method === 'POST' && req.url === '/solana/withdrawals') {
     const chunks = []; for await (const part of req) chunks.push(part);
     const body = JSON.parse(Buffer.concat(chunks));
@@ -29,7 +29,7 @@ const payout = createServer(async (req, res) => {
     stage = 'queued';
     return json(res, 502, { error: 'Payout acknowledgement unavailable.' });
   } else if (req.url !== '/solana/withdrawals/' + burn || !stage) return json(res, 404, { error: 'unknown burn' });
-  json(res, req.method === 'POST' && stage !== 'paid' ? 202 : 200, { burn_tx_id: burn, stage, detail: null,
+  json(res, req.method === 'POST' && stage !== 'paid' ? 202 : 200, { burn_tx_id: burn, stage: stage === 'checking' ? 'paying' : stage, reconciling: stage === 'checking', detail: null,
     error: stage === 'failed' ? 'Proof worker offline.' : null, amount_atoms: '20000', recipient,
     burn_height: 101, solana_tx: stage === 'paid' ? signature : null });
 });
@@ -102,7 +102,7 @@ try {
     await page.until(`!!${radio}`); await page.evaluate(radio + '.click()');
   };
   await visible('Available from Ethereum deposits'); await select();
-  await visible('Solana withdrawals are not available yet');
+  await visible('We’re checking a Solana payout'); await visible('Do not burn again');
   open = true;
   await reload(); await select(); await visible('You can withdraw up to');
   assert.match(await page.evaluate('document.body.innerText'), /0\.02/);
@@ -120,15 +120,37 @@ try {
   await click('Review withdrawal'); await visible('You receive on Solana');
   await click('Confirm and burn'); await visible('Payout acknowledgement unavailable.');
   await reload(); await visible('Waiting to start');
+  await visible('A payout usually takes 6 to 10 minutes');
+  const steps = 'document.querySelectorAll(\'[aria-label="Solana withdrawal stages"] li\')';
+  assert.deepEqual(await page.evaluate(`[...${steps}].map(row => row.querySelector('b').textContent)`), ['Burn accepted', 'Proof', 'Payout', 'Settled']);
   stage = 'proving'; await reload(); await visible('Building the payout proof');
+  assert.equal(await page.evaluate(`${steps}[1].classList.contains('is-running')`), true);
   stage = 'failed'; await visible('Proof worker offline.'); stage = 'queued'; await click('Check payout status'); await visible('Waiting to start');
-  for (const [next, label] of [['reading', 'Reading your burn'], ['paying', 'Sending USDC on Solana'], ['paid', 'USDC paid on Solana']]) {
+  for (const [next, label] of [['reading', 'Reading your burn'], ['paying', 'Sending USDC on Solana'], ['checking', 'Checking your Solana payout']]) {
     stage = next; await visible(label);
   }
+  await visible('Do not burn again');
+  assert.equal(await page.evaluate(`${steps}[2].classList.contains('is-running')`), true);
+  assert.equal(await page.evaluate('document.querySelectorAll(\'[href*="explorer.solana.com"]\').length'), 0);
+  const balance = 'document.querySelector(".l1-home .l1-asset-val .l1-amt")?.textContent';
+  const history = 'document.querySelectorAll(".l1-activity-list")';
+  await page.evaluate('window.openWalletViews()');
+  await page.until(`${balance} === "0.00"`);
+  await page.evaluate('window.finishDeposit()');
+  await page.until(`${balance} === "0.03" && ${history}.length === 2 && [...${history}].every(list => list.textContent.includes("Deposit from Solana"))`);
+  await page.evaluate('window.finishBurn()');
+  stage = 'paid'; await visible('USDC paid on Solana'); await visible('Checking settlement on Post Fiat');
+  await page.until(`${balance} === "0.01" && [...${history}].every(list => list.firstChild.textContent.includes("Withdrawal to Solana"))`);
+  assert.equal(await page.evaluate(`${steps}[3].classList.contains('is-pending')`), true);
+  assert.equal(await page.evaluate('document.querySelector(".l1-notice.is-success [data-unit=USDC]").textContent'), '0.02');
+  assert.equal(await page.evaluate('document.querySelector(".l1-notice.is-success a").textContent'), signature);
+  await page.evaluate('window.settled = true');
+  await visible('Settled on Post Fiat.');
+  assert.equal(await page.evaluate(`[...${steps}].every(row => row.classList.contains('is-complete'))`), true);
   assert.equal(await page.evaluate('document.querySelector(\'a[href*="explorer.solana.com"]\').href'), 'https://explorer.solana.com/tx/' + signature);
   assert.equal(await page.evaluate('localStorage.getItem("test-signatures")'), '1');
   assert.deepEqual(posts, [{ burn_tx_id: burn }]);
-  console.log('Solana withdrawal browser passed: paused, review, one signature, one payout POST, recovery, status recheck and paid receipt.');
+  console.log('Solana withdrawal browser passed: paused, review, one signature, one payout POST, recovery, reconciliation, linked paid receipt, settlement and automatic deposit/withdrawal refresh.');
 } finally {
   await browser?.close();
   if (chrome && chrome.exitCode === null && chrome.pid) { const stopped = once(chrome, 'exit'); chrome.kill(); await stopped; }

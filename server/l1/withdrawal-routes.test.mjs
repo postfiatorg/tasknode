@@ -327,3 +327,27 @@ test('wallet proxy rejects unsafe origins, credentials, malformed replies and to
   assert.equal(timeout.mock.callCount(), 7);
   for (const call of timeout.mock.calls) assert.equal(call.arguments[0], 45000);
 });
+
+test('a reconciliation hold survives the wallet proxy without exposing incident data', async t => {
+  const { walletWithdrawal } = await import('./solana-proxy.js');
+  const options = { env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test' }, proxyToken: 'fixture-only',
+    proxyOrigin: 'https://wallet.test', path: '/withdrawals/readiness' };
+  let code = 'payout_reconciling';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ready: false, code, message: 'private diagnostic' }, { status: 503 }));
+  assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, enabled: true, ready: false, code });
+  code = 'unexpected';
+  assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, enabled: true, ready: false });
+});
+
+test('wallet status forwards only an explicit reconciliation flag and public payout fields', async t => {
+  const { walletWithdrawal } = await import('./solana-proxy.js');
+  const burn = 'ab'.repeat(48);
+  const options = { env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test' }, proxyToken: 'fixture-only',
+    proxyOrigin: 'https://wallet.test', path: '/withdrawals/' + burn };
+  const job = { burn_tx_id: burn, stage: 'paying', amount_atoms: '20000', recipient: '1'.repeat(32), solana_tx: null };
+  let reconciling = true;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...job, reconciling, detail: 'internal' }));
+  assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, ...job, reconciling: true });
+  reconciling = 'yes';
+  assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, ...job });
+});

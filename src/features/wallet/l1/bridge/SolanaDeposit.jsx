@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, FileCheck, Landmark, Wallet } from "lucide-react";
+import { notifyWallet } from "./wallet-refresh.js";
 import { amountAtoms } from "./controller.js";
 import { advanceDeposit, checkEarlier, pollDelay, readSaved, RECOVERY_POLL_MS, sendDeposit, setAside, solanaReadiness } from "./solana-session.js";
 import { Amount, Details, IdChip, KV, Mono, Notice, Spinner } from "../ui.jsx";
@@ -160,6 +161,8 @@ export default function SolanaDeposit({ client, onBusy }) {
     return () => { stopped = true; clearTimeout(timer); };
   }, [earlier, client, updateEarlier]);
 
+  const creditedIds = [deposit, ...earlier].filter(row => row?.terminal === "credited").map(row => row.job?.ledger_tx_id).join("|");
+  useEffect(() => { if (creditedIds) notifyWallet(client); }, [client, creditedIds]);
   const unfinished = outcome(deposit) === "in-flight";
   useEffect(() => { onBusy?.(unfinished); }, [unfinished, onBusy]);
 
@@ -188,7 +191,7 @@ export default function SolanaDeposit({ client, onBusy }) {
       hint={atoms ? <>You receive <Amount atoms={atoms} unit="PFUSDC" /> on Post Fiat</> : "1 USDC becomes 1 PFUSDC."}
       note={atoms && atoms > available ? "Over the deposit limit" : ready?.ready ? <>Limit <Amount atoms={available} unit="USDC" /></> : ""} /> },
     { title: "Send with Phantom", done: Boolean(deposit?.signature) && locked, body: <>
-      <p className="l1-small l1-muted">Press Send and confirm once in Phantom. Allow about two minutes for PFUSDC to arrive; timing can vary. Phantom also needs about 0.003 SOL for the Solana fee and storage.</p>
+      <p className="l1-small l1-muted">Press Send and confirm once in Phantom. The proof usually takes about three minutes. Total time can vary. Phantom also needs about 0.003 SOL for the Solana fee and storage.</p>
       <div><button type="button" className="l1-btn is-primary" data-testid="solana-send" onClick={send}
         disabled={!provider || busy || locked || !owner || !ready?.ready || !atoms || atoms > available}><ArrowUpRight size={16} aria-hidden />Send with Phantom</button></div>
       {busy && <p className="l1-status-line" role="status"><Spinner size={14} />Working… confirm in Phantom if it asks.</p>}

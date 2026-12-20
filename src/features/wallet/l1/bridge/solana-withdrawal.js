@@ -1,5 +1,6 @@
 import { isOffCurveAddress } from "@solana/addresses";
 import bs58 from "bs58";
+import { PFUSDC_ASSET_ID } from "../lib/utils.js";
 import { rpcResult } from "../lib/rpc-client.js";
 import { atoms, integer } from "../market/amounts.js";
 import { bridgeJson, bridgeRequest } from "./bridge-relay.js";
@@ -9,6 +10,14 @@ const MAINNET_PREFIX = "solana-spl:45296998a6f8e2a784db5d9f95e18fc23f70441a10394
 const ROOT = "/solana/withdrawals";
 const ID = /^[0-9a-f]{96}$/;
 export const UNAVAILABLE = "Solana withdrawals are not available yet";
+const PAUSES = {
+  payout_reconciling: "We’re checking a Solana payout. If you already burned PFUSDC, track that burn below. Do not burn again.",
+  payout_stopped: "A Solana payout needs operator review. Keep your burn ID and do not burn again.",
+  settlement_pending: "USDC was paid on Solana. New withdrawals will resume after Post Fiat confirms settlement and updates reserves.",
+  payout_processing: "Another withdrawal is processing. Check back in a few minutes.",
+  checkpoint: "The Solana checkpoint is updating. Check back in a few minutes.",
+  reserve: "Waiting for an updated reserve reading before accepting another withdrawal.",
+};
 export const STAGES = { queued: "Waiting to start", reading: "Reading your burn", proving: "Building the payout proof",
   paying: "Sending USDC on Solana", paid: "USDC paid on Solana", failed: "Payout stopped" };
 export { savedBurn, solanaOffered, trackingKey } from "./solana-offer.js";
@@ -128,7 +137,8 @@ export async function withdrawalSnapshot(client, onWindow) {
     onWindow?.({ window: failure?.payload?.proving_window, open: false, answered: Boolean(failure?.payload) });
     return null;
   });
-  if (ready) onWindow?.({ window: ready.proving_window, open: ready.ready === true });
+  if (ready) onWindow?.({ window: ready.proving_window, open: ready.ready === true,
+    ...(ready.ready === false && Object.hasOwn(PAUSES, ready.code) && { pause: PAUSES[ready.code] }) });
   if (ready?.ready !== true || ![ready.asset_id, ready.reserve_packet_hash].every(isBurnId)
       || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(ready.issuer) || !Number.isSafeInteger(ready.epoch) || ready.epoch < 0
       || ready.destination_prefix !== MAINNET_PREFIX) return null;
@@ -224,10 +234,33 @@ export async function payoutJob(burn, create = false, owner = "") {
     method: "POST", headers: { "Content-Type": "application/json", "X-L1-Owner": owner }, body: JSON.stringify({ burn_tx_id: burn }), signal,
   } : { headers: { "X-L1-Owner": owner }, signal });
   if (job?.burn_tx_id !== burn || !Object.hasOwn(STAGES, job.stage)
+      || (job.reconciling != null && (typeof job.reconciling !== "boolean" || (job.reconciling && job.stage !== "paying")))
       || (job.amount_atoms != null && (typeof job.amount_atoms !== "string" || !/^[0-9]+$/.test(job.amount_atoms)))
       || (job.recipient != null && !decode(job.recipient, 32))
-      || [job.error, job.detail].some(value => value != null && typeof value !== "string") || (job.stage === "paid" && !decode(job.solana_tx, 64))) {
+      || [job.error, job.detail].some(value => value != null && typeof value !== "string")
+      || (job.stage === "paid" && (!decode(job.solana_tx, 64) || !/^[1-9][0-9]*$/.test(job.amount_atoms)))) {
     throw Error("The payout service returned an invalid tracking record.");
   }
   return job;
+}
+
+// The payout receipt proves payment on Solana. Only the redemption for this burn
+// proves that Post Fiat has also recorded the full settlement.
+export async function payoutSettled(client, job) {
+  const status = rpcResult(await client.call("vault_bridge_status", { asset_id: PFUSDC_ASSET_ID }));
+  const matches = status?.redemptions?.filter(row => row.burn_tx_id === job.burn_tx_id);
+  const row = matches?.[0];
+  return status?.asset_id === PFUSDC_ASSET_ID && matches?.length === 1 && row.owner === client.address
+    && row.asset_id === PFUSDC_ASSET_ID && row.state === "settled"
+    && String(row.amount_atoms) === job.amount_atoms && String(row.settled_atoms) === job.amount_atoms;
+}
+
+export function payoutSteps(job, settled) {
+  const stage = job?.stage, paid = stage === "paid", paying = stage === "paying";
+  return [
+    { key: "burn", label: "Burn accepted", status: job ? "complete" : "pending" },
+    { key: "proof", label: "Proof", status: paid || paying ? "complete" : stage === "proving" ? "running" : "pending" },
+    { key: "payout", label: "Payout", status: paid ? "complete" : paying ? "running" : stage === "failed" ? "failed" : "pending" },
+    { key: "settled", label: "Settled", status: paid && settled ? "complete" : "pending" },
+  ];
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Amount, Card, CardHead, KV, Notice, Spinner } from "../ui.jsx";
+import { bridgeWallet, watchWallet } from "./wallet-refresh.js";
 import SolanaPayout from "./SolanaPayout.jsx";
 import { answerExpiry, clocks, EXPIRED, expired as hasExpired, monotonicNow, readinessOrder, received, windowTextAt } from "./proving-window.js";
 import { useProvingWindowClock } from "./use-proving-window.js";
@@ -81,6 +82,11 @@ export default function SolanaWithdraw({ client, storageKey }) {
     catch (failure) { if (may()) { setSnapshot(null); setError(`${failure.message} No funds moved.`); } }
   }, [client, request]);
   useEffect(() => { if (!burn) void refresh(); }, [refresh, burn]);
+  // The withdrawal pane may already be mounted behind a deposit.
+  useEffect(() => {
+    if (burn || busy || review) return undefined;
+    return watchWallet(client, () => { setError(""); void refresh(); });
+  }, [client, burn, busy, review, refresh]);
   useEffect(() => {
     const sync = event => {
       if (event.storageArea === localStorage && event.key === storageKey) {
@@ -201,14 +207,14 @@ export default function SolanaWithdraw({ client, storageKey }) {
   const offered = review && order.current.current(review.made, review.carries) ? review : null;
   return <section aria-label="Solana USDC withdrawal" className="l1-view l1-split is-ticket"><Card className="l1-ticket">
     <CardHead eyebrow="Withdraw to Solana" title="PFUSDC to USDC" />
-    {isBurnId(burn) ? <SolanaPayout burn={burn} owner={client.address} create={create} onDone={reset} /> : burn ? <div className="l1-stack">
+    {isBurnId(burn) ? <SolanaPayout key={burn} burn={burn} owner={client.address} client={bridgeWallet(client) ? client : undefined} create={create} onDone={reset} /> : burn ? <div className="l1-stack">
       <Notice tone="warning" title="Check your burn in Post Fiat Activity">A submission is pending or its receipt was lost. Your PFUSDC may have been burned. Enter the accepted burn ID to track the payout.</Notice>
       <label className="l1-field">Post Fiat burn ID<input value={recovery} onChange={event => setRecovery(event.target.value.trim())} /></label>
       <button type="button" className="l1-btn" disabled={!isBurnId(recovery)} onClick={() => { setError(""); track(recovery, false); }}>Track this burn</button>
       <button type="button" className="l1-btn" onClick={reset}>I verified that no burn was accepted</button>
       <WalletBurns client={client} onTrack={id => { setError(""); track(id, false); }} />
     </div> : snapshot === undefined ? <p role="status"><Spinner size={14} /> Loading your withdrawable balance…</p>
-      : !snapshot ? <><Notice tone="warning">{UNAVAILABLE}{hours && provingWindow?.open !== true && <>. {hours}</>}</Notice><WalletBurns client={client} onTrack={id => { setError(""); track(id, false); }} /></> : <>
+      : !snapshot ? <><Notice tone="warning">{provingWindow?.pause || UNAVAILABLE}{!provingWindow?.pause && hours && provingWindow?.open !== true && <>. {hours}</>}</Notice><WalletBurns client={client} onTrack={id => { setError(""); track(id, false); }} /></> : <>
         {hours && <p className="l1-muted" role="status">{hours}</p>}
         <p>You can withdraw up to <b><Amount atoms={snapshot.held} unit="PFUSDC" /></b> to Solana {snapshot.options.length > 1 ? "in one withdrawal" : "right now"}.</p>
         {snapshot.options.length > 1 && <p className="l1-muted">You hold <Amount atoms={snapshot.total} unit="PFUSDC" /> from Solana in {snapshot.options.length} deposit batches. One withdrawal draws from one batch, so withdraw the rest in a second withdrawal.</p>}

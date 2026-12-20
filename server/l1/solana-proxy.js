@@ -72,9 +72,10 @@ export async function walletWithdrawal({ env, proxyToken, proxyOrigin, path, bod
   const job = await response.json();
   if (!job || typeof job !== 'object' || Array.isArray(job) || JSON.stringify(job).includes(token)) throw Error('Unsafe response');
   if (ready) return { status: 200, payload: response.ok && job.ok !== false && job.ready === true
-    ? await withdrawalOffer(localRpc(env)) : { ok: true, enabled: true, ready: false } };
+    ? await withdrawalOffer(localRpc(env)) : { ok: true, enabled: true, ready: false,
+      ...(['payout_reconciling', 'payout_stopped', 'settlement_pending', 'payout_processing', 'checkpoint', 'reserve'].includes(job.code) && { code: job.code }) } };
   if (!response.ok) return { status: response.status, payload: { ok: false, code: 'solana_job_unavailable' } };
   if (job.burn_tx_id !== burn) throw Error('Mismatched burn');
-  return { status: response.status, payload: { ok: true, burn_tx_id: burn, stage: job.stage, solana_tx: job.solana_tx,
+  return { status: response.status, payload: { ok: true, burn_tx_id: burn, stage: job.stage, ...(job.reconciling === true && { reconciling: true }), solana_tx: job.solana_tx,
     recipient: job.recipient, amount_atoms: job.amount_atoms } };
 }

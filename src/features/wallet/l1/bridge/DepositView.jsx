@@ -52,6 +52,16 @@ export function AmountField({ label, value, onChange, disabled, max, hint, note 
     <span className="l1-field-hint"><span>{hint}</span><span>{note}</span></span></label>;
 }
 
+export function BridgeStages({ stagesLabel, rows }) {
+  return <ol aria-label={stagesLabel} className="l1-stages">
+      {rows.map(row => <li key={row.key} className={`l1-stage is-${row.status}`} title={row.title}>
+        <span className="l1-stage-dot">{row.status === "complete" ? <Check size={12} aria-hidden /> : ACTIVE.has(row.status) ? <Spinner size={12} /> : BAD.has(row.status) ? <CircleAlert size={12} aria-hidden /> : null}</span>
+        <span><b>{row.label}</b>{["pending", "complete"].includes(row.status) && <span className="l1-sr"> {row.status}</span>}{row.status !== "pending" && row.status !== "complete" && <small className="l1-muted"> · {row.status}</small>}{row.status === "unverified" && <span className="l1-small" style={{ color: "var(--l1-danger)" }}> · receipt unverified</span>}</span>
+        <span className="l1-stage-time">{row.time}</span>
+      </li>)}
+    </ol>;
+}
+
 // The progress panel: route, three phases, one status line, the measured stages, then the outcome.
 export function DepositProgress({ label, source, glyph, title = "Deposit progress", owner, amountAtoms, recipient, recipientTestId, phases, rows, stagesLabel,
   headline, detail, action, running, credited, seconds, clockTestId, children, details }) {
@@ -71,13 +81,7 @@ export function DepositProgress({ label, source, glyph, title = "Deposit progres
       <b>{phase.title}</b><small>{phase.state === "done" ? phase.hint : phase.state === "active" ? "In progress" : phase.state === "failed" ? "Needs attention" : "Waiting"}</small>
     </div>)}</div>
     <div className="l1-track-status" role="status"><div><b>{headline}</b><small>{detail}</small></div>{action}</div>
-    <ol aria-label={stagesLabel} className="l1-stages">
-      {rows.map(row => <li key={row.key} className={`l1-stage is-${row.status}`} title={row.title}>
-        <span className="l1-stage-dot">{row.status === "complete" ? <Check size={12} aria-hidden /> : ACTIVE.has(row.status) ? <Spinner size={12} /> : BAD.has(row.status) ? <CircleAlert size={12} aria-hidden /> : null}</span>
-        <span><b>{row.label}</b>{row.status !== "pending" && row.status !== "complete" && <small className="l1-muted"> · {row.status}</small>}{row.status === "unverified" && <span className="l1-small" style={{ color: "var(--l1-danger)" }}> · receipt unverified</span>}</span>
-        <span className="l1-stage-time">{row.time}</span>
-      </li>)}
-    </ol>
+    <BridgeStages stagesLabel={stagesLabel} rows={rows} />
     {children}
     {details}
   </Card>;

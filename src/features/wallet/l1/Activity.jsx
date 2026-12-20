@@ -1,3 +1,4 @@
+import { bridgeWallet, watchWallet } from './bridge/wallet-refresh.js';
 import { loadRegistry } from './gallery/model.js';
 import { activityPage } from './activity-model.js';
 import { useCallback, useEffect, useState } from 'react';
@@ -25,6 +26,7 @@ export function titleFor(row, incoming) {
 
 export function useActivity(client, limit = 100) {
   const [rows, setRows] = useState(null), [error, setError] = useState(''), [loading, setLoading] = useState(false), [coverage, setCoverage] = useState('');
+  const [limited, setLimited] = useState(false);
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision(value => value + 1), []);
   const address = client.address;
@@ -44,7 +46,7 @@ export function useActivity(client, limit = 100) {
       if (active()) {
         const page = activityPage(result, config);
         setRows(page.rows); setError('');
-        setCoverage(page.coverage);
+        setCoverage(page.coverage); setLimited(Boolean(page.limited));
       }
     } catch (failure) { if (active()) setError(failure.message); }
     finally { if (active()) setLoading(false); }
@@ -55,7 +57,7 @@ export function useActivity(client, limit = 100) {
     void load(() => active);
     return () => { active = false; };
   }, [load, revision, unlocked]);
-  return { rows, error, loading, coverage, reload };
+  return { rows, error, loading, coverage, limited, reload };
 }
 
 export function ActivityRows({ rows, address }) {
@@ -67,7 +69,7 @@ export function ActivityRows({ rows, address }) {
     const isTransfer = ['transfer', 'transparent_transfer', 'payment', 'payment_v2'].includes(kind);
     const withdrawal = kind === 'vault_bridge_burn_to_redeem';
     const Icon = rejected ? CircleX : isTransfer || incoming ? (incoming ? ArrowDownLeft : ArrowUpRight) : withdrawal ? ArrowUpRight : ArrowLeftRight;
-    const counterparty = row.tx_role === 'bridge_credit' || row.tx_role === 'solana_withdrawal' ? null : incoming ? from : to;
+    const counterparty = row.solanaBridge ? null : incoming ? from : to;
     return <article key={`${row.tx_id || index}:${row.block_height || ''}:${row.transaction_index ?? index}:${row.tx_role || ''}:${row.fill_index ?? ''}`} className="l1-tx">
       <span className={`l1-tx-icon ${rejected ? 'is-rejected' : incoming ? 'is-in' : ''}`}><Icon size={17} aria-hidden /></span>
       <div className="l1-tx-main">
@@ -87,7 +89,17 @@ export function ActivityRows({ rows, address }) {
 }
 
 export default function Activity({ client }) {
-  const { rows, error, loading, coverage, reload } = useActivity(client);
+  const { rows, error, loading, coverage, limited, reload } = useActivity(client);
+  // The bridge tracker unmounts when navigating here. Keep following credits
+  // even if the user left it before the receipt arrived.
+  useEffect(() => {
+    if (!client.unlocked || !bridgeWallet(client)) return undefined;
+    const stop = watchWallet(client, reload);
+    const poll = () => { if (!document.hidden && !loading) reload(); };
+    const timer = setInterval(poll, 12000);
+    document.addEventListener('visibilitychange', poll);
+    return () => { stop?.(); clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
+  }, [client, loading, reload]);
   if (!client.unlocked) return <p>Unlock your L1 wallet to see activity.</p>;
   return <div className="l1-view l1-stack">
     <div className="l1-toolbar">
@@ -98,7 +110,7 @@ export default function Activity({ client }) {
     {coverage && <p className="l1-small l1-muted">{coverage}</p>}
     <Card>
       {rows === null && !error && <div style={{ display: 'grid', gap: 18 }}>{[0, 1, 2].map(i => <div key={i} className="l1-row" style={{ gap: 14 }}><Skeleton width="38px" height={38} /><div style={{ flex: 1, display: 'grid', gap: 6 }}><Skeleton width="40%" /><Skeleton width="65%" height={11} /></div></div>)}</div>}
-      {rows?.length === 0 && !coverage && <Empty icon={History} title="No transactions yet">Payments, market orders and cash-ins from this wallet will appear here with their receipts.</Empty>}
+      {rows?.length === 0 && !limited && <Empty icon={History} title="No transactions yet">Payments, market orders and cash-ins from this wallet will appear here with their receipts.</Empty>}
       {rows === null && error && <Empty icon={History} title="Nothing to show">The chain did not return this wallet&rsquo;s history. Try again shortly.</Empty>}
       {rows?.length > 0 && <ActivityRows rows={rows} address={client.address} />}
     </Card>

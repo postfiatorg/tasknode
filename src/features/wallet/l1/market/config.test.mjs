@@ -101,3 +101,14 @@ test('activity puts the latest credits and burns first even without a NAV regist
   assert.deepEqual(activityPage({ rows, genesis_hash: id('e') }, null).rows, rows);
   assert.equal(rows[0].block_height, 1);
 });
+
+test('older chain and archive pages retain ordering, counterparties, units and coverage', () => {
+  const rows = [
+    { block_height: 1, transaction_kind: 'vault_bridge_burn_to_redeem', tx_role: 'solana_withdrawal', to: address, unit: 'USD' },
+    { block_height: 2, transaction_kind: 'issued_payment', tx_role: 'bridge_credit', from: address },
+  ];
+  assert.deepEqual(activityPage(rows, null), { rows, coverage: '' });
+  assert.deepEqual(activityPage({ genesis_hash: id('e'), rows, index_used: false }, null), { rows, coverage: '' });
+  assert.deepEqual(activityPage({ rows, source: 'committed_archive', from_height: 1, to_height: 2, coverage: 'Partial.' }, null),
+    { rows, coverage: 'Recent history from blocks 1–2. Partial.' });
+});
