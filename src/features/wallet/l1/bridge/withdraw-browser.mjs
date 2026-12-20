@@ -25,8 +25,9 @@ const payout = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(chunks));
     if (JSON.stringify(body) !== JSON.stringify({ burn_tx_id: burn })) return json(res, 400, { error: 'bad burn' });
     posts.push(body);
-    if (posts.length === 1) return json(res, 429, { error: 'Withdrawal queue is full.' });
-    if (!stage || stage === 'failed') stage = 'queued';
+    // The worker accepted the job but the gateway lost its acknowledgement.
+    stage = 'queued';
+    return json(res, 502, { error: 'Payout acknowledgement unavailable.' });
   } else if (req.url !== '/solana/withdrawals/' + burn || !stage) return json(res, 404, { error: 'unknown burn' });
   json(res, req.method === 'POST' && stage !== 'paid' ? 202 : 200, { burn_tx_id: burn, stage, detail: null,
     error: stage === 'failed' ? 'Proof worker offline.' : null, amount_atoms: '20000', recipient,
@@ -36,7 +37,7 @@ const payout = createServer(async (req, res) => {
 // The L1 read the gateway uses to check that the burn is this wallet's accepted burn.
 const chain = createTcpServer(socket => socket.once('data', chunk => {
   const { id, method, params } = JSON.parse(String(chunk).split('\n')[0]);
-  const row = { tx_id: burn, transaction_kind: 'vault_bridge_burn_to_redeem', from: 'pf' + '1'.repeat(40), accepted: true };
+  const row = { tx_id: burn, transaction_kind: 'vault_bridge_burn_to_redeem', from: 'pf' + '1'.repeat(64), accepted: true };
   socket.end(JSON.stringify({ ok: method === 'tx' && params.tx_id === burn, id,
     result: { tx_id: burn, confirmed: true, receipt: { tx_id: burn, accepted: true }, transaction_rows: [row] } }) + '\n');
 }));
@@ -61,7 +62,14 @@ try {
     res.setHeader('Content-Type', asset.type === 'chunk' ? 'text/javascript' : 'text/css');
     res.end(asset.code ?? asset.source);
   });
-  gateway = registerL1Gateway(server, { env: { TASKNODE_L1_ENABLED: 'true', L1_SOLANA_WITHDRAWALS_ENABLED: 'true', L1_SOLANA_READINESS_FRESH_MS: '0',
+  const claims = new Set();
+  const getWithdrawalStore = () => ({
+    ready: async () => {},
+    linked: async () => ({ status: 'linked', l1Address: 'pf' + '1'.repeat(64) }),
+    allow: async () => true,
+    claim: async id => !claims.has(id) && Boolean(claims.add(id)),
+  });
+  gateway = registerL1Gateway(server, { getWithdrawalStore, env: { TASKNODE_L1_ENABLED: 'true', L1_SOLANA_WITHDRAWALS_ENABLED: 'true', L1_SOLANA_READINESS_FRESH_MS: '0',
     L1_SOLANA_WITHDRAW_SERVICE_URL: 'http://127.0.0.1:' + payout.address().port, L1_SOLANA_RPC_URL: 'http://127.0.0.1:' + payout.address().port,
     L1_HISTORY_RPC_URL: 'tcp://127.0.0.1:' + chain.address().port },
     getSession: async () => ({ accountId: 'fixture', authenticated: true }), cookieValue: () => '', json,
@@ -110,17 +118,17 @@ try {
   await click('Confirm and burn'); await visible('The reserve changed.');
   assert.equal(await page.evaluate('localStorage.getItem("test-signatures")'), null);
   await click('Review withdrawal'); await visible('You receive on Solana');
-  await click('Confirm and burn'); await visible('Withdrawal queue is full.');
+  await click('Confirm and burn'); await visible('Payout acknowledgement unavailable.');
   await reload(); await visible('Waiting to start');
   stage = 'proving'; await reload(); await visible('Building the payout proof');
-  stage = 'failed'; await visible('Proof worker offline.'); await click('Retry payout'); await visible('Waiting to start');
+  stage = 'failed'; await visible('Proof worker offline.'); stage = 'queued'; await click('Check payout status'); await visible('Waiting to start');
   for (const [next, label] of [['reading', 'Reading your burn'], ['paying', 'Sending USDC on Solana'], ['paid', 'USDC paid on Solana']]) {
     stage = next; await visible(label);
   }
   assert.equal(await page.evaluate('document.querySelector(\'a[href*="explorer.solana.com"]\').href'), 'https://explorer.solana.com/tx/' + signature);
   assert.equal(await page.evaluate('localStorage.getItem("test-signatures")'), '1');
-  assert.deepEqual(posts, Array(3).fill({ burn_tx_id: burn }));
-  console.log('Solana withdrawal browser passed: paused, review, one signature, recovery, retry and paid receipt.');
+  assert.deepEqual(posts, [{ burn_tx_id: burn }]);
+  console.log('Solana withdrawal browser passed: paused, review, one signature, one payout POST, recovery, status recheck and paid receipt.');
 } finally {
   await browser?.close();
   if (chrome && chrome.exitCode === null && chrome.pid) { const stopped = once(chrome, 'exit'); chrome.kill(); await stopped; }

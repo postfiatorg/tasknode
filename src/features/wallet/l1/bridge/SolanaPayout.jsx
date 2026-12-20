@@ -27,7 +27,7 @@ export default function SolanaPayout({ burn, owner, create, onDone }) {
       }
       timer = setTimeout(() => void poll(false), payoutPace(since, Date.now(), stage).delay);
     }
-    void poll(create || retry > 0);
+    void poll(create && retry === 0);
     return () => { active = false; clearTimeout(timer); };
   }, [burn, owner, create, retry, since]);
   const { late } = payoutPace(since, now, job?.stage);
@@ -36,7 +36,7 @@ export default function SolanaPayout({ burn, owner, create, onDone }) {
       {job.amount_atoms ? <Amount atoms={job.amount_atoms} unit="USDC" /> : "USDC"} was sent{job.recipient && ` to ${job.recipient}`}.
       {" "}<a href={`https://explorer.solana.com/tx/${job.solana_tx}`} target="_blank" rel="noreferrer">View Solana transaction</a>
     </Notice> : job?.stage === "failed" ? <Notice tone="danger" title={STAGES.failed}>
-      {job.error || job.detail || "The payout service stopped."} Your PFUSDC burn is recorded. Solana payment is unconfirmed. Retry the payout with this burn.
+      {job.error || job.detail || "The payout service stopped."} Your PFUSDC burn is recorded. Solana payment is unconfirmed. Check the status of this burn before taking any further action.
     </Notice> : <><p className="l1-status-line" role="status"><Spinner size={14} />{STAGES[job?.stage] || "Registering your payout"}…</p>
       <p className="l1-muted">A payout usually takes 6 to 10 minutes. It continues whether or not this screen stays open.</p></>}
     {late && <Notice tone="warning" title="This is taking longer than usual">
@@ -44,7 +44,7 @@ export default function SolanaPayout({ burn, owner, create, onDone }) {
     </Notice>}
     <KV rows={[[ "Burn on Post Fiat", <span className="l1-mono" style={{ overflowWrap: "anywhere" }}>{burn}</span> ]]} />
     {error && job?.stage !== "paid" && <Notice tone="info" role="status">{error} Your burn is recorded on Post Fiat and the payout is not affected. Checking again in {late ? "a minute" : "eight seconds"}.</Notice>}
-    {job?.stage === "failed" && <button type="button" className="l1-btn" onClick={() => { setJob(null); setRetry(n => n + 1); }}>Retry payout</button>}
+    {job?.stage === "failed" && <button type="button" className="l1-btn" onClick={() => { setJob(null); setRetry(n => n + 1); }}>Check payout status</button>}
     {job?.stage === "paid" && <button type="button" className="l1-btn" onClick={onDone}>Start another withdrawal</button>}
   </div>;
 }

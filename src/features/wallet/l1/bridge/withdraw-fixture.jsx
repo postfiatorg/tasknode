@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client';
 import Withdraw from './Withdraw.jsx';
 import { burn, ready, recipient } from './withdraw-fixtures.mjs';
 const client = {
-  address: 'pf' + '1'.repeat(40), chainId: 'fixture-network', accountId: 'fixture-account',
+  address: 'pf' + '1'.repeat(64), chainId: 'postfiat-testnet-1', accountId: 'fixture-account',
   async getBalances() { return { assets: { lines: [] } }; },
   async call(method, params) {
     if (method !== 'account_assets' || params.account !== this.address || params.asset_id !== ready.series_asset_id) throw Error('Unexpected RPC');

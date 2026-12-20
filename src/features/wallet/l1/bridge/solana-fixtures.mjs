@@ -28,11 +28,12 @@ export async function solanaDeposit({ program, mint, owner, source, nonce, amoun
   pdaProgram = program, nonceAccount, authority, lifetime = pub(12), first = [], budget = [], extra = [], signed, sourceRole = WRITABLE }) {
   const seed = Buffer.from(nonce, 'hex');
   const [config, custody, receipt] = await Promise.all([pda(pdaProgram, 'config'), pda(pdaProgram, 'custody'), pda(pdaProgram, 'receipt', seed)]);
-  const data = Buffer.alloc(61);
+  const recipient = Buffer.from(pftl_recipient.slice(2), 'hex');
+  const data = Buffer.alloc(41 + recipient.length);
   data[0] = 1;
   data.writeBigUInt64LE(BigInt(amount_atoms), 1);
-  Buffer.from(pftl_recipient.slice(2), 'hex').copy(data, 9);
-  seed.copy(data, 29);
+  recipient.copy(data, 9);
+  seed.copy(data, 9 + recipient.length);
   const accounts = [[owner, WRITABLE_SIGNER], [source, sourceRole], [config, WRITABLE], [custody, WRITABLE], [mint, READONLY],
     [receipt, WRITABLE], [TOKEN, READONLY], [SYSTEM, READONLY]].map(([address, role]) => ({ address, role }));
   const advance = nonceAccount && { programAddress: SYSTEM, data: Buffer.from([4, 0, 0, 0]), accounts: [

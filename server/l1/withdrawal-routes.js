@@ -1,4 +1,6 @@
-import { walletWithdrawal } from './solana-proxy.js';
+import { configuredL1ChainId } from '../../shared/l1-domain.js';
+import { checkRelayDirectory, claimRelayBurn, withdrawalStore } from './withdrawal-store.js';
+import { walletEndpoint, walletWithdrawal } from './solana-proxy.js';
 import { isOffCurveAddress } from '@solana/addresses';
 import bs58 from 'bs58';
 import { recipientKind } from '../../src/features/wallet/l1/bridge/solana-recipient.js';
@@ -9,16 +11,6 @@ const WITHDRAW_SERVICE = (process.env.L1_WITHDRAW_SERVICE_URL || "http://127.0.0
 const UNAVAILABLE = "Solana withdrawals are not available yet";
 const RECIPIENT = /^\/withdrawals\/recipient\/([1-9A-HJ-NP-Za-km-z]{32,44})$/;
 
-// Per signed-in session: registrations and status reads each have a budget per window.
-const LIMITS = { create: { count: 10, ms: 10 * 60 * 1000 }, status: { count: 60, ms: 60 * 1000 } };
-const usage = new Map();
-function overLimit(account, kind, now = Date.now()) {
-  const key = kind + ':' + account, { count, ms } = LIMITS[kind];
-  const recent = (usage.get(key) || []).filter(at => now - at < ms);
-  if (usage.size > 10000) usage.clear();
-  usage.set(key, [...recent, now]);
-  return recent.length >= count;
-}
 // The burn must be accepted on the chain and burned by the wallet the screen is signed in to.
 const owned = new Map();
 async function burnOwnedBy(env, burn, owner) {
@@ -81,9 +73,9 @@ async function loadSolanaReadiness(url) {
   return payload;
 }
 
-export async function handleWithdrawal({ req, res, json, readJson, fail, suffix, session, bridgeProxyUrl, bridgePathPrefix, proxyToken, proxyOrigin, withdrawViaRelay, solana, solanaOrigin, env = process.env }) {
+export async function handleWithdrawal({ req, res, json, readJson, fail, suffix, session, bridgeProxyUrl, bridgePathPrefix, proxyToken, proxyOrigin, withdrawViaRelay, solana, solanaOrigin, trustedRelay = false, getWithdrawalStore = withdrawalStore, env = process.env }) {
   // PFUSDC -> USDC. The holder burns from their own wallet; this only starts and reads the payout job.
-  const path = solana ? suffix.slice("/solana".length) : suffix;
+  let path = solana ? suffix.slice("/solana".length) : suffix;
   const wReady = req.method === "GET" && path === "/withdrawals/readiness";
   const wJob = req.method === "GET" && /^\/withdrawals\/[0-9a-f]{96}$/.test(path);
   const wCreate = req.method === "POST" && path === "/withdrawals";
@@ -100,6 +92,20 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
   };
   const viaWallet = solana && !withdrawViaRelay && env.L1_SOLANA_WALLET_PROXY === 'true' && env.L1_SOLANA_WITHDRAWALS_ENABLED === 'true';
   if (solana && !withdrawViaRelay && !viaWallet && !solanaOrigin) return unavailable(false);
+  if (solana && wReady) {
+    // Do not offer a burn if we already know registration will fail.
+    try {
+      const chainId = configuredL1ChainId(env);
+      if (chainId !== 'postfiat-testnet-1') return unavailable();
+      if (trustedRelay) await checkRelayDirectory(env.L1_SOLANA_CLAIM_DIR);
+      else {
+        const store = getWithdrawalStore();
+        await store.ready();
+        const wallet = await store.linked({ accountId: String(session.accountId), chainId });
+        if (wallet?.status !== 'linked' || !/^pf[0-9a-f]{64}$/.test(wallet.l1Address)) return unavailable();
+      }
+    } catch { return unavailable(); }
+  }
   if (wRecipient && !withdrawViaRelay) {
     let answer;
     try { answer = await recipientAnswer(env, wRecipient[1]); }
@@ -124,15 +130,36 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
       return fail(400, "invalid_withdrawal_request", "Invalid withdrawal request.");
     }
   }
-  // The hop that holds the user's session checks ownership; the relay host trusts that hop.
-  if (solana && (wCreate || wJob) && session?.accountId !== "relay-service") {
-    const owner = req.headers["x-l1-owner"], burn = wCreate ? body.burn_tx_id : path.split("/").at(-1);
-    if (typeof owner !== "string" || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(owner)) return fail(400, "invalid_withdrawal_request", "Name the wallet that made the burn.");
-    if (overLimit(String(session?.accountId), wCreate ? "create" : "status")) return fail(429, "withdrawal_rate_limited", "Too many payout requests. Wait a few minutes and try again.");
-    let mine;
-    try { mine = await burnOwnedBy(env, burn, owner); }
-    catch { return fail(503, "withdrawal_owner_unchecked", "The burn could not be checked on Post Fiat right now."); }
-    if (!mine) return fail(403, "withdrawal_not_owner", "This burn is not an accepted withdrawal from your wallet.");
+  // Only the authenticated relay listener may rely on the web gateway's
+  // session checks. Never recognize a service by a browser account name.
+  let retry = false;
+  if (solana && (wCreate || wJob)) {
+    const burn = wCreate ? body.burn_tx_id : path.split("/").at(-1);
+    try {
+      if (viaWallet) walletEndpoint(env, proxyToken, proxyOrigin);
+      if (trustedRelay) {
+        if (wCreate) retry = !await claimRelayBurn(env.L1_SOLANA_CLAIM_DIR, burn);
+      } else {
+        const owner = req.headers["x-l1-owner"];
+        if (typeof owner !== "string" || !/^pf[0-9a-f]{64}$/.test(owner)) return fail(400, "invalid_withdrawal_request", "Name the wallet that made the burn.");
+        const accountId = String(session.accountId);
+        const chainId = configuredL1ChainId(env);
+        if (chainId !== 'postfiat-testnet-1') return unavailable();
+        const store = getWithdrawalStore();
+        if (!await store.allow(accountId, wCreate ? "create" : "status")) return fail(429, "withdrawal_rate_limited", "Too many payout requests. Wait a few minutes and try again.");
+        const wallet = await store.linked({ accountId, chainId });
+        if (wallet?.status !== 'linked' || wallet.l1Address !== owner || !await burnOwnedBy(env, burn, owner)) {
+          return fail(403, "withdrawal_not_owner", "This burn is not an accepted withdrawal from your linked wallet.");
+        }
+        if (wCreate) retry = !await store.claim(burn, owner);
+      }
+    } catch { return fail(503, "withdrawal_owner_unchecked", "The payout request could not be verified right now."); }
+    // An ambiguous POST may already have paid. From here on only read its status.
+    if (retry) {
+      path = '/withdrawals/' + burn;
+      suffix = '/solana' + path;
+      body = undefined;
+    }
   }
   try {
     if (viaWallet) {
@@ -151,8 +178,8 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
     }
     const base = withdrawViaRelay ? String(bridgeProxyUrl).replace(/\/$/, "") + bridgePathPrefix : localBase;
     const response = await fetch(base + suffix, {
-      method: req.method, redirect: "error", signal: AbortSignal.timeout(45000),
-      headers: { Accept: "application/json", ...(withdrawViaRelay && proxyToken ? { Authorization: `Bearer ${proxyToken}` } : {}), ...(withdrawViaRelay && proxyOrigin ? { Origin: proxyOrigin } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+      method: retry ? "GET" : req.method, redirect: "error", signal: AbortSignal.timeout(45000),
+      headers: { Accept: "application/json", ...(withdrawViaRelay && proxyToken ? { Authorization: `Bearer ${proxyToken}` } : {}), ...(withdrawViaRelay && proxyOrigin ? { Origin: proxyOrigin } : {}), ...(body ? { "Content-Type": "application/json" } : {}), ...(solana && body && { "Idempotency-Key": body.burn_tx_id }) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const payload = await response.json();

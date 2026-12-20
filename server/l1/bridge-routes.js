@@ -9,7 +9,7 @@ const JOB_FIELDS = new Set([
   "depositor", "amount_atoms", "idempotency_key", "route_profile_hash", "route_epoch", "route_binding",
 ]);
 
-export async function handleBridgeRoutes({ req, res, url, session, json: send, readJson, proxyUrl, bridgeProxyUrl, proxyToken = "", proxyOrigin = "", bridgePathPrefix = "/api/bridge", withdrawViaRelay = false, solanaOrigin = null, env = process.env }) {
+export async function handleBridgeRoutes({ req, res, url, session, json: send, readJson, proxyUrl, bridgeProxyUrl, proxyToken = "", proxyOrigin = "", bridgePathPrefix = "/api/bridge", withdrawViaRelay = false, solanaOrigin = null, trustedRelay = false, getWithdrawalStore, env = process.env }) {
   if (!url.pathname.startsWith(`${ROOT}/`)) return false;
   res.setHeader("Cache-Control", "no-store");
   // Readiness answers, open or closed, name the daily proving window when one is configured.
@@ -54,7 +54,7 @@ export async function handleBridgeRoutes({ req, res, url, session, json: send, r
   const solana = suffix === "/solana/withdrawals" || suffix.startsWith("/solana/withdrawals/");
   if (solana || suffix === "/withdrawals" || suffix.startsWith("/withdrawals/")) {
     return handleWithdrawal({ req, res, json, readJson, fail, suffix, session, bridgeProxyUrl, bridgePathPrefix,
-      proxyToken, proxyOrigin, withdrawViaRelay, solana, solanaOrigin, env });
+      proxyToken, proxyOrigin, withdrawViaRelay, solana, solanaOrigin, trustedRelay, getWithdrawalStore, env });
   }
   if (suffix.startsWith("/solana/")) {
     return handleSolana({ req, res, json, readJson, fail, suffix, env, session, bridgeProxyUrl, proxyToken, proxyOrigin, withdrawViaRelay });

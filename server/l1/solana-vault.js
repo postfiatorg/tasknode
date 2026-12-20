@@ -228,7 +228,7 @@ export async function buildVaultDeposit(settings, ready, request, holder) {
   const nonce = randomBytes(32);
   const [config, custody, receipt] = await Promise.all([pda(program, 'config'), pda(program, 'custody'), pda(program, 'receipt', nonce)]);
   const recipientBytes = Buffer.from(request.pftl_recipient.slice(2), 'hex');
-  if (recipientBytes.length !== 32 && recipientBytes.length !== 20) throw new DepositError(400, 'Invalid Post Fiat recipient address length.');
+  if (recipientBytes.length !== 32) throw new DepositError(400, 'Invalid Post Fiat recipient address length.');
   const data = Buffer.alloc(1 + 8 + recipientBytes.length + 32);
   data[0] = 1;
   data.writeBigUInt64LE(amount, 1);
