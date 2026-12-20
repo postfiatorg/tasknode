@@ -45,7 +45,7 @@ function Progress({ deposit, owner, recipient, reset, retry, earlier = false }) 
   else if (terminal === "lapsed") { headline = "Deposit not recorded"; detail = "Solana had not recorded this deposit after 24 hours, so this page stopped checking. Check Phantom's activity before you deposit again."; }
   else if (open) { headline = "Deposit not recorded yet"; detail = "Solana has not recorded this deposit yet, but it can still go through. This page checks again every 30 seconds for 24 hours and shows the credit if it arrives."; }
   else if (!job) { headline = deposit.signature ? "Deposit received by the bridge" : "Waiting for Solana to confirm your deposit"; detail = deposit.signature ? "Queued for proving." : "This page keeps checking; you can leave and come back."; }
-  else if (current >= 0) { headline = rows[current].label; detail = `Stage ${current + 1} of ${rows.length}. ${rows[current].key === "proof" ? "Proof generation is the longest step, usually about a minute." : "Progress updates every few seconds."}`; }
+  else if (current >= 0) { headline = rows[current].label; detail = `Stage ${current + 1} of ${rows.length}. ${rows[current].key === "proof" ? "Proof generation is the longest step, usually about three minutes." : "Progress updates every few seconds."}`; }
   else { headline = "Deposit received by the bridge"; detail = "Queued for proving."; }
   return <DepositProgress label={earlier ? "Earlier Solana deposit" : "Solana deposit progress"} source="Solana" glyph="◎" title={earlier ? "Earlier deposit" : "Deposit progress"}
     owner={deposit?.owner || owner} amountAtoms={deposit?.amount_atoms} recipient={deposit?.pftl_recipient || recipient} phases={phases} rows={rows} stagesLabel="Solana deposit stages"

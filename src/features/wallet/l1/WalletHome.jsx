@@ -43,6 +43,8 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
     return () => { mountedRef.current = false; };
   }, []);
   const activity = useActivity(client, 5);
+  const reloadActivity = activity.reload;
+  const lastActivityBalance = useRef(null);
   const refresh = useCallback(({ silent = false, skipIfInFlight = false } = {}) => {
     if (inFlightPromiseRef.current) {
       if (skipIfInFlight) return inFlightPromiseRef.current;
@@ -60,6 +62,13 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
           try {
             const next = await client.getBalances();
             if (!mountedRef.current || session !== sessionRef.current) return;
+            if (/^pf[0-9a-f]{64}$/.test(client.address || '')) {
+              const account = next.pft?.account || next.pft;
+              const lines = Array.isArray(next.assets) ? next.assets : next.assets?.lines || [];
+              const key = [account?.sequence, next.totalPftAtoms, ...lines.map(line => `${line.asset_id}=${line.balance}`)].join('|');
+              if (lastActivityBalance.current !== null && (lastActivityBalance.current !== key || !silent)) reloadActivity();
+              lastActivityBalance.current = key;
+            }
             setBalanceState({ sessionKey: targetSessionKey, data: next });
             setErrorState(null);
           } catch (failure) {
@@ -78,7 +87,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
     })();
     inFlightPromiseRef.current = run;
     return run;
-  }, [client, walletSessionKey]);
+  }, [client, walletSessionKey, reloadActivity]);
   useEffect(() => {
     if (!client.unlocked) return undefined;
     let active = true;
@@ -129,6 +138,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
     return () => {
       active = false;
       sessionRef.current += 1;
+      lastActivityBalance.current = null;
       inFlightPromiseRef.current = null;
       queuedRefreshRef.current = false;
       setRefreshing(false);
@@ -283,7 +293,8 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
         <CardHead title="Recent activity"><button type="button" className="l1-link" onClick={() => onNavigate('Activity')}>View all<ChevronRight size={14} aria-hidden /></button></CardHead>
         {activity.rows === null && !activity.error && <div style={{ display: 'grid', gap: 10 }}><Skeleton width="60%" /><Skeleton width="45%" /></div>}
         {activity.error && <p className="l1-muted">History is unavailable right now.</p>}
-        {activity.rows?.length === 0 && <Empty icon={History} title="No transactions yet">Your first deposit, order or payment will show here.</Empty>}
+        {activity.coverage && <p className="l1-muted">{activity.coverage}</p>}
+        {activity.rows?.length === 0 && !activity.coverage && <Empty icon={History} title="No transactions yet">Your first deposit, order or payment will show here.</Empty>}
         {activity.rows?.length > 0 && <ActivityRows rows={activity.rows.slice(0, 4)} address={client.address} />}
       </Card>
     </div>
