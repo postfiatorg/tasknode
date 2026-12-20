@@ -48,11 +48,13 @@ paths = [
   "server/l1/proving-window.test.mjs",
   "server/l1/solana-bridge.js",
   "server/l1/solana-bridge.test.mjs",
+  "server/l1/solana-proxy.js",
   "server/l1/solana-vault.js",
   "server/l1/withdrawal-routes.js",
   "server/l1/withdrawal-routes.test.mjs",
   "server/repositories/ethereum-deposit-accounts.js",
   "server/runtime-store-ethereum-deposits.js",
+  "shared/solana-testnet.js",
   "src/features/wallet/l1/bridge",
 ]
 
