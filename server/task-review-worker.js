@@ -29,6 +29,8 @@ import {
   claimVerificationResponses,
   clearWorkerClaim,
   isAccountBlacklistedError,
+  isRecipientKeyMissingError,
+  NO_RECIPIENT_KEY_PARK_RETRY,
 } from "./task-review-publication.js";
 import { processSubmittedTask } from "./task-review-submission.js";
 import {
@@ -86,13 +88,18 @@ export async function processTaskReviewQueueOnce({
       const message = safeText(error?.message || error, 1000);
       // A blacklisted account can never be paid: park it instead of retrying.
       const blacklisted = isAccountBlacklistedError(error);
+      // No key on the chain: set aside for an hour, do not fill the queue.
+      const noKey = !blacklisted && isRecipientKeyMissingError(error);
       await clearWorkerClaim({
         taskId: row.task_id,
         workerName: "reward_scoring",
         error: message,
-        ...(blacklisted ? BLACKLIST_PARK_RETRY : { retryMode: "exponential" }),
+        ...(blacklisted ? BLACKLIST_PARK_RETRY : noKey ? NO_RECIPIENT_KEY_PARK_RETRY : { retryMode: "exponential" }),
       }).catch(() => null);
-      logger.warn?.(blacklisted ? "task_reward_scoring_parked_blacklisted" : "task_reward_scoring_failed", { taskId: row.task_id, error: message });
+      logger.warn?.(
+        blacklisted ? "task_reward_scoring_parked_blacklisted" : noKey ? "task_reward_scoring_parked_no_recipient_key" : "task_reward_scoring_failed",
+        { taskId: row.task_id, error: message }
+      );
       results.push({ ok: false, taskId: row.task_id, phase: "reward_scoring", error: message });
     }
   }

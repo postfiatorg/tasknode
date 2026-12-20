@@ -176,6 +176,7 @@ paths = [
   "scripts/task-request-receipts-smoke.mjs",
   "scripts/task-request-unlock-policy-smoke.mjs",
   "scripts/task-review-blacklist-park-smoke.mjs",
+  "scripts/task-review-no-key-park-smoke.mjs",
   "scripts/task-review-double-reward-repro.mjs",
   "scripts/task-review-idempotency-smoke.mjs",
   "scripts/task-review-integrity-smoke.mjs",
