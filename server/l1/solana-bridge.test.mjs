@@ -8,6 +8,7 @@ import { getProgramDerivedAddress } from '@solana/addresses';
 import { isSignerRole, isWritableRole } from '@solana/instructions';
 import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder, decompileTransactionMessage } from '@solana/transaction-messages';
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+import { SOLANA_TESTNET } from '../../shared/solana-testnet.js';
 import { walletBuildId } from '../wallet-build.js';
 import * as vault from './solana-vault.js';
 import { buildVaultDeposit, readVault, recoverDeposit, sendDeposit, DEPOSIT_COMPUTE_UNIT_LIMIT, MIN_COMPUTE_UNIT_PRICE, UNSCOPED_FEE_PERCENTILE, USDC } from './solana-vault.js';
@@ -20,11 +21,10 @@ const keyOf = seed => createPrivateKey({ key: Buffer.concat([Buffer.from('302e02
 const addressOf = seed => bs58.encode(createPublicKey(keyOf(seed)).export({ format: 'der', type: 'spki' }).subarray(-32));
 const publicKeyOf = key => createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), bs58.decode(key)]), format: 'der', type: 'spki' });
 const depositor = keyOf(Buffer.alloc(32, 5));
-const program = pub(2), owner = addressOf(Buffer.alloc(32, 5)), mint = pub(7), source = pub(9);
+const { program, mint, binding } = SOLANA_TESTNET;
+const owner = addressOf(Buffer.alloc(32, 5)), source = pub(9);
 const token = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-// Independent route-binding vector from the ledger's vault_bridge_route_binding test.
-const binding = 'bceb5f7d7b32245250a394adb9f4a29c83e8806f805d6427caa4e055aa17473a';
-const request = { owner: owner, amount_atoms: '2500000', pftl_recipient: 'pf' + 'ab'.repeat(20) };
+const request = { owner: owner, amount_atoms: '2500000', pftl_recipient: 'pf' + 'ab'.repeat(32) };
 const signature = bs58.encode(Buffer.alloc(64, 4));
 const pda = async (...seeds) => (await getProgramDerivedAddress({ programAddress: program, seeds }))[0];
 
@@ -75,7 +75,7 @@ test('unsigned Phantom message matches the vault ABI, account order, privileges 
   assert.deepEqual(ix.accounts.map(k => k.address), [owner, source, await pda('config'), await pda('custody'), mint, await pda('receipt', nonce), token, '11111111111111111111111111111111']);
   assert.deepEqual(ix.accounts.map(k => isWritableRole(k.role)), [true, true, true, true, false, true, false, false]);
   assert.deepEqual(ix.accounts.filter(k => isSignerRole(k.role)).map(k => k.address), [owner]);
-  assert.equal(Buffer.from(ix.data).toString('hex'), '01a025260000000000' + 'ab'.repeat(20) + first.nonce);
+  assert.equal(Buffer.from(ix.data).toString('hex'), '01a025260000000000' + 'ab'.repeat(32) + first.nonce);
   assert.equal(await pda('receipt', nonce), first.receipt);
   await assert.rejects(buildVaultDeposit(settings, ready, { ...request, amount_atoms: '5000001' }), /exceeds/);
   settings.rpc.getTokenAccounts = async () => ({ value: [] });
@@ -203,9 +203,9 @@ test('Solana proxy forwards job create and status to configured endpoints and gu
   assert.equal(result.body.signature, signature);
   assert.deepEqual(result.body.stage_history[0], { stage: 'proof', status: 'running', started_at_unix: 100.25, completed_at_unix: undefined });
   assert.equal(calls[1].href, 'http://local.test/api/bridge/jobs/' + id);
-  const remote = { ...read, env: { TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program }, withdrawViaRelay: true, bridgeProxyUrl: 'https://relay.test', proxyToken: 'test-token', proxyOrigin: 'https://relay.test' };
+  const remote = { ...read, env: { L1_SOLANA_ROUTE_BINDING: binding, L1_SOLANA_VAULT_PROGRAM_ID: program }, withdrawViaRelay: true, bridgeProxyUrl: 'https://relay.test', proxyToken: 'test-token', proxyOrigin: 'https://relay.test' };
   const jobPayload = payload;
-  payload = { ok: true, ready: true, vault_program_id: program, mint: USDC };
+  payload = { ok: true, ready: true, vault_program_id: program, mint: USDC, route_binding: binding };
   assert.equal((await route('readiness', remote)).status, 200);
   payload = jobPayload;
   assert.equal(calls[2].href, 'https://relay.test/api/l1/bridge/solana/readiness');
@@ -222,7 +222,7 @@ test('readiness and intent use the same current route through the Solana JSON-RP
   const { account, health } = fixture();
   let epoch = 3;
   const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_RELAY_URL: 'http://jobs.test', L1_SOLANA_ROUTE_EPOCH: '7', L1_SOLANA_RPC_URL: 'http://solana.test',
-    TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+    TASKNODE_L1_CHAIN_ID: 'postfiat-testnet-1', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
   t.mock.method(globalThis, 'fetch', async (url, opt) => {
     if (new URL(url).host === 'jobs.test') {
       if (url.pathname === '/api/bridge/jobs') {
@@ -262,7 +262,7 @@ test('deposits closed by the relay: no intent, no nonce lease and no broadcast o
   let open = true;
   const rpcCalls = [], sent = [];
   const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_RELAY_URL: 'http://jobs.test', L1_SOLANA_RPC_URL: 'http://solana.test',
-    TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+    TASKNODE_L1_CHAIN_ID: 'postfiat-testnet-1', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
   t.mock.method(globalThis, 'fetch', async (url, opt) => {
     if (new URL(url).host === 'jobs.test') {
       if (url.pathname === '/api/bridge/jobs') return Response.json({ ok: true, jobs: [] });
@@ -541,12 +541,15 @@ test('a re-send loop stops once deposits close', async t => {
   assert.equal(resends, stopped, 'deposits closed: re-sending stops');
 });
 
-test('/send through the route: the loop re-checks the relay and stops when it reports deposits closed', async t => {
+test('viaProxy authenticates readiness, intent, send and background rechecks only at the wallet origin', async t => {
   const { account } = fixture();
   let open = true, sends = 0;
-  const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_RELAY_URL: 'http://jobs.test', L1_SOLANA_RPC_URL: 'http://solana.test',
-    TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+  const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_RELAY_URL: 'https://stale.test', L1_SOLANA_WALLET_PROXY: 'true', L1_BRIDGE_PROXY_URL: 'https://jobs.test', L1_SOLANA_RPC_URL: 'http://solana.test',
+    TASKNODE_L1_CHAIN_ID: 'postfiat-testnet-1', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+  const options = { env, proxyToken: 'fixture-only', proxyOrigin: 'https://wallet.test' };
+  const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, opt) => {
+    calls.push([new URL(url), opt]);
     if (new URL(url).host === 'jobs.test') {
       if (url.pathname === '/api/bridge/jobs') return Response.json({ ok: true, jobs: [] });
       if (!open) return Response.json({ ok: false, ready: false }, { status: 503 });
@@ -566,9 +569,10 @@ test('/send through the route: the loop re-checks the relay and stops when it re
     };
     return Response.json({ jsonrpc: '2.0', id, result: results[method] });
   });
-  const intent = await route('intent', { env });
+  assert.equal((await route('readiness', { ...options, req: { method: 'GET', headers: { 'x-tasknode-build': walletBuildId() } } })).status, 200);
+  const intent = await route('intent', options);
   const body = sendBody(signed(intent.body), intent.body.nonce);
-  assert.equal((await route('send', { env, readJson: async () => body })).status, 200);
+  assert.equal((await route('send', { ...options, readJson: async () => body })).status, 200);
   // Re-sends every 2 s; readiness is asked on the fifth. Close deposits before then.
   await sleep(2100);
   assert.equal(sends, 2);
@@ -577,6 +581,19 @@ test('/send through the route: the loop re-checks the relay and stops when it re
   assert.equal(sends, 5, 'the fifth iteration finds deposits closed and sends nothing');
   await sleep(2100);
   assert.equal(sends, 5);
+  const walletCalls = calls.filter(([url]) => url.origin === env.L1_BRIDGE_PROXY_URL);
+  assert.equal(walletCalls.filter(([url]) => url.pathname === '/api/bridge/readiness').length, 4);
+  assert.equal(walletCalls.filter(([url]) => url.pathname === '/api/bridge/jobs').length, 1);
+  for (const [url, opt] of calls) {
+    if (url.origin === env.L1_BRIDGE_PROXY_URL) {
+      assert.equal(opt.headers.Authorization, 'Bearer fixture-only');
+      assert.equal(opt.headers.Origin, options.proxyOrigin);
+      assert.equal(opt.redirect, 'error');
+    } else {
+      assert.equal(url.origin, env.L1_SOLANA_RPC_URL);
+      assert.ok(!JSON.stringify(opt).includes(options.proxyToken));
+    }
+  }
 });
 
 test('durable recovery: expired only when the finalized nonce moved past the signed value and no receipt exists', async () => {
@@ -741,12 +758,12 @@ test('Task Node pins the vault program and mint itself: a relay host naming othe
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => { calls.push({ href: url.href, headers: options.headers }); return Response.json(payload); });
   const remote = env => ({ env, withdrawViaRelay: true, bridgeProxyUrl: 'https://relay.test', proxyToken: 'test-token', proxyOrigin: 'https://relay.test' });
-  const pinned = remote({ TASKNODE_L1_CHAIN_ID: 'fixture', L1_SOLANA_VAULT_PROGRAM_ID: program });
-  const ready = { ok: true, ready: true, vault_program_id: program, mint: USDC };
+  const pinned = remote({ L1_SOLANA_ROUTE_BINDING: binding, L1_SOLANA_VAULT_PROGRAM_ID: program });
+  const ready = { ok: true, ready: true, vault_program_id: program, mint: USDC, route_binding: binding };
   const get = { req: { method: 'GET', headers: { 'x-tasknode-build': walletBuildId() } } };
   payload = ready;
   assert.equal((await route('readiness', { ...get, ...pinned })).status, 200);
-  for (const [label, body] of [['another program', { ...ready, vault_program_id: pub(44) }], ['another mint', { ...ready, mint: mint }]]) {
+  for (const [label, body] of [['another program', { ...ready, vault_program_id: pub(44) }], ['another mint', { ...ready, mint: pub(7) }]]) {
     payload = body;
     const refused = await route('readiness', { ...get, ...pinned });
     assert.equal(refused.status, 503, label);
@@ -843,11 +860,100 @@ test('the Solana client moves to the next provider when one is slow, down or ref
 
 test('testnet-1 refuses misconfigured vaults before any upstream request', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw Error('unexpected upstream'); });
-  const env = { TASKNODE_L1_CHAIN_ID: 'postfiat-testnet-1', L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_ROUTE_BINDING: binding };
+  const env = { TASKNODE_L1_CHAIN_ID: 'postfiat-testnet-1', L1_SOLANA_VAULT_PROGRAM_ID: pub(2), L1_SOLANA_ROUTE_BINDING: binding };
   for (const withdrawViaRelay of [true, false]) {
     assert.equal((await route('intent', { env, withdrawViaRelay })).status, 503);
     assert.equal((await route('send', { env, withdrawViaRelay,
       readJson: async () => ({ nonce: '12'.repeat(32), transaction_b64: 'A'.repeat(100) }) })).status, 503);
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+const oldVault = 'GFkpeTibgdRAAAndgUMYsJnSTck91tUbrpuWBWan6z1G';
+const pinnedEnv = { L1_SOLANA_VAULT_PROGRAM_ID: program, L1_SOLANA_USDC_MINT: mint, L1_SOLANA_ROUTE_BINDING: binding };
+test('each chain candidate is trimmed and both hops reject unknown chains, old vaults and short recipients', async t => {
+  const { configuredL1ChainId } = await import('../../shared/l1-domain.js');
+  const { matchesSolanaRoute } = await import('../../shared/solana-testnet.js');
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw Error('unexpected upstream'); });
+  assert.equal(configuredL1ChainId({ TASKNODE_L1_CHAIN_ID: ' ', POSTFIAT_CHAIN_ID: ' next ' }), 'next');
+  assert.equal(configuredL1ChainId({ TASKNODE_L1_CHAIN_ID: ' ', POSTFIAT_CHAIN_ID: '\t', L1_CHAIN_ID: ' last ' }), 'last');
+  assert.equal(configuredL1ChainId({ TASKNODE_L1_CHAIN_ID: ' ', POSTFIAT_CHAIN_ID: '\t', L1_CHAIN_ID: ' ' }), 'postfiat-testnet-1');
+  for (const chain of ['', ' ', 'POSTFIAT-TESTNET-1', 'postfiat-testnet-2', 'fixture']) {
+    assert.equal(matchesSolanaRoute(chain, program, mint, binding), false);
+    for (const withdrawViaRelay of [true, false]) {
+      const env = { ...pinnedEnv, TASKNODE_L1_CHAIN_ID: chain };
+      const options = { env, withdrawViaRelay, bridgeProxyUrl: 'https://relay.test' };
+      for (const change of [{ L1_SOLANA_VAULT_PROGRAM_ID: oldVault }, { L1_SOLANA_USDC_MINT: pub(6) }, { L1_SOLANA_ROUTE_BINDING: '00'.repeat(32) }]) {
+        const bad = { ...options, env: { ...env, ...change } };
+        assert.equal((await route('readiness', { ...bad, req: { method: 'GET', headers: { 'x-tasknode-build': walletBuildId() } } })).status, 503);
+        assert.equal((await route('intent', bad)).status, 503);
+      }
+      assert.equal((await route('intent', { ...options, readJson: async () => ({ ...request, pftl_recipient: 'pf' + 'aa'.repeat(20) }) })).status,
+        400);
+      assert.equal((await route('recovery', { ...options, readJson: async () => ({
+        nonce: '01'.repeat(32), vault_program_id: oldVault, last_valid_block_height: 12 }) })).status, chain.trim() ? 503 : 400);
+    }
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('gateway validates actual intent and signed wire bytes despite pinned relay metadata', async t => {
+  const nonce = '12'.repeat(32);
+  const options = { env: pinnedEnv, withdrawViaRelay: true, bridgeProxyUrl: 'https://relay.test' };
+  let payload;
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(payload));
+  for (const change of [{ program: oldVault }, { pdaProgram: oldVault }, { mint: pub(31) },
+    { pftl_recipient: 'pf' + 'bb'.repeat(20) }, { amount_atoms: '1' }, {}]) {
+    const bytes = await solanaDeposit({ ...request, source, program, mint, nonce, ...change });
+    payload = { ok: true, ...request, vault_program_id: program, nonce, last_valid_block_height: 20, message_b58: bs58.encode(bytes) };
+    const valid = !Object.keys(change).length;
+    assert.equal((await route('intent', options)).status, valid ? 200 : 503);
+    const before = fetch.mock.callCount();
+    bytes.fill(9, 1, 65);
+    payload = { ok: true, signature };
+    // /send has only nonce and bytes. Amount is bound to the original request at /intent and by the wallet.
+    const accepted = valid || Boolean(change.amount_atoms);
+    assert.equal((await route('send', { ...options, readJson: async () => sendBody(bytes, nonce) })).status, accepted ? 200 : 400);
+    assert.equal(fetch.mock.callCount(), before + Number(accepted));
+  }
+});
+
+test('viaProxy never falls back for proof jobs and authenticates create and status', async t => {
+  const env = { L1_SOLANA_RELAY_CONFIG: await relayFiles(t), L1_SOLANA_WALLET_PROXY: 'true', L1_SOLANA_RELAY_URL: 'https://stale.test' };
+  const opts = { env, proxyToken: 'fixture-only', proxyOrigin: 'https://wallet.test', readJson: async () => ({ signature }) };
+  const id = '0x' + '11'.repeat(32);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options]);
+    return Response.json({ job_id: id, ledger: 'node', observer_attestor_enabled: false, stage_history: [],
+      request: { kind: 'deposit', deposit_tx_hash: signature, route_id: 'solana-mainnet-usdc-v1' } }, { status: options.body ? 202 : 200 });
+  });
+  for (const value of [undefined, '', 'ftp://wallet.test', 'https://user@wallet.test']) {
+    env.L1_BRIDGE_PROXY_URL = value;
+    assert.equal((await route('jobs', opts)).status, 502);
+  }
+  env.L1_BRIDGE_PROXY_URL = 'https://proxy.test';
+  assert.equal((await route('jobs', { ...opts, proxyOrigin: '' })).status, 502);
+  assert.equal((await route('jobs', { ...opts, proxyToken: '' })).status, 502);
+  assert.equal(calls.length, 0);
+  assert.equal((await route('jobs', opts)).status, 202);
+  assert.equal((await route('jobs/' + id, { ...opts, req: { method: 'GET', headers: {} } })).status, 200);
+  for (const [url, options] of calls) {
+    assert.equal(url.origin, env.L1_BRIDGE_PROXY_URL);
+    assert.equal(options.headers.Authorization, 'Bearer fixture-only');
+    assert.equal(options.headers.Origin, opts.proxyOrigin);
+  }
+});
+
+test('default and explicitly legacy accounts keep postfiatd and legacy writes with the pinned bridge enabled', async () => {
+  const { getAccountNetworkModeSnapshot, classifyAccountForLegacyWriteGate } = await import('./account-network-mode.js');
+  const env = { ...pinnedEnv, TASKNODE_L1_ENABLED: 'true', TASKNODE_L1_CHAIN_ID: 'postfiat-testnet-1', L1_SOLANA_WALLET_PROXY: 'true' };
+  const store = new Map([['existing', 'legacy'], ['other', 'l1_testnet_1']]);
+  for (const account of ['existing', 'default']) {
+    const options = { store, env, getLinkedL1WalletFn: async () => null };
+    const snapshot = await getAccountNetworkModeSnapshot(account, options);
+    assert.equal(snapshot.chainId, 'postfiatd');
+    assert.equal(snapshot.mode, 'legacy');
+    assert.deepEqual(await classifyAccountForLegacyWriteGate(account, options), { blocked: false });
+  }
 });

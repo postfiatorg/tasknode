@@ -3,8 +3,8 @@ const build = import.meta.env || {};
 const runtime = globalThis.process?.env || {};
 
 export function configuredL1ChainId(env = runtime) {
-  return String(env.TASKNODE_L1_CHAIN_ID || env.POSTFIAT_CHAIN_ID || env.L1_CHAIN_ID
-    || build.VITE_POSTFIAT_CHAIN_ID || 'postfiat-testnet-1').trim();
+  return [env.TASKNODE_L1_CHAIN_ID, env.POSTFIAT_CHAIN_ID, env.L1_CHAIN_ID, build.VITE_POSTFIAT_CHAIN_ID]
+    .map(value => String(value ?? '').trim()).find(Boolean) || 'postfiat-testnet-1';
 }
 
 export const CHAIN_ID = configuredL1ChainId();

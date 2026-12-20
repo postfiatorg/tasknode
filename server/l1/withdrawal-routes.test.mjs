@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { claimRelayBurn } from './withdrawal-store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -17,7 +21,12 @@ async function listen(server) {
 }
 const close = server => new Promise(resolve => server.close(resolve));
 const wallet = () => bs58.encode(Buffer.from(generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x, 'base64url'));
-const OWNER = 'pf' + '1'.repeat(40);
+const OWNER = 'pf' + '1'.repeat(64);
+async function claimDirectory(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'withdraw-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
 const burnTx = (id, from = OWNER, accepted = true) => ({ tx_id: id, confirmed: true, receipt: { tx_id: id, accepted },
   transaction_rows: [{ tx_id: id, transaction_kind: 'vault_bridge_burn_to_redeem', from, accepted }] });
 async function stack(t, enabled, accounts = {}, chain = { [burn]: burnTx(burn) }) {
@@ -45,18 +54,30 @@ async function stack(t, enabled, accounts = {}, chain = { [burn]: burnTx(burn) }
   const reservation = createServer(), relayOrigin = await listen(reservation); await close(reservation);
   // The chain read behind the relay: `tx` answers from the fixture burns, anything else fails.
   const read = async (method, params) => { if (method === 'tx' && chain[params.tx_id]) return chain[params.tx_id]; throw Error('unknown'); };
-  const relay = createRelayServer({ L1_RELAY_PUBLIC_ORIGIN: relayOrigin, L1_RELAY_TOKEN: token,
+  const relay = createRelayServer({ L1_SOLANA_CLAIM_DIR: await claimDirectory(t), L1_RELAY_PUBLIC_ORIGIN: relayOrigin, L1_RELAY_TOKEN: token,
     L1_WALLET_PROXY_URL: 'ws://127.0.0.1:1', L1_WALLET_PROXY_TOKEN: 'fixture', L1_WALLET_PROXY_ORIGIN: relayOrigin,
     L1_SOLANA_WITHDRAWALS_ENABLED: enabled, L1_SOLANA_WITHDRAW_SERVICE_URL: upstream, L1_SOLANA_RPC_URL: rpcOrigin }, read);
   relay.listen(Number(new URL(relayOrigin).port), '127.0.0.1'); await once(relay, 'listening');
   const server = createServer();
-  const gateway = registerL1Gateway(server, { env: { TASKNODE_L1_ENABLED: 'true', L1_RELAY_URL: relayOrigin, L1_RELAY_TOKEN: token },
+  const claims = new Set(), requests = new Map();
+  const store = {
+    ready: async () => {},
+    linked: async ({ accountId, chainId }) => chainId === 'postfiat-testnet-1' && accountId !== 'fixture=other'
+      ? { status: 'linked', l1Address: OWNER } : null,
+    allow: async (account, kind) => {
+      const key = account + kind;
+      requests.set(key, (requests.get(key) || 0) + 1);
+      return requests.get(key) <= (kind === 'create' ? 10 : 60);
+    },
+    claim: async id => !claims.has(id) && Boolean(claims.add(id)),
+  };
+  const gateway = registerL1Gateway(server, { getWithdrawalStore: () => store, env: { TASKNODE_L1_ENABLED: 'true', L1_RELAY_URL: relayOrigin, L1_RELAY_TOKEN: token },
     cookieValue: req => req.headers.cookie, getSession: async cookie => cookie ? { authenticated: true, accountId: cookie } : null,
     json, readJson: async req => { const chunks = []; for await (const chunk of req) chunks.push(chunk); return JSON.parse(Buffer.concat(chunks)); } });
   const origin = await listen(server);
   t.after(async () => { gateway.close(); await close(server); await close(relay); await close(payout); await close(solana); });
   const headers = { Cookie: 'fixture=' + randomBytes(8).toString('hex'), Origin: origin, 'Content-Type': 'application/json', 'X-L1-Owner': OWNER };
-  return { seen, lookups, relayOrigin, payout, get: (suffix, changes) => fetch(origin + path + suffix, { headers: { ...headers, ...changes } }),
+  return { seen, lookups, relayOrigin, payout, store, get: (suffix, changes) => fetch(origin + path + suffix, { headers: { ...headers, ...changes } }),
     post: (body, changes) => fetch(origin + path, { method: 'POST', headers: { ...headers, ...changes }, body }) };
 }
 
@@ -123,7 +144,7 @@ test('both authenticated hops validate writes and expose readiness and idempoten
 
 test('payout routes act only for an accepted burn owned by the named wallet, with a per-session limit', async t => {
   const theirs = 'cd'.repeat(48), rejected = 'ef'.repeat(48), unknown = '12'.repeat(48);
-  const { get, post, seen } = await stack(t, 'true', {}, { [burn]: burnTx(burn), [theirs]: burnTx(theirs, 'pf' + '2'.repeat(40)),
+  const { get, post, seen } = await stack(t, 'true', {}, { [burn]: burnTx(burn), [theirs]: burnTx(theirs, 'pf' + '2'.repeat(64)),
     [rejected]: burnTx(rejected, OWNER, false) });
   const create = (id, changes) => post(JSON.stringify({ burn_tx_id: id }), changes);
   assert.equal((await create(burn, { 'X-L1-Owner': '' })).status, 400);
@@ -140,10 +161,11 @@ test('payout routes act only for an accepted burn owned by the named wallet, wit
   assert.equal((await get('/' + burn)).status, 200);
   assert.deepEqual(seen.map(row => row.url), ['/solana/withdrawals', '/solana/withdrawals/' + burn]);
   // Ten registrations per session in ten minutes, refused or not; status reads have their own budget.
-  for (let i = 0; i < 6; i++) assert.equal((await create(burn)).status, 202);
+  for (let i = 0; i < 6; i++) assert.equal((await create(burn)).status, 200);
   const limited = await create(burn);
   assert.equal(limited.status, 429); assert.equal((await limited.json()).code, 'withdrawal_rate_limited');
-  assert.equal((await create(burn, { Cookie: 'fixture=other' })).status, 202);
+  assert.equal((await create(burn, { Cookie: 'fixture=other' })).status, 403);
+  assert.equal(seen.filter(row => row.body).length, 1);
 });
 
 test('Solana readiness is served from a one-minute cache and refreshed in the background', async () => {
@@ -205,10 +227,103 @@ test('wallet proxy offers only the governed testnet series and forwards only the
   const tx = 'aa'.repeat(48);
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url.pathname, '/api/bridge/withdrawals');
-    assert.deepEqual(JSON.parse(options.body), { route_id: 'solana-mainnet-usdc-v1', burn_tx_id: tx });
+    assert.deepEqual(JSON.parse(options.body), { route_id: 'solana-mainnet-usdc-v1', burn_tx_id: tx, idempotency_key: tx });
     return Response.json({ burn_tx_id: tx, stage: 'queued' }, { status: 202 });
   });
-  const result = await walletWithdrawal({ env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test' }, proxyToken: 'fixture-only',
+  const result = await walletWithdrawal({ env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test' }, proxyToken: 'fixture-only', proxyOrigin: 'https://wallet.test',
     path: '/withdrawals', body: { burn_tx_id: tx } });
   assert.equal(result.payload.stage, 'queued');
+});
+
+test('a public accepted burn cannot be claimed or read with a spoofed owner or an unlinked session', async t => {
+  const owner = 'pf' + '2'.repeat(64), id = 'dd'.repeat(48);
+  const { get, post, seen, store } = await stack(t, 'true', {}, { [id]: burnTx(id, owner) });
+  const body = JSON.stringify({ burn_tx_id: id });
+  for (const Cookie of ['fixture=other', 'relay-service', 'fixture=linked']) {
+    const headers = { 'X-L1-Owner': owner, Cookie };
+    assert.equal((await post(body, headers)).status, 403);
+    assert.equal((await get('/' + id, headers)).status, 403);
+  }
+  store.allow = async () => { throw Error('storage unavailable'); };
+  assert.equal((await post(body)).status, 503);
+  assert.deepEqual(seen, []);
+});
+
+test('concurrent registrations and a lost payout response permit only status reads after the first POST', async t => {
+  const { post, payout, seen } = await stack(t, 'true');
+  const register = () => post(JSON.stringify({ burn_tx_id: burn }));
+  payout.removeAllListeners('request');
+  payout.on('request', (req, res) => {
+    seen.push(req.method);
+    if (req.method === 'POST') return res.destroy();
+    json(res, 200, { burn_tx_id: burn, stage: 'queued' });
+  });
+  const statuses = await Promise.all(Array.from({ length: 5 }, async () => (await register()).status));
+  assert.deepEqual(statuses.sort(), [200, 200, 200, 200, 502]);
+  assert.equal((await register()).status, 200);
+  assert.equal(seen.filter(method => method === 'POST').length, 1);
+});
+
+test('viaWallet authenticates readiness, submission and retry status, and persists the relay claim', async t => {
+  const { handleBridgeRoutes } = await import('./bridge-routes.js');
+  const directory = await claimDirectory(t);
+  const env = { L1_BRIDGE_PROXY_URL: 'https://wallet.test', L1_SOLANA_WALLET_PROXY: 'true',
+    L1_SOLANA_WITHDRAWALS_ENABLED: 'true', L1_SOLANA_CLAIM_DIR: directory };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, ...options });
+    return Response.json(url.pathname.endsWith('/readiness') ? { ready: false } : { burn_tx_id: burn, stage: 'queued' });
+  });
+  async function invoke(suffix = '') {
+    let result;
+    await handleBridgeRoutes({ url: new URL('https://relay.test' + path + suffix), env, trustedRelay: true,
+      session: { accountId: 'relay-service' }, proxyToken: 'fixture-only', proxyOrigin: 'https://relay.test',
+      req: { method: suffix ? 'GET' : 'POST', headers: { host: 'relay.test', origin: 'https://relay.test',
+        'content-type': 'application/json', 'content-length': '113' } }, res: { setHeader() {} },
+      readJson: async () => ({ burn_tx_id: burn }), json: (_, status, body) => { result = { status, body }; } });
+    return result;
+  }
+  assert.equal((await invoke('/readiness')).body.ready, false);
+  assert.equal((await invoke()).body.stage, 'queued');
+  assert.equal((await invoke()).body.stage, 'queued');
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'POST', 'GET']);
+  assert.equal(calls[2].url.searchParams.get('burn_tx_id'), burn);
+  assert.equal(JSON.parse(calls[1].body).idempotency_key, burn);
+  for (const call of calls) {
+    assert.equal(call.headers.Authorization, 'Bearer fixture-only');
+    assert.equal(call.headers.Origin, 'https://relay.test');
+    assert.equal(call.url.origin, env.L1_BRIDGE_PROXY_URL);
+    assert.equal(call.redirect, 'error');
+  }
+  delete env.L1_SOLANA_CLAIM_DIR;
+  assert.equal((await invoke('/readiness')).body.ready, false);
+  assert.equal((await invoke()).status, 503);
+  env.L1_SOLANA_CLAIM_DIR = directory;
+  delete env.L1_BRIDGE_PROXY_URL;
+  assert.equal((await invoke()).status, 503);
+  assert.equal(calls.length, 3);
+  const id = '88'.repeat(48);
+  const attempts = await Promise.all(Array.from({ length: 12 }, () => claimRelayBurn(directory, id)));
+  assert.equal(attempts.filter(Boolean).length, 1);
+  assert.equal(await claimRelayBurn(directory, id), false);
+});
+
+test('wallet proxy rejects unsafe origins, credentials, malformed replies and token echoes with a 45s deadline', async t => {
+  const { walletWithdrawal } = await import('./solana-proxy.js');
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+  let reply;
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(reply));
+  const read = (base, origin) => walletWithdrawal({ env: { L1_BRIDGE_PROXY_URL: base }, proxyToken: 'fixture-only',
+    proxyOrigin: origin, path: '/withdrawals/' + burn });
+  const good = 'https://wallet.test';
+  for (const bad of [undefined, '', 'file:///example', 'ftp://wallet.test', 'https://user@wallet.test', 'https://a:b@wallet.test', good + '/path']) {
+    await assert.rejects(read(bad, good));
+  }
+  for (const origin of [undefined, ' ', 'undefined', 'file:///example']) await assert.rejects(read(good, origin));
+  assert.equal(fetch.mock.callCount(), 0);
+  for (reply of [null, [], false, 'text', 42, { burn_tx_id: burn, echo: 'fixture-only' }, { burn_tx_id: 'ff'.repeat(48) }]) {
+    await assert.rejects(read(good, good));
+  }
+  assert.equal(timeout.mock.callCount(), 7);
+  for (const call of timeout.mock.calls) assert.equal(call.arguments[0], 45000);
 });

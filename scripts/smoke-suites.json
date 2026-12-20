@@ -214,6 +214,7 @@
     "scripts/hive-governance-vast.test.mjs"
   ],
   "db": [
+    "scripts/solana-withdrawal-postgres-smoke.mjs",
     "scripts/reinstatement-smoke.mjs",
     "scripts/board-agent-reliability-smoke.mjs",
     "scripts/board-routing-staleness-smoke.mjs",

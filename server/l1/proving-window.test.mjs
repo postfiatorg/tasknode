@@ -52,6 +52,10 @@ async function withPayoutServices(answers, run) {
 test('the three readiness routes name the window on ready and refused answers; other routes and an unset setting do not', async () => {
   const env = { L1_PROVING_WINDOW_UTC: '17:00-19:00', L1_SOLANA_READINESS_FRESH_MS: '0' };
   const solanaOrigin = 'http://payout.test';
+  const getWithdrawalStore = () => ({
+    ready: async () => {},
+    linked: async () => ({ status: 'linked', l1Address: 'pf' + 'ab'.repeat(32) }),
+  });
   const job = 'ab'.repeat(48);
   for (const ready of [true, false]) {
     await withPayoutServices({
@@ -62,7 +66,7 @@ test('the three readiness routes name the window on ready and refused answers; o
       const ethereum = await answer('/withdrawals/readiness', env);
       assert.deepEqual([ethereum.status, ethereum.payload.ready, ethereum.payload.proving_window.opens_utc], [200, ready, '17:00']);
       assert.ok(Number.isFinite(ethereum.payload.proving_window.now_unix_ms));
-      const solana = await answer('/solana/withdrawals/readiness', env, 'GET', { solanaOrigin });
+      const solana = await answer('/solana/withdrawals/readiness', env, 'GET', { solanaOrigin, getWithdrawalStore });
       assert.deepEqual([solana.status, solana.payload.ready, solana.payload.proving_window.closes_utc], [200, ready, '19:00']);
       // A job read is not a readiness answer: no window.
       const status = await answer(`/withdrawals/${job}`, env);
@@ -75,6 +79,14 @@ test('the three readiness routes name the window on ready and refused answers; o
   await withPayoutServices({}, async (asked) => {
     const solana = await answer('/solana/withdrawals/readiness', env);
     assert.deepEqual([solana.status, solana.payload.ready, solana.payload.proving_window.opens_utc], [200, false, '17:00']);
+    for (const store of [
+      { ready: async () => { throw Error('missing migration'); } },
+      { ready: async () => {}, linked: async () => ({ status: 'unlinked' }) },
+    ]) {
+      const closed = await answer('/solana/withdrawals/readiness', env, 'GET', { solanaOrigin, getWithdrawalStore: () => store });
+      assert.equal(closed.payload.ready, false);
+      assert.equal(closed.payload.proving_window.opens_utc, '17:00');
+    }
     const deposit = await answer('/solana/readiness', env);
     assert.ok(deposit.status >= 400);
     assert.equal(deposit.payload.proving_window.closes_utc, '19:00');

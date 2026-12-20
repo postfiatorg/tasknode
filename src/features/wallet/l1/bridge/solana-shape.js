@@ -1,6 +1,7 @@
 import { getProgramDerivedAddress } from "@solana/addresses";
 import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
 import { refusalText } from "./solana-refusal.js";
+import { SOLANA_TESTNET } from "../../../../../shared/solana-testnet.js";
 import bs58 from "bs58";
 
 export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -26,6 +27,31 @@ export function instructionLayout(bytes) {
     return { header, staticAccounts, instructions: instructions.map(ix => ({ program: staticAccounts[ix.programAddressIndex],
       accounts: Array.from(ix.accountIndices ?? [], i => staticAccounts[i]), tag: ix.data?.[0], dataLength: ix.data?.length ?? 0 })) };
   } catch { return { unreadable: true }; }
+}
+
+// The fields of the intent that name a durable nonce, all three or none.
+function nonceFields(intent) {
+  const named = ["nonce_account", "nonce_authority", "nonce_value"].filter(field => intent[field] !== undefined);
+  if (named.length && named.length !== 3) throw Error(refusalText("partial nonce"));
+  if (named.some(field => typeof intent[field] !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(intent[field]))) throw Error(refusalText("nonce account"));
+  return named.length ? { nonce_account: intent.nonce_account, nonce_authority: intent.nonce_authority, nonce_value: intent.nonce_value } : null;
+}
+
+// Decode the server-built transaction and require exactly the deposit this browser asked for.
+export async function checkIntent(intent, request) {
+  if (intent.owner !== request.owner) throw Error(refusalText("prepared owner"));
+  if (intent.amount_atoms !== request.amount_atoms) throw Error(refusalText("prepared amount"));
+  if (intent.pftl_recipient !== request.pftl_recipient) throw Error(refusalText("prepared recipient"));
+  if (intent.vault_program_id !== SOLANA_TESTNET.program) throw Error(refusalText("prepared vault program"));
+  if (typeof intent.nonce !== "string" || !/^[0-9a-f]{64}$/.test(intent.nonce)) throw Error(refusalText("deposit nonce"));
+  if (!Number.isSafeInteger(intent.last_valid_block_height) || intent.last_valid_block_height < 1) throw Error(refusalText("validity height"));
+  if (typeof intent.message_b58 !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{1,1683}$/.test(intent.message_b58)) throw Error(refusalText("invalid deposit encoding"));
+  const named = nonceFields(intent);
+  const bytes = bs58.decode(intent.message_b58);
+  const shape = await checkDepositShape(bytes, { ...request, program: SOLANA_TESTNET.program, mint: SOLANA_TESTNET.mint, nonce: intent.nonce, ...named });
+  // Nothing is signed yet: Phantom signs first, and with a nonce the authority named by the intent signs on send.
+  if (!bytes.subarray(1, 1 + 64 * bytes[0]).every(byte => byte === 0) || !shape.durable !== !named) throw Error(refusalText("signature slots"));
+  return shape;
 }
 
 // Both the browser and the co-signer decode the actual signed legacy message. Instructions are
@@ -107,6 +133,8 @@ export async function checkDepositShape(bytes, expected, { signed = false } = {}
   const deposit = read(others.at(-1));
   const nonce = fromHex(expected.nonce);
   const [config, custody, receipt] = await Promise.all([pda(expected.program, "config"), pda(expected.program, "custody"), pda(expected.program, "receipt", nonce)]);
+  must(expected.program === SOLANA_TESTNET.program && custody === SOLANA_TESTNET.custody &&
+    expected.mint === SOLANA_TESTNET.mint, "deposit accounts");
   const [payer, source, ...rest] = deposit.accounts;
   must(deposit.program === expected.program && deposit.accounts.length === 8 && new Set(deposit.accounts).size === 8 && payer === owner &&
     rest.join() === [config, custody, expected.mint, receipt, TOKEN_PROGRAM, SYSTEM_PROGRAM].join() &&
@@ -123,8 +151,8 @@ export async function checkDepositShape(bytes, expected, { signed = false } = {}
   }
   must(!expected.source || source === expected.source, "source account");
   const data = deposit.data;
-  const recipientLen = data.length === 73 ? 32 : data.length === 61 ? 20 : 0;
-  must(recipientLen > 0 && data[0] === 1 && hex(data.subarray(9 + recipientLen)) === expected.nonce, "deposit data");
+  const recipientLen = 32;
+  must(data.length === 73 && data[0] === 1 && hex(data.subarray(9 + recipientLen)) === expected.nonce, "deposit data");
   const amount = new DataView(data.buffer, data.byteOffset, data.length).getBigUint64(1, true);
   const recipient = "pf" + hex(data.subarray(9, 9 + recipientLen));
   must(amount > 0n && (!expected.amount_atoms || String(amount) === expected.amount_atoms) &&

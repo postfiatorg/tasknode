@@ -59,7 +59,7 @@ function validateRequest(request) {
   return fastPayPayloadError(request.method, request.params);
 }
 export function registerL1Gateway(server, { getSession, getTerminalSession = null, sessionCookieName, cookieValue, json, readJson, env = process.env, recoverSubmit = createSubmitRecovery(env),
-  now = () => performance.now(), relayCredential = '', timing = values => console.info(JSON.stringify(values)) }) {
+  now = () => performance.now(), relayCredential = '', getWithdrawalStore, timing = values => console.info(JSON.stringify(values)) }) {
   const parallel = env.L1_GATEWAY_PARALLEL === 'true';
   const debug = env.L1_LATENCY_DEBUG === 'true';
   const ttl = parallel ? Math.max(0, Math.min(5000, Number(env.L1_GATEWAY_SESSION_TTL_MS ?? 5000) || 0)) : 0;
@@ -114,7 +114,7 @@ export function registerL1Gateway(server, { getSession, getTerminalSession = nul
       if (url.pathname.startsWith('/api/l1/bridge/')) {
         const credential = await credentials;
         if (!credential) { json(res, 503, { error: 'l1_proxy_credential_unavailable' }); return; }
-        if (await handleBridgeRoutes({ ...context, env, solanaOrigin, bridgeProxyUrl: relay?.origin || env.L1_BRIDGE_PROXY_URL || '',
+        if (await handleBridgeRoutes({ ...context, env, solanaOrigin, getWithdrawalStore, trustedRelay: Boolean(relayCredential), bridgeProxyUrl: relay?.origin || env.L1_BRIDGE_PROXY_URL || '',
           proxyToken: relay?.token || credential.token, proxyOrigin: relay?.origin || env.L1_BRIDGE_PROXY_ORIGIN || proxyOrigin,
           bridgePathPrefix: relay ? '/api/l1/bridge' : '/api/bridge', withdrawViaRelay: Boolean(relay) })) return;
       }
