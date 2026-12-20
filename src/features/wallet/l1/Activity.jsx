@@ -1,7 +1,7 @@
 import { bridgeWallet, watchWallet } from './bridge/wallet-refresh.js';
 import { loadRegistry } from './gallery/model.js';
 import { activityPage } from './activity-model.js';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, CircleX, History, RefreshCw } from 'lucide-react';
 import { rpcResult } from './lib/rpc-client.js';
 import { Amount, Badge, Card, CopyButton, Empty, Mono, Notice, Skeleton, Spinner } from './ui.jsx';
@@ -90,16 +90,19 @@ export function ActivityRows({ rows, address }) {
 
 export default function Activity({ client }) {
   const { rows, error, loading, coverage, limited, reload } = useActivity(client);
+  const loadingRef = useRef(loading);
+  useEffect(() => { loadingRef.current = loading; }, [loading]);
+  const unlocked = client.unlocked;
   // The bridge tracker unmounts when navigating here. Keep following credits
   // even if the user left it before the receipt arrived.
   useEffect(() => {
-    if (!client.unlocked || !bridgeWallet(client)) return undefined;
+    if (!unlocked || !bridgeWallet(client)) return undefined;
     const stop = watchWallet(client, reload);
-    const poll = () => { if (!document.hidden && !loading) reload(); };
+    const poll = () => { if (!document.hidden && !loadingRef.current) reload(); };
     const timer = setInterval(poll, 12000);
     document.addEventListener('visibilitychange', poll);
     return () => { stop?.(); clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
-  }, [client, loading, reload]);
+  }, [client, unlocked, reload]);
   if (!client.unlocked) return <p>Unlock your L1 wallet to see activity.</p>;
   return <div className="l1-view l1-stack">
     <div className="l1-toolbar">

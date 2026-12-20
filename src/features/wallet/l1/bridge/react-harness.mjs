@@ -10,6 +10,11 @@ export function useState(init) {
   return [slot.value, (next) => { slot.value = typeof next === "function" ? next(slot.value) : next; }];
 }
 export function useRef(value) { const key = index++; if (!(key in slots)) slots[key] = { current: value }; return slots[key]; }
+export function useMemo(make, deps) {
+  const key = index++, slot = slots[key];
+  if (!slot || changed(slot.deps, deps)) slots[key] = { value: make(), deps };
+  return slots[key].value;
+}
 export function useCallback(fn, deps) {
   const key = index++, slot = slots[key];
   if (!slot || changed(slot.deps, deps)) slots[key] = { fn, deps };

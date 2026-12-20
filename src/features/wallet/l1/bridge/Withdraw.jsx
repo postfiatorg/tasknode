@@ -8,7 +8,7 @@ const EthereumWithdraw = lazy(() => import("./EthereumWithdraw.jsx"));
 const SolanaWithdraw = lazy(() => import("./SolanaWithdraw.jsx"));
 const checking = <p role="status">Checking availability…</p>;
 
-export default function Withdraw({ client }) {
+export default function Withdraw({ client, visible = true }) {
   const key = trackingKey(client);
   const [destination, choose] = useState(() => savedBurn(key) ? "Solana" : "Ethereum");
   const [visitedSolana, setVisitedSolana] = useState(destination === "Solana");
@@ -31,6 +31,6 @@ export default function Withdraw({ client }) {
       </div>
     </Card>}
     <div className="l1-source-pane" hidden={destination !== "Ethereum"}><Suspense fallback={checking}><EthereumWithdraw client={client} /></Suspense></div>
-    {offered && visitedSolana && <div className="l1-source-pane" hidden={destination !== "Solana"}><Suspense fallback={checking}><SolanaWithdraw client={client} storageKey={key} /></Suspense></div>}
+    {offered && visitedSolana && <div className="l1-source-pane" hidden={destination !== "Solana"}><Suspense fallback={checking}><SolanaWithdraw client={client} storageKey={key} visible={visible && destination === "Solana"} /></Suspense></div>}
   </>;
 }

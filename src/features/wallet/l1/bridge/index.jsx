@@ -233,6 +233,6 @@ export default function BridgeTab({ onNavigate, assetConfig } = {}) {
     <div className="l1-source-pane" hidden={source !== "ethereum"}><BridgeSession key={`${client.accountId}:${client.address}`} client={client} onNavigate={onNavigate} symbol={assetConfig?.symbol || "NAVCoins"} onBusy={ethereumBusy} /></div>
     <div className="l1-source-pane" hidden={source !== "solana"}><SolanaDeposit key={`s:${client.accountId}:${client.address}`} client={client} onBusy={solanaBusy} /></div>
     </div>
-    <div hidden={direction !== "withdraw"}><Withdraw key={`w:${client.chainId}:${client.accountId}:${client.address}`} client={client} /></div>
+    <div hidden={direction !== "withdraw"}><Withdraw key={`w:${client.chainId}:${client.accountId}:${client.address}`} client={client} visible={direction === "withdraw"} /></div>
   </>;
 }
