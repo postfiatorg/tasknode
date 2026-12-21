@@ -1,115 +1,30 @@
-# NAVCoins (Gallery, Market & Cash In)
+# NAVCoins, Market & Cash In
+
+[HYBRID · Task Node v2](../../superstructure/navcoin-markets/component.toml)
 
 ## Where this lives in the app
 
-These are tabs of the unlocked [L1 wallet](l1-wallet-and-fastpay.md).
-The coin and historical snapshot profiles also support direct links.
-
-| Entry | Route or destination | React surface |
-| --- | --- | --- |
-| Wallet → NAVCoins | `#wallet` in L1 mode or `#l1-wallet` → Gallery | `gallery/index.jsx` |
-| Holdings or gallery → profile | `#l1-wallet/navcoins/<slug>`, optionally `/snapshots/<epoch>` | `profile/index.jsx` |
-| Wallet → Market / Cash in | Same wallet, local tab state | `Market` / `Redeem` in `L1WalletView.jsx` |
-| Ethereum evidence | [Etherscan](https://etherscan.io/) block, token, address or transaction and `https://app.uniswap.org/explore/pools/ethereum/<pool_id>` | Coin profile |
-
-[HYBRID · Task Node v2 · `582d97cd`](../../superstructure/navcoin-markets/component.toml)
+The L1 wallet exposes NAVCoins, Market and Cash in. Profiles use `#l1-wallet/navcoins/<slug>` with an optional `/snapshots/<epoch>`. [`src/features/wallet/l1/L1WalletView.jsx#VIEWS`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/l1/profile/index.jsx#profileLocation`](../../src/features/wallet/l1/profile/index.jsx)
 
 ## What users can do
 
-Choose a coin such as **B24** or **BMNRC**, inspect the reserve proof and
-historical NAV, then check which actions the current route supports. Market
-offers primary subscriptions or order book trading when available. Cash in
-quotes eligible tracked units at NAV. View-only cards explain blocked actions.
+The gallery reads reserve proofs and book depth. B24, A666 and BMNRC are metadata candidates. B23 is marked retired. Discovery derives separate primary and order book capabilities from chain data. [`src/features/wallet/l1/gallery/model.js#readCoin`](../../src/features/wallet/l1/gallery/model.js) · [`server/l1/navcoin-metadata.json#retired`](../../server/l1/navcoin-metadata.json) · [`server/l1/navcoin-registry.js#discoverRegistry`](../../server/l1/navcoin-registry.js)
 
-For 6-decimal subscription and cash-in amounts the wallet uses integer atoms.
-Recheck the latest proof and capability before signing. A change in the
-finalized epoch can invalidate a quote even while the gallery is visible.
+The wallet can prepare and submit market actions. Cash-in checks tracked subscription inventory separately from the account balance. [`src/features/wallet/l1/market/transaction.js#prepareAction`](../../src/features/wallet/l1/market/transaction.js) · [`src/features/wallet/l1/market/transaction.js#submitAction`](../../src/features/wallet/l1/market/transaction.js) · [`src/features/wallet/l1/primary/model.js#subscriberRedeem`](../../src/features/wallet/l1/primary/model.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### What the gallery discovers
+The registry and config routes serve wallet discovery. The registry tries a configured relay first. Direct discovery compares start and end tip hashes and rejects a changed tip. [`server/l1/navcoin-routes.js#handleNavcoinRoutes`](../../server/l1/navcoin-routes.js) · [`server/l1/navcoin-registry.js#build`](../../server/l1/navcoin-registry.js) · [`server/l1/navcoin-registry.js#discoverRegistry`](../../server/l1/navcoin-registry.js)
 
-`server/l1/navcoin-routes.js` serves `/api/l1/navcoin/registry` and
-`/api/l1/navcoin/config`. The profile reader in `server/l1/navcoin-profile.js`
-supplies detail beneath `/api/l1/navcoin/profiles/`.
+A cached registry is fresh for eight seconds. Until two minutes it can be returned during refresh. Older reads wait for the build. [`server/l1/navcoin-registry.js#getNavcoinRegistry`](../../server/l1/navcoin-registry.js)
 
-`server/l1/navcoin-metadata.json` names B24, BMNRC and A666 and marks B23
-retired. These entries are discovery candidates.
-`server/l1/navcoin-registry.js` intersects them with active profiles from
-chain status.
-
-Discovery calls `asset_info`, `nav_reserve_proof_status` and
-`navcoin_bridge_routes`. It checks asset IDs and requires one unambiguous
-route for primary operations. `navcoin_bridge_supply_status` must agree on
-route, native asset and settlement family.
-
-The registry checks six-decimal quote assets against source custody and reads
-`book_offers` in both directions. It filters expired or closed offers for
-depth selection. A market can have open orders even when creation is blocked.
-
-There is no Task Node SQL price table in this flow. The process can reuse a
-registry result while refreshing it. The cache uses eight seconds for
-freshness and two minutes for usability. Signing requires new reads.
-
-The reader compares starting and ending block tip hashes and refuses a mixed
-snapshot. A configured relay can serve its own registry before the per-method
-fallback. Registry and config require a session and GET. A config lookup
-selects by asset ID.
-
-### Two different freshness rules
-
-`src/features/wallet/l1/gallery/model.js` computes block age from submission
-height. With known limits it uses the smaller positive snapshot-age and
-epoch-gap bound. Age strictly above that limit is stale. Incomplete
-observations can produce unknown freshness.
-
-`src/features/wallet/l1/primary/model.js` applies stricter transaction checks.
-The latest finalized epoch and packet hash must match pricing. The policy must
-have started and remain valid beyond current height plus three blocks.
-
-Primary operations reject age greater than or equal to `max_nav_age_blocks`.
-They also require live value, an unpaused route, a sound supply invariant and
-an enabled quote source. Displaying a packet cannot waive these checks.
-
-### Pricing and execution
-
-Compute gross atoms by rounding quantity atoms times NAV per unit divided by
-1,000,000 upward. Creation rounds up again after multiplying gross by the
-issue multiplier divided by 10,000. The multiplier must lie between 10,000 and
-10,500 basis points.
-
-Cash-in rounds the holder amount down using the redeem multiplier, between
-9,500 and 10,000 basis points. Check available principal, order limits,
-receiving line and both the tracked and actual balance. Truncated holdings
-cannot establish eligibility.
-
-A book purchase does not add tracked subscription inventory. Sell those units
-to another buyer. `src/features/wallet/l1/market/pricing.js` uses integer
-atoms for the ticket. `src/features/wallet/l1/market/transaction.js` handles
-market execution.
-
-### Relay boundary
-
-`ops/navcoin-relay.Caddyfile` forwards to loopback and caps request size.
-`ops/navcoin-relay.service` runs `server/l1/relay.js`. The relay checks
-service authorization, limits read methods and verifies the WebSocket origin.
-User signing stays in the wallet.
+Creation rounds gross atoms up from quantity times NAV divided by 1,000,000. It rounds up again with a 10,000–10,500 basis point multiplier. Cash-in rounds the holder’s share down with 9,500–10,000 basis points and checks principal and capacity. [`src/features/wallet/l1/primary/model.js#creationQuote`](../../src/features/wallet/l1/primary/model.js) · [`src/features/wallet/l1/primary/model.js#subscriberQuote`](../../src/features/wallet/l1/primary/model.js)
 
 ## v2 Quantum-Resistant Chain Status & Known Gaps
 
-HYBRID on `postfiat-testnet-1`. Local metadata and the relay complement direct
-chain reads. The gallery does not attest a current NAV, a fill, reserve
-solvency or Ethereum liquidity.
-
-A reviewer can distinguish an expired policy from an empty book by comparing
-the finalized packet and route epochs before inspecting open offers. The tests
-use supplied states and signing fixtures.
+The gallery marks a known age stale above its limit. Primary actions reject age at or above `max_nav_age_blocks` and policies expiring within three blocks. They also check the finalized packet and route state. [`src/features/wallet/l1/gallery/model.js#freshness`](../../src/features/wallet/l1/gallery/model.js) · [`src/features/wallet/l1/primary/model.js#primaryReady`](../../src/features/wallet/l1/primary/model.js)
 
 ## Migrations & Verification tests
-
-### Migrations
-
-The wallet reads the chain registry and reserve packets directly. This flow has no Task Node SQL migration.
 
 ### Verification tests
 
