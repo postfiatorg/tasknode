@@ -209,7 +209,7 @@
     "luxon": "^3.7.2",
     "node-geocoder": "^4.4.1",
     "nostr-tools": "^2.25.2",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "pdfjs-dist": "^4.10.38",
     "pg": "^8.23.0",
     "react": "^19.2.0",
