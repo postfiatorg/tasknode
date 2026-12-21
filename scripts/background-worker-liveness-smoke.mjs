@@ -16,6 +16,8 @@ assert.deepEqual(airdrop, {
   startedWorkerGroups: ["daily_airdrop", "daily_profile_nft"],
 });
 
+const previousOptIn = process.env.DEATHMARCH_ENABLED;
+delete process.env.DEATHMARCH_ENABLED;
 const hive = startBackgroundWorkers({ role: "worker:hive", runWorker: noOpWorker });
 assert.deepEqual(hive.startedWorkerGroups, [
   "hive_group_chat",
@@ -25,6 +27,11 @@ assert.deepEqual(hive.startedWorkerGroups, [
   "hive_governance_vast",
   "bm_narrator",
 ]);
+process.env.DEATHMARCH_ENABLED = "true";
+const optedIn = startBackgroundWorkers({ role: "worker:hive", runWorker: noOpWorker });
+assert.deepEqual(optedIn.startedWorkerGroups, ["deathmarch", ...hive.startedWorkerGroups]);
+if (previousOptIn === undefined) delete process.env.DEATHMARCH_ENABLED;
+else process.env.DEATHMARCH_ENABLED = previousOptIn;
 const taskgen = startBackgroundWorkers({ role: "worker:taskgen", runWorker: noOpWorker });
 assert.deepEqual(taskgen.startedWorkerGroups, ["network_task_generation", "task_generation"]);
 const memoryProfile = startBackgroundWorkers({ role: "worker:memory-profile", runWorker: noOpWorker });

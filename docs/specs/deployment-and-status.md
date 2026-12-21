@@ -59,7 +59,8 @@ Task-review handles review and reinstatement. Context-rewrite processes
 document jobs.
 
 Hive starts group chat, secretaries, reports, Vast governance and Board
-Manager narration. Memory-profile handles retention, memory, Team context,
+Manager narration. It also runs the optional [Death March worker](../wiki/architecture/deathmarch.md)
+when `DEATHMARCH_ENABLED=true`. Memory-profile handles retention, memory, Team context,
 public snapshots and recommended connections.
 
 Airdrop starts daily scoring and profile NFT awards. The nft-renderer and

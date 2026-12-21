@@ -1,3 +1,4 @@
+import { startDeathmarchWorker } from "./deathmarch-worker.js";
 import { startValidatorResearchWorker } from "./validator-research-worker.js";
 import { startReinstatementWorker } from "./reinstatement.js";
 import { startMemoryWorker } from "./chat-memory-worker.js";
@@ -59,6 +60,7 @@ function startContextRewriteWorkers(startOne) {
 }
 
 function startHiveWorkers(startOne) {
+  if (process.env.DEATHMARCH_ENABLED === "true") startOne("deathmarch", startDeathmarchWorker);
   startOne("hive_group_chat", startHiveGroupWorker);
   startOne("hive_secretary", startHiveSecretaryWorker);
   startOne("hive_reports", startHiveReportsWorker);

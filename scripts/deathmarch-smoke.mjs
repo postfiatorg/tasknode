@@ -38,6 +38,7 @@ function deepseekClassifierResponse({
   sensitive_strategy_details = [],
 }) {
   return deepseekResponse(JSON.stringify({
+    directional_only: false,
     level,
     category,
     sensitive_entities,
@@ -763,4 +764,33 @@ const legacyChannelPost = await postToDiscord({
 assert.equal(legacyChannelPost.ok, true);
 assert.equal(legacyChannelRequest.url.endsWith("/channels/123456789012345678/messages"), true);
 
+// The classifier owns semantic decisions. Even a contradictory level, category
+// or span must never re-enable details for a protected topic.
+for (const [topic, fields] of [
+  ["security defects", { title: "Fix a security defect in access checks" }],
+  ["keys", { response_text: "Rotated the signing keys" }],
+  ["customer data", { evidence_items: [{ file: { text: "Removed customer data" } }] }],
+  ["private repositories", { task_title: "Migration of private repositories" }],
+]) {
+  let calls = 0;
+  const event = {
+    ...publicProtocolEvent, raw: { task_title: fields.task_title },
+    payload: fields.task_title ? publicProtocolEvent.payload : fields, member: { handle: "member" },
+  };
+  const message = await callDeepSeekSummary({
+    event, anonymity: 3, env: { VERCEL_AI_GATEWAY_API_KEY: "test" },
+    fetchImpl: async (_url, options) => {
+      calls++;
+      const { messages } = JSON.parse(options.body);
+      assert.ok(messages[0].content.includes(topic));
+      assert.ok(messages[1].content.includes(fields.task_title || fields.title || fields.response_text || fields.evidence_items[0].file.text));
+      return deepseekResponse(JSON.stringify({
+        directional_only: true, level: 3, category: "unsafe category",
+        sensitive_strategy_details: ["redact only a fragment"],
+      }));
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(message, "**@member** · **Task activity**");
+}
 console.log("deathmarch smoke ok");
