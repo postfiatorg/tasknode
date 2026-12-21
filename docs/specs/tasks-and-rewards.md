@@ -71,6 +71,24 @@ delegates actions and evidence to `src/features/tasks/task-actions.js` and
 `src/features/tasks/task-submission-actions.js`. Inspect the latest projection
 before retrying a stalled submission.
 
+### Optional Death March updates
+
+The [Death March worker](../wiki/architecture/deathmarch.md) runs in the
+Hive role only with explicit opt-in. Follow the manager by account on either
+network. Include member events only under a current incoming task-history
+grant that was active when recorded. Recheck consent before sending.
+Wallet matches never authorize disclosure.
+
+Use the least detailed level for titles or text mentioning security defects,
+keys, customer data or private repositories. Retain the three disclosure
+levels for other events. A read-only 24-hour preview must use the delivery
+formatter and leave Discord and live progress untouched.
+
+Migration 189 starts the cursor on first activation. Queue events and
+advance progress atomically. Reserve each logical event once across workers
+before sending. An uncertain result requires reconciliation to avoid
+duplicates. Keep payloads out of the delivery ledger.
+
 ### PQ publication and reward routing
 
 `server/l1/task-lifecycle-pq.js` resolves the wallet for a new operation. It

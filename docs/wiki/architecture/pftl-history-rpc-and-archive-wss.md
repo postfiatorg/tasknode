@@ -11,9 +11,8 @@ System Status row: `pftl_history_rpc`
 - RPC config: `PFTL_HISTORY_RPC_URL` and history fallbacks when explicitly
   configured.
 - If no history-specific RPC is configured, the helper falls back to the app's
-  current `PFTL_RPC_URL` and `PFTL_RPC_URL_FALLBACKS`. Local operator tools such
-  as Deathmarch depend on this so recent rewards are read from the live PFTL
-  node instead of silently drifting to stale archive defaults.
+  current `PFTL_RPC_URL` and `PFTL_RPC_URL_FALLBACKS`. This keeps local history reads
+  aligned with the configured PFTL node.
 - Archive WSS config: `PFTL_HISTORY_WSS_URL` when explicitly configured. If it
   is absent, the helper may use the app's current `PFTL_WSS_URL` before RPC
   fallback.

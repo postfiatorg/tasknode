@@ -14,6 +14,5 @@ their production folders.
 - `codex_ref/`: Codex prompt drafts that are not loaded by the app.
 - `task_engine_ref/`: Task-engine reference documents, reserved prompts, and
   legacy combined prompts that are not runtime-loaded.
-- `deathmarch_local/`: Local-only Deathmarch Discord harness prompt.
 - `profile_nft_dev/`: Dev/test Profile NFT placeholder prompt. Production
   generation fails closed unless a private prompt is configured.

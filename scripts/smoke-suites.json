@@ -225,6 +225,7 @@
     "scripts/command-transaction-queue-smoke.mjs",
     "scripts/context-postgres-smoke.mjs",
     "scripts/db-connection-loss-smoke.mjs",
+    "scripts/deathmarch-postgres-smoke.mjs",
     "scripts/decisions-repository-smoke.mjs",
     "scripts/direct-write-submission-review-postgres-smoke.mjs",
     "scripts/docs-folders-smoke.mjs",
