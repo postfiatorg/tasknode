@@ -4,17 +4,19 @@
 
 ## Where this lives in the app
 
-`#finance-hub/<model>/<tab>` opens the embedded research viewer. A model without a tab defaults to `summary`. Access in the shell depends on validator bindings. [`src/features/research/finance-hub-route.js#hasFinanceHubAccess`](../../src/features/research/finance-hub-route.js) · [`src/features/research/finance-hub-route.js#financeHubViewerHash`](../../src/features/research/finance-hub-route.js) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
+`#finance-hub/<model>/<tab>` opens the embedded viewer for eligible users. A model without a tab defaults to `summary`. The shell shows the entry for a nonempty validator binding list, which can include suspended bindings. [`src/features/research/finance-hub-route.js#hasFinanceHubAccess`](../../src/features/research/finance-hub-route.js) · [`src/features/research/finance-hub-route.js#financeHubViewerHash`](../../src/features/research/finance-hub-route.js) · [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`server/app-state.js#appState`](../../server/app-state.js) · [`server/repositories/validator-bindings.js#publicValidatorBindingsByAccount`](../../server/repositories/validator-bindings.js)
 
 ## What users can do
 
 The viewer opens `/api/research/bundles/ga-models/index.html` with embed and theme parameters. The parent checks the sending window and origin, mirrors routes with replaceState and sends navigation and theme changes back. [`src/features/research/finance-hub-route.js#financeHubFrameSrc`](../../src/features/research/finance-hub-route.js) · [`src/features/research/finance-hub-route.js#FINANCE_HUB_BUNDLE_PATH`](../../src/features/research/finance-hub-route.js) · [`src/features/research/FinanceHubView.jsx#FinanceHubView`](../../src/features/research/FinanceHubView.jsx)
 
-Validator settings use challenge and binding operations. Research keys have a separate endpoint. The index viewer has catalog, unlock and exchange routes. [`server/validator-research-routes.js#handleValidatorResearchRoute`](../../server/validator-research-routes.js) · [`server/index-viewer-routes.js#handleIndexViewerRoute`](../../server/index-viewer-routes.js)
+Each viewer bundle request checks the index tier on the server. The validator tier requires an unrevoked, unsuspended binding. A visible menu entry does not guarantee access. [`server/validator-bundles.js#createValidatorBundleHandler`](../../server/validator-bundles.js) · [`server/index-viewer-routes.js#accountMeetsTier`](../../server/index-viewer-routes.js) · [`server/repositories/validator-bindings.js#hasValidatorBinding`](../../server/repositories/validator-bindings.js)
+
+For an unbound account, Validator settings request a connection and poll its status. `/api/validators/connect/complete` accepts the L1 validator ID and ML-DSA public key. The separate `/api/validators/bind` route passes a Legacy proof. Research keys use `/api/research/keys`. [`src/features/research/ValidatorSettings.jsx#ValidatorSettings`](../../src/features/research/ValidatorSettings.jsx) · [`server/validator-connect-routes.js#handleValidatorConnectRoute`](../../server/validator-connect-routes.js) · [`server/repositories/validator-connect.js#finishValidatorConnect`](../../server/repositories/validator-connect.js) · [`server/validator-research-routes.js#handleValidatorResearchRoute`](../../server/validator-research-routes.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-The validator research worker checks access on a five-minute interval. Monthly rewards have their own switch and run on the first UTC day of the month. [`server/validator-research-worker.js#startValidatorResearchWorker`](../../server/validator-research-worker.js)
+The validator research worker checks access at five-minute intervals. On the first UTC day of the month it attempts monthly rewards when `TASKNODE_VALIDATOR_REWARDS_ENABLED=true`. [`server/validator-research-worker.js#startValidatorResearchWorker`](../../server/validator-research-worker.js)
 
 Campaign Tracker is a terminal route at `/api/terminal/tasknode/campaign-tracker`. It records enrollment, grants, activity, tombstones and audit events. [`server/campaign-tracker-routes.js#handleCampaignTrackerRoute`](../../server/campaign-tracker-routes.js) · [`server/db/migrations/140_campaign_tracker.sql#campaign_tracker_enrollments`](../../server/db/migrations/140_campaign_tracker.sql) · [`server/db/migrations/140_campaign_tracker.sql#campaign_tracker_activity`](../../server/db/migrations/140_campaign_tracker.sql)
 
@@ -22,7 +24,9 @@ Campaign Tracker is a terminal route at `/api/terminal/tasknode/campaign-tracker
 
 Feed verification uses two of three ML-DSA-65 observers. The liveness policy uses a 30-day horizon and 9,500 basis points. Outside ramp-in and recovery, fewer than 25 scored days can preserve active Hub access while withholding reward eligibility. [`server/l1-uptime-feed.js#QUORUM_POLICY`](../../server/l1-uptime-feed.js) · [`server/l1-uptime-feed.js#verifyUptimeFeed`](../../server/l1-uptime-feed.js) · [`server/l1-uptime-feed.js#deriveRow`](../../server/l1-uptime-feed.js)
 
-The checked-in web configuration disables L1 uptime rewards. [`fly.toml#TASKNODE_L1_UPTIME_REWARDS_ENABLED`](../../fly.toml)
+The shared setting `TASKNODE_L1_UPTIME_REWARDS_ENABLED=false` selects `l1-participation-v1` in place of the probe-based `l1-uptime-v1` calculation. [`fly.toml#TASKNODE_L1_UPTIME_REWARDS_ENABLED`](../../fly.toml) · [`server/l1-validator-identity.js#l1RewardEligibility`](../../server/l1-validator-identity.js) · [`server/l1-validator-uptime.js#l1UptimeEnabled`](../../server/l1-validator-uptime.js) · [`server/l1-validator-uptime.js#l1Uptime`](../../server/l1-validator-uptime.js)
+
+With `TASKNODE_L1_UPTIME_FEED_ENFORCED=true`, the signed feed determines credit eligibility. The grant path rechecks it in the transaction. An indeterminate decision, missing row or stale observation blocks new credit. [`server/l1-validator-access.js#l1UptimeFeedConfig`](../../server/l1-validator-access.js) · [`server/l1-validator-access.js#creditFromFeedRow`](../../server/l1-validator-access.js) · [`server/l1-validator-rewards.js#grantL1ValidatorReward`](../../server/l1-validator-rewards.js)
 
 ## Migrations & Verification tests
 

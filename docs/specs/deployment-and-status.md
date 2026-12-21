@@ -14,19 +14,21 @@ Public responses contain overall health, generation time, database flags and agg
 
 ### Web and workers
 
-The container build creates separate web and worker targets. The release command runs database migrations. The web service uses port 8080 with a minimum running count of two. [`Dockerfile#web-runtime`](../../Dockerfile) · [`Dockerfile#worker-runtime`](../../Dockerfile) · [`fly.toml#release_command`](../../fly.toml) · [`fly.toml#internal_port`](../../fly.toml) · [`fly.toml#min_machines_running`](../../fly.toml)
+The Dockerfile defines separate web and worker targets. The checked-in build selects no target, so it uses the final combined `runtime` stage. The release command runs migrations. The web service sets port 8080 and a minimum of two machines. [`Dockerfile#web-runtime`](../../Dockerfile) · [`Dockerfile#worker-runtime`](../../Dockerfile) · [`fly.toml#release_command`](../../fly.toml) · [`fly.toml#internal_port`](../../fly.toml) · [`fly.toml#min_machines_running`](../../fly.toml) · [`Dockerfile#runtime`](../../Dockerfile) · [`fly.toml#dockerfile`](../../fly.toml)
 
 The nine split worker roles are pftl, taskgen, task-review, context-rewrite, hive, memory-profile, airdrop, nft-renderer and validator-research. [`fly.toml#processes`](../../fly.toml) · [`server/background-workers.js#startBackgroundWorkers`](../../server/background-workers.js)
+
+The configuration sets a 45-second kill timeout. Release, web and worker commands other than `worker-nft-renderer` use `env -u` to remove both profile NFT credentials. [`fly.toml#kill_timeout`](../../fly.toml) · [`fly.toml#release_command`](../../fly.toml) · [`fly.toml#processes`](../../fly.toml)
 
 `/health` and `/api/health` can return 200 while the database is waiting. API startup gating runs separately. `/api/readiness` invokes the readiness check. [`server/index.js#server`](../../server/index.js) · [`server/index.js#routeApi`](../../server/index.js)
 
 ### Catalog checks
 
-The component-manifests CI job runs the checker and ownership suites with full history. Ownership checks enumerate tracked paths. [`.github/workflows/ci.yml#component-manifests`](../../.github/workflows/ci.yml) · [`scripts/component_ownership.py#ownership_errors`](../../scripts/component_ownership.py)
+The component-manifests CI job checks out full history, runs the checker and ownership suites, then runs `scripts/check-superstructure` without `--strict`. A passing job does not certify independent assurance. [`.github/workflows/ci.yml#component-manifests`](../../.github/workflows/ci.yml) · [`scripts/component_ownership.py#ownership_errors`](../../scripts/component_ownership.py) · [`scripts/check-superstructure#evaluate_component_assurance`](../../scripts/check-superstructure)
 
 ## Chain worker configuration
 
-The checked-in configuration keeps the PFTL cache worker enabled and disables L1 uptime rewards. [`fly.toml#PFTL_CACHE_WORKER_ENABLED`](../../fly.toml) · [`fly.toml#TASKNODE_L1_UPTIME_REWARDS_ENABLED`](../../fly.toml)
+Shared settings enable PFTL cache work for `worker-pftl`. Setting `TASKNODE_L1_UPTIME_REWARDS_ENABLED=false` selects participation for the base L1 eligibility calculation. The [validator worker](finance-hub-and-research.md) checks a separate monthly reward switch. [`fly.toml#PFTL_CACHE_WORKER_ENABLED`](../../fly.toml) · [`fly.toml#TASKNODE_L1_UPTIME_REWARDS_ENABLED`](../../fly.toml) · [`server/background-workers.js#startBackgroundWorkers`](../../server/background-workers.js) · [`server/l1-validator-identity.js#l1RewardEligibility`](../../server/l1-validator-identity.js) · [`server/l1-validator-uptime.js#l1UptimeEnabled`](../../server/l1-validator-uptime.js) · [`server/validator-research-worker.js#startValidatorResearchWorker`](../../server/validator-research-worker.js)
 
 ## Migrations & Verification tests
 

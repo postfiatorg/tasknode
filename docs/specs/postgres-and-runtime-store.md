@@ -8,7 +8,9 @@ Settings → Data controls exposes account data actions. Help → System Status 
 
 ## What users can do
 
-Context saves revisions in the repository. History can also resolve content by CID. Raw IPFS blocks are limited to 1 MiB and checked against their expected CID. [`server/repositories/context.js#saveContextDocument`](../../server/repositories/context.js) · [`server/index.js#routeApi`](../../server/index.js) · [`server/context-ipfs-raw.js#MAX_RAW_CIDV1_BLOCK_BYTES`](../../server/context-ipfs-raw.js) · [`server/context-ipfs-raw.js#verifyRawCidv1Block`](../../server/context-ipfs-raw.js)
+On a changed draft, the PostgreSQL writer increments the revision and updates the current row in place, inserting one if absent. The row stores title and body as text. It is not a history of past drafts. [`server/repositories/context.js#saveContextDocument`](../../server/repositories/context.js)
+
+Raw CIDv1 pin and fetch default to 1 MiB and cap numeric size limits at 16 MiB. Fetch compares the block with its expected CID. A matching CID establishes content integrity without providing confidentiality. [`server/context-ipfs-raw.js#pinRawCidv1BlockImpl`](../../server/context-ipfs-raw.js) · [`server/context-ipfs-raw.js#fetchRawCidv1BlockImpl`](../../server/context-ipfs-raw.js) · [`server/context-ipfs-raw.js#verifyRawCidv1Block`](../../server/context-ipfs-raw.js) · [`server/context-ipfs-raw.js#MAX_HARD_BLOCK_BYTES`](../../server/context-ipfs-raw.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
@@ -23,6 +25,8 @@ The runtime authority module checks durable adapters and coordinates legacy impo
 ### Retention
 
 Deleted chat and transient job retention default to 30 days. Observability defaults to 90. The memory-profile group starts the retention worker. [`server/data-retention.js#retentionSchedule`](../../server/data-retention.js) · [`server/background-workers.js#startMemoryProfileWorkers`](../../server/background-workers.js)
+
+The financial cutoff defaults to 2,555 days (about seven years). It covers deleted-account ledger entries and wallet initiation grants, archived billing accounts and account deletion audits. [`server/data-retention.js#retentionSchedule`](../../server/data-retention.js) · [`server/data-retention.js#retentionRules`](../../server/data-retention.js)
 
 ## IPFS replication
 

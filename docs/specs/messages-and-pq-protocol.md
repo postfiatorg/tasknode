@@ -16,13 +16,15 @@ The reader checks the kind 1059 gift wrap, recipient and seal, then the kind 14 
 
 ### L1 content
 
-The separate `pf.msg.v1` protocol signs envelopes. The codec encodes compact v5 pointers. The private path wraps content keys for X-Wing recipients and checks the key commitment on open. [`server/l1/message-protocol.js#signEnvelopeMlDsa87`](../../server/l1/message-protocol.js) · [`server/l1/message-codec.js#encodePointerV5`](../../server/l1/message-codec.js) · [`server/l1/message-protocol.js#encryptPrivateEnvelope`](../../server/l1/message-protocol.js) · [`server/l1/message-protocol.js#decryptPrivateEnvelope`](../../server/l1/message-protocol.js)
+The separate `pf.msg.v1` protocol signs envelopes and encodes v5 pointers. `PUBLIC` signs plaintext without confidentiality. Private envelopes wrap content keys for X-Wing recipients. [`server/l1/message-protocol.js#sealEnvelope`](../../server/l1/message-protocol.js) · [`server/l1/message-codec.js#encodePointerV5`](../../server/l1/message-codec.js) · [`server/l1/message-protocol.js#encryptPrivateEnvelope`](../../server/l1/message-protocol.js)
+
+The reader verifies a supplied key commitment. Omission is allowed by default. Callers such as the PQ document grant reader set `requireCekCommitment` to reject missing commitments. [`server/l1/message-protocol.js#decryptVerifiedEnvelope`](../../server/l1/message-protocol.js) · [`server/l1/pq-doc-grants.js#openPqDocGrant`](../../server/l1/pq-doc-grants.js)
 
 Manifest assembly checks chunks and limits plaintext to 16 MiB. [`shared/l1-message-protocol.js#MAX_MANIFEST_PLAINTEXT_BYTES`](../../shared/l1-message-protocol.js) · [`server/l1/message-protocol.js#assembleManifestChunks`](../../server/l1/message-protocol.js)
 
 ## Private payments and inbox delivery
 
-The private-payment proxy handles snapshot, page, authorize, submit and receipt under `/api/l1/pq/`. It checks login, request size and custody material. Inbox Send publishes to Nostr relays. [`server/l1/pq-routes.js#ROUTES`](../../server/l1/pq-routes.js) · [`server/l1/pq-routes.js#handlePqRoutes`](../../server/l1/pq-routes.js) · [`src/features/messages/MessagesView.jsx#sendMessage`](../../src/features/messages/MessagesView.jsx) · [`src/features/messages/nostr-messages.js#publishDirectMessage`](../../src/features/messages/nostr-messages.js)
+The private-payment proxy handles snapshot, page, authorize, submit and receipt under `/api/l1/pq/`. It checks login, request size and custody material. The inbox’s Send message action uses classical Nostr NIP-17 delivery. It does not submit a `pf.msg.v1` envelope or a FastPay payment. [`server/l1/pq-routes.js#ROUTES`](../../server/l1/pq-routes.js) · [`server/l1/pq-routes.js#handlePqRoutes`](../../server/l1/pq-routes.js) · [`src/features/messages/MessagesView.jsx#sendMessage`](../../src/features/messages/MessagesView.jsx) · [`src/features/messages/nostr-messages.js#publishDirectMessage`](../../src/features/messages/nostr-messages.js)
 
 ## Migrations & Verification tests
 

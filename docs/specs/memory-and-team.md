@@ -8,13 +8,15 @@
 
 ## What users can do
 
-Memory has three tabs. **Memory** shows the network diagnostic report. **Deep Memory** combines deep summaries and recent turn memory, with search and deletion controls. **Stress Zero** opens the practice journal with its own refresh action. [`src/features/memory/MemoryView.jsx#MemoryView`](../../src/features/memory/MemoryView.jsx)
+**Memory** shows the network diagnostic report. **Deep Memory** lists deep summaries and recent turn memory in separate sections with search and deletion controls. **Stress Zero** opens the journal and uses the shared Refresh button to reload it. [`src/features/memory/MemoryView.jsx#MemoryView`](../../src/features/memory/MemoryView.jsx)
 
 The journal reads the same `/api/stress-zero/sessions` history as [Chat](assistant-chat.md). [`src/features/chat/StressZeroTracker.jsx#StressZeroHistory`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#journal`](../../src/features/chat/StressZeroTracker.jsx)
 
-Team resolves a recipient, signs invitations and lists shared task histories. [`src/features/team/TeamView.jsx#TeamView`](../../src/features/team/TeamView.jsx)
+Sending a Team invitation requires an unlocked Legacy mnemonic. The browser resolves the recipient and signs the invitation. The shared task list checks a grant and looks up the subject’s linked Legacy wallet. Without that wallet the list returns 404. [`src/features/team/TeamView.jsx#TeamView`](../../src/features/team/TeamView.jsx) · [`server/collaboration-routes.js#handleCollaborationRoute`](../../server/collaboration-routes.js) · [`server/repositories/collaboration.js#teammateWalletAddress`](../../server/repositories/collaboration.js)
 
 Help searches the wiki and loads Markdown separately from `/api/system/status`. [`src/features/docs/DocsView.jsx#DocsView`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/DocsView.jsx#SystemStatusPage`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/docs-content.js#loadDocMarkdown`](../../src/features/docs/docs-content.js)
+
+The public Help check compares the browser’s Markdown imports with `docs/public-help-manifest.json` and rejects unlisted sources. [`scripts/public-help-boundary.mjs#allowlist`](../../scripts/public-help-boundary.mjs) · [`scripts/public-help-boundary.mjs#markdownImports`](../../scripts/public-help-boundary.mjs)
 
 ## How it fits together (data layer, APIs & dependencies)
 
@@ -24,7 +26,11 @@ Jobs retrieval uses a separate corpus. Chunk identity includes embedding model a
 
 ## Team permissions
 
-Task history grants are directional. Access checks the subject and viewer in order. Revocation applies to the selected grant. Document access has its own check. [`server/repositories/collaboration.js#requireTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#revokeTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#requireDocumentAccess`](../../server/repositories/collaboration.js)
+Task history grants authorize a specific subject and viewer. Revoking one direction leaves the reverse grant independent. A task grant confers no document access, wallet control or account session. [`server/repositories/collaboration.js#requireTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#revokeTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#requireDocumentAccess`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#requestedGrantDirections`](../../server/repositories/collaboration.js)
+
+Team reads `/api/team/context` and updates inclusion in personal context at `/api/team/context/preference`. The report source selects rewards for members whose history the viewer can read. [`src/features/team/TeamView.jsx#TeamView`](../../src/features/team/TeamView.jsx) · [`server/collaboration-routes.js#handleCollaborationRoute`](../../server/collaboration-routes.js) · [`server/repositories/team-context.js#buildTeamContextSourcePacket`](../../server/repositories/team-context.js)
+
+The memory-profile group starts the Team Context queue worker when inference is configured and `TASKNODE_TEAM_CONTEXT_ENABLED` is not `false`. [`server/background-workers.js#startMemoryProfileWorkers`](../../server/background-workers.js) · [`server/team-context-worker.js#startTeamContextWorker`](../../server/team-context-worker.js) · [`server/team-context-worker.js#processTeamContextQueueOnce`](../../server/team-context-worker.js)
 
 ## Migrations & Verification tests
 

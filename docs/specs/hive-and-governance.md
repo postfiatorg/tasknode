@@ -8,9 +8,9 @@
 
 ## What users can do
 
-Group chat supports public reading, channel selection, messages and read markers. Posting uses a signed-in member’s messaging identity. The relay fetches kind 1 Nostr events tagged with the root. [`src/extensions/builtins.jsx#builtInTaskNodeExtensions`](../../src/extensions/builtins.jsx) · [`server/hive-group-routes.js#handleHiveGroupRoute`](../../server/hive-group-routes.js) · [`server/hive-group-relay.js#fetchHiveRelayEvents`](../../server/hive-group-relay.js)
+Group chat supports public reading, channel selection and read markers. Posting requires a signed-in member’s messaging identity and a matching relay writer record. Some relay sets also require vetting. Messages are unencrypted kind 1 Nostr events tagged with the channel root. [`src/features/hive/HiveGroupChat.jsx#HiveGroupRoom`](../../src/features/hive/HiveGroupChat.jsx) · [`server/hive-group-routes.js#handleHiveGroupRoute`](../../server/hive-group-routes.js) · [`shared/hive-group.js#createHiveGroupEvent`](../../shared/hive-group.js) · [`server/hive-group-relay.js#fetchHiveRelayEvents`](../../server/hive-group-relay.js)
 
-Hive Brain loads the Board Manager transcript at `/api/hive/bm-feed`. Run and harvest data use separate Brain routes. [`src/features/hive/HiveBrainView.jsx#HiveBrainView`](../../src/features/hive/HiveBrainView.jsx) · [`server/bm-transcript-routes.js#handleBmFeedRoute`](../../server/bm-transcript-routes.js) · [`server/hive-brain-routes.js#handleHiveBrainRoute`](../../server/hive-brain-routes.js)
+Hive Brain reads Board Manager audit actions, narratives, budget and agent status from `/api/hive/bm-feed`. Transcript capture time supplies the last-seen timestamp. The response omits transcript text. Run and harvest data use separate Brain routes. [`src/features/hive/HiveBrainView.jsx#HiveBrainView`](../../src/features/hive/HiveBrainView.jsx) · [`server/bm-transcript-routes.js#handleBmFeedRoute`](../../server/bm-transcript-routes.js) · [`server/hive-brain-routes.js#handleHiveBrainRoute`](../../server/hive-brain-routes.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
@@ -20,7 +20,9 @@ Governance separates quotes, run creation, stop and reverification. The automati
 
 ## Replay and chain evidence
 
-The worker reconciles run resources. Governance anchor verification checks L1 transaction evidence separately from replay results. [`server/hive-governance-vast-worker.js#reconcileGovernanceVastRun`](../../server/hive-governance-vast-worker.js) · [`server/hive-governance-runtime.js#createGovernanceAnchorVerifier`](../../server/hive-governance-runtime.js)
+A stop request starts teardown. Treat rentals as a continuing cost until reconciliation confirms no owned Vast instances remain. The worker retries destruction and records `released` after confirmation. A final invoice can still be pending. [`server/hive-governance-vast-worker.js#shouldTeardown`](../../server/hive-governance-vast-worker.js) · [`server/hive-governance-vast-worker.js#reconcileGovernanceVastRun`](../../server/hive-governance-vast-worker.js)
+
+Governance anchor verification checks L1 transaction evidence separately from replay results. [`server/hive-governance-runtime.js#createGovernanceAnchorVerifier`](../../server/hive-governance-runtime.js)
 
 ## Migrations & Verification tests
 

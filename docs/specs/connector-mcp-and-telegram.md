@@ -4,13 +4,15 @@
 
 ## Where this lives in the app
 
-Settings → General offers an agent guide and Create token at `/connect`. The profile menu links Telegram. [`src/features/settings/AppDialogs.jsx#GeneralSettings`](../../src/features/settings/AppDialogs.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
+Settings → General offers Guide and Create token under Connect an agent. Create token opens `/connect`. Signed-in users can start Telegram linking from the profile menu. [`src/features/settings/AppDialogs.jsx#GeneralSettings`](../../src/features/settings/AppDialogs.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
 
 ## What users can do
 
 The CLI package requires Node 22 or later. Its local prompts MCP uses device pairing and local prompt decryption. [`packages/tasknode-cli/package.json#engines`](../../packages/tasknode-cli/package.json) · [`packages/tasknode-cli/lib/prompt-mcp.mjs#servePromptMcp`](../../packages/tasknode-cli/lib/prompt-mcp.mjs) · [`packages/tasknode-cli/lib/prompt-device.mjs#pairPromptDevice`](../../packages/tasknode-cli/lib/prompt-device.mjs) · [`packages/tasknode-cli/lib/prompt-crypto.mjs#decryptPrompt`](../../packages/tasknode-cli/lib/prompt-crypto.mjs)
 
 Terminal clients can request work, inspect tasks and submit evidence. Authorization requests and sessions are separate. Token lookup checks revocation and expiry, including idle expiry. [`server/tasknode-terminal-routes.js#handleTaskNodeTerminalRoute`](../../server/tasknode-terminal-routes.js) · [`server/db/migrations/118_terminal_auth.sql#terminal_sessions`](../../server/db/migrations/118_terminal_auth.sql) · [`server/repositories/terminal-auth.js#getTerminalSessionByToken`](../../server/repositories/terminal-auth.js)
+
+A bearer token identifies a terminal session. It does not give the client the browser vault’s signing key. The research gateway authenticates `/api/research/v1/` with a separately issued Research API key. [`server/repositories/terminal-auth.js#getTerminalSessionByToken`](../../server/repositories/terminal-auth.js) · [`src/wallet-core.js#unlockEncryptedMnemonicVault`](../../src/wallet-core.js) · [`server/validator-research-routes.js#handleValidatorResearchRoute`](../../server/validator-research-routes.js) · [`server/repositories/research-gateway.js#authenticateResearchKey`](../../server/repositories/research-gateway.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
