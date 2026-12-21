@@ -4,7 +4,7 @@
 
 ## Where this lives in the app
 
-Settings → General offers Guide and Create token under Connect an agent. Create token opens `/connect`. Signed-in users can start Telegram linking from the profile menu. [`src/features/settings/AppDialogs.jsx#GeneralSettings`](../../src/features/settings/AppDialogs.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
+Settings → General offers Guide and Create token under Connect an agent. Create token opens `/connect`. The signed-in profile menu has a Telegram row. Linking depends on provider availability. [`src/features/settings/AppDialogs.jsx#GeneralSettings`](../../src/features/settings/AppDialogs.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`src/features/settings/account-link-rows.jsx#TelegramProfileMenuRow`](../../src/features/settings/account-link-rows.jsx) · [`src/app/App.jsx#startTelegramLinkFromProfileMenu`](../../src/app/App.jsx)
 
 ## What users can do
 
