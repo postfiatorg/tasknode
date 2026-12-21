@@ -7,7 +7,7 @@ core = true
 visibility = "community"
 owner = "@goodalexander"
 summary = "Turn personal requests and network allocations into work, review evidence and reconcile rewards. Task history and payment receipts have separate lifecycles."
-depends_on = ["context-doc", "memory-and-team", "messages-and-pq-protocol", "l1-wallet-and-fastpay", "postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing", "postfiatl1v2:fastpay", "postfiatl1v2:message-protocol", "postfiatl1v2:signatures"]
+depends_on = ["semantic-classifier-and-prompt-registry", "context-doc", "memory-and-team", "messages-and-pq-protocol", "l1-wallet-and-fastpay", "postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing", "postfiatl1v2:fastpay", "postfiatl1v2:message-protocol", "postfiatl1v2:signatures"]
 tasks = []
 proof_not_applicable = "Review spans worker retries, SQL locks and external settlement. No formal model covers all three."
 

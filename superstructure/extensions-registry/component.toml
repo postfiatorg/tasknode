@@ -1,0 +1,35 @@
+id = "extensions-registry"
+layer = "app-surfaces"
+stage = "live"
+title = "Extensions Registry"
+kind = "module"
+core = false
+visibility = "community"
+owner = "@postfiatorg"
+summary = "Register built-in views, filter menu entries and load their components."
+depends_on = []
+tasks = []
+
+[spec]
+path = "docs/specs/extensions-registry.md"
+
+[assurance]
+required = []
+
+[[docs]]
+path = "docs/extensions.md"
+
+[code]
+paths = [
+  "docs/extensions.md",
+  "docs/specs/extensions-registry.md",
+  "scripts/extension-registry-smoke.mjs",
+  "src/extensions/ExtensionSurface.jsx",
+  "src/extensions/builtins.jsx",
+  "src/extensions/index.js",
+  "src/extensions/registry.js",
+]
+
+[[verification]]
+path = "scripts/extension-registry-smoke.mjs"
+kind = "test"

@@ -1,0 +1,37 @@
+id = "appearance"
+layer = "app-surfaces"
+stage = "live"
+title = "Appearance"
+kind = "feature"
+core = false
+visibility = "community"
+owner = "@postfiatorg"
+summary = "Resolve System, Light and Dark for the app and standalone pages."
+depends_on = []
+tasks = []
+
+[spec]
+path = "docs/specs/appearance.md"
+
+[assurance]
+required = []
+
+[[docs]]
+path = "docs/plans/dark-mode-spec-2026-09-08.md"
+
+[code]
+paths = [
+  "docs/plans/dark-mode-spec-2026-09-08.md",
+  "docs/specs/appearance.md",
+  "public/theme-init.js",
+  "public/theme-page.js",
+  "scripts/theme-production-smoke.mjs",
+  "scripts/theme-store-smoke.mjs",
+  "server/appearance-page.js",
+  "src/styles-theme.css",
+  "src/theme/use-appearance.js",
+]
+
+[[verification]]
+path = "scripts/theme-store-smoke.mjs"
+kind = "test"

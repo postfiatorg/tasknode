@@ -1,0 +1,40 @@
+id = "semantic-classifier-and-prompt-registry"
+layer = "agents-and-platform"
+stage = "live"
+title = "Semantic Classifier & Prompt Registry"
+kind = "service"
+core = false
+visibility = "community"
+owner = "@postfiatorg"
+summary = "Load and render prompt templates and validate structured classifications for callers."
+depends_on = ["ai-inference-and-billing"]
+tasks = []
+
+[spec]
+path = "docs/specs/semantic-classifier-and-prompt-registry.md"
+
+[assurance]
+required = []
+
+[code]
+paths = [
+  "docs/specs/semantic-classifier-and-prompt-registry.md",
+  "prompts/README.md",
+  "prompts/non_production/README.md",
+  "scripts/inference-no-regex-check.mjs",
+  "scripts/prompt-boundary-check.mjs",
+  "server/prompt-registry.js",
+  "server/semantic-classifier.js",
+]
+
+[[verification]]
+path = "scripts/prompt-boundary-check.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/inference-no-regex-check.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/hive-state-integrity-smoke.mjs"
+kind = "test"

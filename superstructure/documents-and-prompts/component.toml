@@ -47,7 +47,6 @@ paths = [
   "scripts/docs-chat-history-smoke.mjs",
   "scripts/docs-folders-smoke.mjs",
   "scripts/prompt-assistant-smoke.mjs",
-  "scripts/prompt-boundary-check.mjs",
   "scripts/prompt-deletion-smoke.mjs",
   "scripts/prompt-device-smoke.mjs",
   "scripts/prompt-history-smoke.mjs",

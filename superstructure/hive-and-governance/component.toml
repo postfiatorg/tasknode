@@ -7,7 +7,7 @@ core = true
 visibility = "community"
 owner = "@goodalexander"
 summary = "Discuss projects, allocate work through Board Manager and inspect reports. Governance sessions record turns and support replay of rented GPU runs."
-depends_on = ["tasks-and-rewards", "messages-and-pq-protocol", "postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing", "postfiatl1v2:message-protocol", "postfiatl1v2:consensus"]
+depends_on = ["semantic-classifier-and-prompt-registry", "tasks-and-rewards", "messages-and-pq-protocol", "postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing", "postfiatl1v2:message-protocol", "postfiatl1v2:consensus"]
 tasks = []
 proof_not_applicable = "Relay delivery and replay depend on external hosts and worker state outside a formal model."
 
