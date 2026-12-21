@@ -1,0 +1,60 @@
+id = "http-security-and-rate-limits"
+layer = "agents-and-platform"
+stage = "live"
+title = "HTTP Security & Rate Limits"
+kind = "service"
+core = true
+visibility = "community"
+owner = "@postfiatorg"
+summary = "Parse incoming requests and apply route, authentication, body and rate policies."
+depends_on = ["accounts-and-auth", "postgres-and-runtime-store"]
+tasks = []
+proof_not_applicable = "Request enforcement depends on proxy configuration, route dispatch and shared database state."
+
+[spec]
+path = "docs/specs/http-security-and-rate-limits.md"
+
+[assurance]
+required = ["spec-fact-check", "code-review"]
+
+[[docs]]
+path = "docs/api-reference.md"
+
+[code]
+paths = [
+  "docs/api-reference.md",
+  "docs/specs/http-security-and-rate-limits.md",
+  "scripts/generate-api-reference.mjs",
+  "scripts/request-url.test.mjs",
+  "scripts/request-validation-smoke.mjs",
+  "scripts/route-auth-policy-smoke.mjs",
+  "scripts/security-smoke.mjs",
+  "scripts/trusted-proxy-rate-limit-smoke.mjs",
+  "server/db/migrations/112_api_rate_limit_buckets.sql",
+  "server/index.js",
+  "server/product-contracts.js",
+  "server/rate-limit.js",
+  "server/request-body-contracts.js",
+  "server/request-url.js",
+  "server/request-validation.js",
+  "server/route-auth.js",
+  "server/route-policies.js",
+  "server/server-http-boundary.js",
+  "server/trusted-proxy.js",
+]
+
+[[verification]]
+path = "scripts/request-url.test.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/route-auth-policy-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/request-validation-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/trusted-proxy-rate-limit-smoke.mjs"
+kind = "test"

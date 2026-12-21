@@ -1,123 +1,63 @@
 # Tasks & Rewards
 
+[HYBRID · Task Node v2](../../superstructure/tasks-and-rewards/component.toml)
+
 ## Where this lives in the app
 
-The sidebar **Tasks** badge counts outstanding items from app state.
-
-| Entry | Route | React surface |
-| --- | --- | --- |
-| Sidebar → Tasks | `#tasks` | `TasksView.jsx` and `TaskRequestQueue.jsx` |
-| Open a task | `#tasks/<id>` or `#tasks?taskId=<id>` | `TaskDetailModal.jsx` |
-| Chat → + → Request a task | `#chat` | `ChatSurface.jsx` |
-| Task evidence and receipts | Supplied GitHub links and the selected network’s transaction explorer | `TaskDetailPanels` and `TaskForensicsPanel` |
-
-[HYBRID · Task Node v2 · `582d97cd`](../../superstructure/tasks-and-rewards/component.toml)
+Open `#tasks`, `#tasks/<id>` or `#tasks?taskId=<id>`. A nonempty query ID inside the hash takes priority. The view selects the ID when it finds a matching visible task. In L1 mode, Outstanding and Verification appear as Open and In review. [`src/app/app-shell-shared.jsx#taskIdFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/features/tasks/TasksView.jsx#TasksView`](../../src/features/tasks/TasksView.jsx) · [`src/features/tasks/task-visible-state.js#reconcileTaskVisibleState`](../../src/features/tasks/task-visible-state.js) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
 
 ## What users can do
 
-Request personal work from the current conversation, Context and memory, or
-receive a network assignment. Follow pending generation and retry eligible
-requests in `TaskRequestQueue`. Open a task to accept or refuse it, submit
-evidence, answer review questions and inspect the reward record.
+Chat can request personal work. Network generation can create a task request from an allocation. The queue shows progress and offers Retry request or Dismiss when the request permits those actions. [`src/features/chat/ChatSurface.jsx#submitMessage`](../../src/features/chat/ChatSurface.jsx) · [`server/network-task-generation-worker.js#createTaskRequestForNetworkJob`](../../server/network-task-generation-worker.js) · [`src/features/tasks/TaskRequestQueue.jsx#TaskRequestQueue`](../../src/features/tasks/TaskRequestQueue.jsx) · [`src/features/tasks/TaskRequestQueue.jsx#TaskRequestRow`](../../src/features/tasks/TaskRequestQueue.jsx)
 
-| Work state | Legacy tab | Post Fiat L1 tab |
-| --- | --- | --- |
-| Outstanding | Outstanding | Open |
-| In Review | Verification | In review |
-| Refused, rejected, expired or cancelled | Refused | Refused |
-| Paid work | Rewarded | Rewarded |
-
-`task-visible-state.js` supplies the base labels. `TasksView.jsx` relabels the
-first two in L1 mode. `server/app-state.js` selects the linked L1 address or
-Legacy wallet for task reads. `App.jsx` reconciles action receipts against
-the account and that address. [Daily Airdrop](profile-and-nfts.md) has its own issuance history.
+The task routes handle requests, details, actions and evidence submissions. Events and current projections have separate tables. Review workers coordinate publication through a lock. [`server/task-routes.js#handleTaskReadRoute`](../../server/task-routes.js) · [`server/db/migrations/006_task_projections.sql#task_projections`](../../server/db/migrations/006_task_projections.sql) · [`server/task-review-publication.js#acquireReviewPublicationLock`](../../server/task-review-publication.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### From intent to review
+### Reward queue
 
-`server/task-routes.js` handles `/api/tasks/request`, `/api/tasks/requests`,
-`/api/tasks/detail`, `/api/tasks/action` and `/api/tasks/submission`. Intent
-assessment at `/api/tasks/request-intent` precedes a request. It does not
-allocate payment.
+Reward claims exclude blacklisted accounts and put answers last when the previous error was a missing recipient key. A missing key parks scoring for two hours. [`server/task-review-publication.js#claimVerificationResponses`](../../server/task-review-publication.js) · [`server/task-review-publication.js#NO_RECIPIENT_KEY_PARK_RETRY`](../../server/task-review-publication.js) · [`server/task-review-worker.js#processTaskReviewQueueOnce`](../../server/task-review-worker.js)
 
-`server/task-request.js` builds request inputs.
-`server/task-request-bundle-security.js` guards bundle access. Treat a
-supplied CID as a reference that still needs an account check. Migration 012
-persists `task_requests`.
+The reward lane follows the task’s persisted wallet, network, chain, protocol and payment guard. Changing the account network switch does not move the task. L1 tasks require a FastPay driver. L1-only mode blocks Legacy task settlement. [`server/l1/fastpay-reward-lane.js#isTaskOnL1Lane`](../../server/l1/fastpay-reward-lane.js) · [`server/l1/fastpay-reward-lane.js#resolveTaskRewardPayoutLane`](../../server/l1/fastpay-reward-lane.js)
 
-`server/network-task-generation-worker.js` processes network work. Migration
-039 connects `network_task_allocations` to `network_task_generation_jobs`.
-Badge requirements in 072, verifier jobs in 073 and capacity limits in 104
-constrain eligibility.
+The general payout switch defaults to the value of the L1-only flag. Even with `TASKNODE_FASTPAY_PAYOUTS_ENABLED=false`, a configured driver can pay L1 tasks when `TASKNODE_L1_ENABLED=true`. The task path passes `allowPerAccountOptIn` for those tasks. [`server/l1/fastpay-order.js#isFastPayPayoutsEnabled`](../../server/l1/fastpay-order.js) · [`server/l1/fastpay-config.js#createConfiguredFastPayDriver`](../../server/l1/fastpay-config.js) · [`server/l1/fastpay-reward-lane.js#executeTaskRewardFastPayPayout`](../../server/l1/fastpay-reward-lane.js) · [`server/l1/fastpay-payout.js#executePayout`](../../server/l1/fastpay-payout.js)
 
-`server/task-generation-worker.js` prepares offers. Acceptance, evidence
-submission, verification requests and replies advance the lifecycle defined in
-`shared/task-lifecycle.js`. Migration 006 separates `task_events` from
-`task_projections`.
+For an Option D recipient with RPC available, the payout path checks the everyday key against the chain before leasing an object. If no object is available, it can add objects from the payout account on chain and retry the lease. [`server/l1/fastpay-config.js#resolveFastPayRecipient`](../../server/l1/fastpay-config.js) · [`server/l1/fastpay-pool-sync.js#addChainObjectsToPool`](../../server/l1/fastpay-pool-sync.js) · [`server/l1/fastpay-payout.js#createFastPayPayoutDriver`](../../server/l1/fastpay-payout.js)
 
-`server/task-review-worker.js` drives review. `server/task-review-evidence.js`
-supplies evidence handling. Migration 051 records `task_review_publications`
-so concurrent attempts can coordinate. Review approval alone does not settle a
-reward.
+Known committees use fee-schedule-v1 with certificate size, vote, state, input and net new object charges. The r12 limits allow 25 validators with a 17-vote threshold. [`server/l1/fastpay-order.js#fastpayMinimumFeeAtoms`](../../server/l1/fastpay-order.js) · [`shared/fastpay-protocol.js#fastpayMinimumFeeAtoms`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#FASTPAY_MAX_COMMITTEE_SIZE`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#fastpayQuorumThreshold`](../../shared/fastpay-protocol.js)
 
-Migration 071 records `sybil_review_runs` and `sybil_review_flags`. A detector
-flag is a review lead. Value accountability and blacklist reinstatement use
-separate case state in migrations 148 and 164.
+### Settlement and cancellation
 
-`src/features/tasks/TaskRequestQueue.jsx` displays requests and retry state.
-`src/features/tasks/TaskDetailModal.jsx` fetches the task detail. The browser
-delegates actions and evidence to `src/features/tasks/task-actions.js` and
-`src/features/tasks/task-submission-actions.js`. Inspect the latest projection
-before retrying a stalled submission.
+The driver stores the order before broadcast. Migration 169 separates leased objects, payouts and pin jobs. Migration 186 permits the cancelled status. [`server/l1/fastpay-payout.js#createFastPayPayoutDriver`](../../server/l1/fastpay-payout.js) · [`server/db/migrations/169_fastpay_payouts.sql#l1_fastpay_payouts`](../../server/db/migrations/169_fastpay_payouts.sql) · [`server/db/migrations/186_fastpay_payout_cancelled.sql#l1_fastpay_payouts_status_check`](../../server/db/migrations/186_fastpay_payout_cancelled.sql)
 
-### PQ publication and reward routing
+When a transaction response lacks a top-level certificate, settlement can recover it from matching block effects. It checks acceptance and verifies the certificate. [`server/l1/fastpay-rpc-transport.js#anchoredCertificateFromTx`](../../server/l1/fastpay-rpc-transport.js) · [`server/l1/fastpay-rpc-transport.js#queryL1FastPayOrderStatus`](../../server/l1/fastpay-rpc-transport.js)
 
-`server/l1/task-lifecycle-pq.js` resolves the wallet for a new operation. It
-verifies uploaded envelopes or seals authority payloads with X-Wing,
-XChaCha20-Poly1305 and ML-DSA-87. A `pf.ptr` v5 memo identifies the
-`pf.msg.v1` content.
+Reconciliation uses the task ID and the guard’s `order_hash` when present. If both are supplied they must identify the same payout. A confirmation query must return the exact stored order hash and pass certificate verification. [`server/l1/fastpay-reward-lane.js#tryReconcileSubmitUnknownFastPayReward`](../../server/l1/fastpay-reward-lane.js) · [`server/l1/fastpay-payout.js#reconcilePayout`](../../server/l1/fastpay-payout.js) · [`server/l1/fastpay-payout.js#verifyChainResult`](../../server/l1/fastpay-payout.js)
 
-Despite its name, `sealAndAnchorTaskPayloadPq` constructs the memo and returns
-pin information. Production refuses a missing pin configuration or a CID
-mismatch. Inspect the caller for a submitted transaction and verify its
-receipt separately.
+A timeout is insufficient for a second payment. Consensus fallback requires `TASKNODE_FASTPAY_CONSENSUS_FALLBACK_ENABLED`, a submitter and verified proof that the original lock cannot pay. The proof must match the lock and recover the same object at a higher version. The default driver configuration supplies neither fallback callback. [`server/l1/fastpay-order.js#isFastPayConsensusFallbackEnabled`](../../server/l1/fastpay-order.js) · [`server/l1/fastpay-payout.js#executePayout`](../../server/l1/fastpay-payout.js) · [`server/l1/fastpay-payout.js#provenLockCancellation`](../../server/l1/fastpay-payout.js) · [`server/l1/fastpay-config.js#createConfiguredFastPayDriver`](../../server/l1/fastpay-config.js)
 
-`server/l1/fastpay-reward-lane.js` selects settlement from persisted subject
-wallet, chain, network or protocol evidence and prior payment guards. Changing
-the current account switch must never reroute an existing task to another
-chain.
+The worker also sweeps unsettled orders whose input disappeared or changed version, even without a waiting task. Proven cancellation lets the driver release the lease and record cancellation. [`server/task-review-worker.js#processTaskReviewQueueOnce`](../../server/task-review-worker.js) · [`server/l1/fastpay-payout-sweep.js#sweepUnsettledFastPayPayouts`](../../server/l1/fastpay-payout-sweep.js) · [`server/l1/fastpay-payout.js#createFastPayPayoutDriver`](../../server/l1/fastpay-payout.js)
 
-`server/l1/fastpay-payout-postgres.js` leases owned objects and persists the
-signed order before broadcast. Migration 169 separates
-`l1_fastpay_payout_objects`, `l1_fastpay_payouts` and `l1_fastpay_pin_outbox`.
+The stored-order reader distinguishes expiry from cancellation. After the recovery window, it checks for an absent order and the same unspent input at a higher version with unchanged value. An unchanged version remains expired and unanchored. [`server/l1/fastpay-stuck-orders.js#readStoredOrderFate`](../../server/l1/fastpay-stuck-orders.js) · [`server/l1/fastpay-stuck-orders.js#cancellationFromOrderFate`](../../server/l1/fastpay-stuck-orders.js)
 
-`server/l1/fastpay-payout.js` can reconcile the same FastPay v3 order hash after a
-lost reply. A bare confirmation flag is insufficient. Require the verified
-certificate. Consensus fallback needs explicit enablement and evidence that
-the lock cannot still pay.
+The cancellation tool previews by default. Submission requires one payout and a filing binary. The cancellation path collects validator attestations. [`scripts/l1-fastpay-cancel-order.mjs#submit`](../../scripts/l1-fastpay-cancel-order.mjs) · [`server/l1/fastpay-order-cancel.js#cancelStoredOrderOnChain`](../../server/l1/fastpay-order-cancel.js) · [`server/l1/fastpay-stuck-orders.js#collectCancelAttestations`](../../server/l1/fastpay-stuck-orders.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Offchain events and L1 pointers
 
-HYBRID on `postfiat-testnet-1`. Fly enables offchain task lifecycle, disables
-dual writes and disables the task pointer reducer. Legacy PFTL history remains
-relevant. An offchain event is no evidence of a v5 anchor.
-
-`TASKNODE_FASTPAY_PAYOUTS_ENABLED` overrides the L1-only default. Fly enabling
-L1 alone establishes neither funded objects nor an active payout signer. The
-cited tests cover failure recovery without certifying live transfers.
+Shared configuration selects offchain lifecycle events and sets the dual-write flag to false. The PQ helper builds a sealed payload and pointer memo. Its return value alone gives no transaction receipt. [`fly.toml#TASKNODE_OFFCHAIN_TASK_LIFECYCLE`](../../fly.toml) · [`fly.toml#TASKNODE_OFFCHAIN_TASK_LIFECYCLE_DUAL_WRITE`](../../fly.toml) · [`server/l1/task-lifecycle-pq.js#sealAndAnchorTaskPayloadPq`](../../server/l1/task-lifecycle-pq.js) · [`server/offchain-task-lifecycle.js#offchainTaskLifecycleEnabled`](../../server/offchain-task-lifecycle.js) · [`server/offchain-task-lifecycle.js#offchainTaskLifecycleDualWriteEnabled`](../../server/offchain-task-lifecycle.js)
 
 ## Migrations & Verification tests
 
 ### Migrations
 
-- [`server/db/migrations/006_task_projections.sql`](../../server/db/migrations/006_task_projections.sql)
-- [`server/db/migrations/012_task_requests.sql`](../../server/db/migrations/012_task_requests.sql)
-- [`server/db/migrations/039_network_task_allocations.sql`](../../server/db/migrations/039_network_task_allocations.sql)
-- [`server/db/migrations/051_task_review_publication_locks.sql`](../../server/db/migrations/051_task_review_publication_locks.sql)
-- [`server/db/migrations/071_sybil_review_flags.sql`](../../server/db/migrations/071_sybil_review_flags.sql)
-- [`server/db/migrations/072_network_badges_identity_approvals.sql`](../../server/db/migrations/072_network_badges_identity_approvals.sql)
-- [`server/db/migrations/169_fastpay_payouts.sql`](../../server/db/migrations/169_fastpay_payouts.sql)
+- [`006_task_projections.sql`](../../server/db/migrations/006_task_projections.sql)
+- [`012_task_requests.sql`](../../server/db/migrations/012_task_requests.sql)
+- [`039_network_task_allocations.sql`](../../server/db/migrations/039_network_task_allocations.sql)
+- [`051_task_review_publication_locks.sql`](../../server/db/migrations/051_task_review_publication_locks.sql)
+- [`071_sybil_review_flags.sql`](../../server/db/migrations/071_sybil_review_flags.sql)
+- [`072_network_badges_identity_approvals.sql`](../../server/db/migrations/072_network_badges_identity_approvals.sql)
+- [`169_fastpay_payouts.sql`](../../server/db/migrations/169_fastpay_payouts.sql)
+- [`186_fastpay_payout_cancelled.sql`](../../server/db/migrations/186_fastpay_payout_cancelled.sql)
 
 ### Verification tests
 
@@ -130,3 +70,6 @@ cited tests cover failure recovery without certifying live transfers.
 - [`server/task-review-fastpay-option-d.test.mjs`](../../server/task-review-fastpay-option-d.test.mjs)
 - [`scripts/task-review-idempotency-smoke.mjs`](../../scripts/task-review-idempotency-smoke.mjs)
 - [`scripts/sybil-review-detector-smoke.mjs`](../../scripts/sybil-review-detector-smoke.mjs)
+- [`server/l1/fastpay-pool-sync.test.mjs`](../../server/l1/fastpay-pool-sync.test.mjs)
+- [`server/l1/fastpay-stuck-orders.test.mjs`](../../server/l1/fastpay-stuck-orders.test.mjs)
+- [`scripts/task-review-no-key-park-smoke.mjs`](../../scripts/task-review-no-key-park-smoke.mjs)

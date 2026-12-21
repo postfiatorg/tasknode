@@ -2,7 +2,6 @@
 
 [Product catalog](product.toml) · [Review priorities](priorities.toml) · [User guide](../docs/wiki/surfaces/user-guide.md)
 
-This map describes [582d97cd](https://github.com/postfiatorg/tasknodeofficial/tree/582d97cdc01ad80b81d3c9cf75e5733d918b86a5).
 Start with the surface a member uses. Follow `depends_on` from a component to
 the capabilities it needs. Bare IDs refer to this repository. The
 `postfiatl1v2:` prefix names an external protocol or service contract.
@@ -23,8 +22,11 @@ checks. The specs describe the source snapshot and do not claim a live probe.
 
 ## Component guide
 
-The 19 components follow the five layers in [product.toml](product.toml).
-Each spec starts with entry points, direct links and visibility conditions.
+The 25 components follow the five layers in [product.toml](product.toml).
+Each spec starts with its entry points. Source links use `path#symbol`.
+Each link or group of links supports the preceding paragraph. SQL table
+names and configuration keys serve as symbols outside application code.
+The migration and test lists are file indexes.
 The [app shell](../src/app/App.jsx), [route helpers](../src/app/app-shell-shared.jsx)
 and [built-in extensions](../src/extensions/builtins.jsx) define navigation.
 A deep link can open the same view as a button without being the URL the
@@ -32,6 +34,9 @@ button writes. Settings and wallet tabs also use local state.
 
 ### Core App Surfaces
 
+- [App Shell & Router](../docs/specs/app-shell-and-router.md) · [manifest](app-shell-and-router/component.toml)
+- [Extensions Registry](../docs/specs/extensions-registry.md) · [manifest](extensions-registry/component.toml)
+- [Appearance](../docs/specs/appearance.md) · [manifest](appearance/component.toml)
 - [Chat (Personalities, Modes & Tools)](../docs/specs/assistant-chat.md) · [manifest](assistant-chat/component.toml)
 - [Tasks & Rewards](../docs/specs/tasks-and-rewards.md) · [manifest](tasks-and-rewards/component.toml)
 - [Context Doc](../docs/specs/context-doc.md) · [manifest](context-doc/component.toml)
@@ -54,12 +59,15 @@ button writes. Settings and wallet tabs also use local state.
 
 ### Data Layer, Chain Replay & Auth
 
+- [Realtime & App State Cache](../docs/specs/realtime-and-app-state.md) · [manifest](realtime-and-app-state/component.toml)
 - [Accounts, Settings & Auth–Wallet Boundary](../docs/specs/accounts-and-auth.md) · [manifest](accounts-and-auth/component.toml)
 - [PostgreSQL, Runtime Store & IPFS](../docs/specs/postgres-and-runtime-store.md) · [manifest](postgres-and-runtime-store/component.toml)
 - [Chain Gateway, History Port & Replay](../docs/specs/chain-replay-and-indexers.md) · [manifest](chain-replay-and-indexers/component.toml)
 
 ### Agents, AI Gateway & Platform Ops
 
+- [Semantic Classifier & Prompt Registry](../docs/specs/semantic-classifier-and-prompt-registry.md) · [manifest](semantic-classifier-and-prompt-registry/component.toml)
+- [HTTP Security & Rate Limits](../docs/specs/http-security-and-rate-limits.md) · [manifest](http-security-and-rate-limits/component.toml)
 - [Connect an Agent (CLI/MCP) & Telegram](../docs/specs/connector-mcp-and-telegram.md) · [manifest](connector-mcp-and-telegram/component.toml)
 - [AI Gateway, Credits & Billing](../docs/specs/ai-inference-and-billing.md) · [manifest](ai-inference-and-billing/component.toml)
 - [Fly Deployment & System Status](../docs/specs/deployment-and-status.md) · [manifest](deployment-and-status/component.toml)
@@ -73,7 +81,7 @@ Product-wide shared files are listed individually in `shared_paths`. A manifest
 and its audit files belong to their enclosing component automatically.
 Documentation and verification references can point across ownership boundaries.
 
-The 14 core components require independent fact checks. Components with
+The 16 core components require independent fact checks. Components with
 higher financial or cryptographic risk also require code review. The
 `proof_not_applicable` rationale explains the limits of the evidence.
 The empty marker in each core audit directory preserves its location.

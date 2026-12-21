@@ -1,0 +1,42 @@
+id = "realtime-and-app-state"
+layer = "data-and-chain-layer"
+stage = "live"
+title = "Realtime & App State Cache"
+kind = "service"
+core = true
+visibility = "community"
+owner = "@postfiatorg"
+summary = "Build account snapshots, limit refresh work and distribute account events."
+depends_on = ["postgres-and-runtime-store", "accounts-and-auth"]
+tasks = []
+proof_not_applicable = "Cache freshness and event delivery depend on process state, database notifications and client connections."
+
+[spec]
+path = "docs/specs/realtime-and-app-state.md"
+
+[assurance]
+required = ["spec-fact-check", "code-review"]
+
+[code]
+paths = [
+  "docs/specs/realtime-and-app-state.md",
+  "scripts/app-state-cache-gate-smoke.mjs",
+  "scripts/app-state-switch-perf-smoke.mjs",
+  "scripts/realtime-wallet-events-smoke.mjs",
+  "server/app-realtime.js",
+  "server/app-state-gate.js",
+  "server/app-state.js",
+  "server/runtime-store-chat-context.js",
+]
+
+[[verification]]
+path = "scripts/app-state-cache-gate-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/app-state-switch-perf-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/realtime-wallet-events-smoke.mjs"
+kind = "test"

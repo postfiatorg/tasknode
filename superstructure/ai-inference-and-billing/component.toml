@@ -45,7 +45,6 @@ paths = [
   "scripts/inference-call-graph.mjs",
   "scripts/inference-failover-smoke.mjs",
   "scripts/inference-feature-smoke.mjs",
-  "scripts/inference-no-regex-check.mjs",
   "scripts/inference-persistence-smoke.mjs",
   "scripts/jobs-embedding-provider-smoke.mjs",
   "server/chat-api-models.js",
@@ -71,7 +70,6 @@ paths = [
   "server/repositories/taskgen-inference-ledger.js",
   "server/vercel-inference.js",
   "src/features/billing",
-  "src/features/shell",
 ]
 
 [[verification]]

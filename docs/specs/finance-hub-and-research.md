@@ -1,116 +1,46 @@
 # Finance Hub & Validator Research
 
+[LIVE · Task Node v2](../../superstructure/finance-hub-and-research/component.toml)
+
 ## Where this lives in the app
 
-Finance Hub hosts a separate validator publication inside Task Node.
-
-| Entry | Route or destination | React surface |
-| --- | --- | --- |
-| Sidebar → Finance Hub (bound validators) | `#finance-hub` or `#finance-hub/<model>/<tab>` | `src/features/research/FinanceHubView.jsx` |
-| Profile menu → Finance Hub | Hub if bound, otherwise Validator settings | `App.jsx` |
-| Locked link, validator menu row or header avatar | `#settings/validator` | `ValidatorSettings.jsx` |
-| Embedded research viewer | `/api/research/bundles/ga-models/index.html` | Same-origin iframe |
-
-[LIVE · Task Node v2 · `582d97cd`](../../superstructure/finance-hub-and-research/component.toml)
+`#finance-hub/<model>/<tab>` opens the embedded viewer for eligible users. For a model without a tab, the viewer hash defaults to `summary`. The shell shows the entry for a nonempty validator binding list, which can include suspended bindings. [`src/features/research/finance-hub-route.js#hasFinanceHubAccess`](../../src/features/research/finance-hub-route.js) · [`src/features/research/finance-hub-route.js#financeHubViewerHash`](../../src/features/research/finance-hub-route.js) · [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`server/app-state.js#appState`](../../server/app-state.js) · [`server/repositories/validator-bindings.js#publicValidatorBindingsByAccount`](../../server/repositories/validator-bindings.js) · [`src/features/research/finance-hub-route.js#financeHubRouteFromAppHash`](../../src/features/research/finance-hub-route.js)
 
 ## What users can do
 
-Browse company models, earnings and the validator brief, then share a link
-to a model tab. A locked deep link offers **Connect a validator**. The helper
-`hasFinanceHubAccess` checks for nonempty validator bindings. `App.jsx` uses
-an equivalent signed-in check before showing the sidebar entry. The server
-checks access again when serving research.
+The viewer opens `/api/research/bundles/ga-models/index.html` with embed and theme parameters. The parent checks the sending window and origin, mirrors routes with replaceState and sends navigation and theme changes back. [`src/features/research/finance-hub-route.js#financeHubFrameSrc`](../../src/features/research/finance-hub-route.js) · [`src/features/research/finance-hub-route.js#FINANCE_HUB_BUNDLE_PATH`](../../src/features/research/finance-hub-route.js) · [`src/features/research/FinanceHubView.jsx#FinanceHubView`](../../src/features/research/FinanceHubView.jsx)
 
-The index viewer has a separate unlock flow. Campaign Tracker is available
-through the Terminal API. Neither adds a sidebar item. **Decisions** and
-**Deep Research** belong to [Chat](assistant-chat.md) (`assistant-chat`).
+Before serving a viewer bundle, the server checks the index tier. The validator tier requires an unrevoked, unsuspended binding. A visible menu entry does not guarantee access. [`server/validator-bundles.js#createValidatorBundleHandler`](../../server/validator-bundles.js) · [`server/index-viewer-routes.js#accountMeetsTier`](../../server/index-viewer-routes.js) · [`server/repositories/validator-bindings.js#hasValidatorBinding`](../../server/repositories/validator-bindings.js)
+
+For an unbound account, Validator settings request a connection and poll its status. The L1 binding route is `/api/validators/connect/complete`. It accepts the validator ID and ML-DSA public key. The separate `/api/validators/bind` route passes a Legacy proof. Research keys use `/api/research/keys`. [`src/features/research/ValidatorSettings.jsx#ValidatorSettings`](../../src/features/research/ValidatorSettings.jsx) · [`server/validator-connect-routes.js#handleValidatorConnectRoute`](../../server/validator-connect-routes.js) · [`server/repositories/validator-connect.js#finishValidatorConnect`](../../server/repositories/validator-connect.js) · [`server/validator-research-routes.js#handleValidatorResearchRoute`](../../server/validator-research-routes.js) · [`server/repositories/validator-bindings.js#bindValidator`](../../server/repositories/validator-bindings.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### Finance Hub and the index viewer
+The validator research worker checks access at five-minute intervals. On the first UTC day of the month it attempts monthly rewards when `TASKNODE_VALIDATOR_REWARDS_ENABLED=true`. [`server/validator-research-worker.js#startValidatorResearchWorker`](../../server/validator-research-worker.js)
 
-`src/features/research/FinanceHubView.jsx` embeds the research viewer. The
-shell mirrors frame navigation into the address bar and sends outside
-navigation back to the frame. `src/features/research/finance-hub-route.js`
-translates `#finance-hub/<model>/<tab>` to `#m=<model>&tab=<tab>`, defaulting
-to `summary`. The viewer home uses `#home`.
+Campaign Tracker is a terminal route at `/api/terminal/tasknode/campaign-tracker`. It records enrollment, grants, activity, tombstones and audit events. [`server/campaign-tracker-routes.js#handleCampaignTrackerRoute`](../../server/campaign-tracker-routes.js) · [`server/db/migrations/140_campaign_tracker.sql#campaign_tracker_enrollments`](../../server/db/migrations/140_campaign_tracker.sql) · [`server/db/migrations/140_campaign_tracker.sql#campaign_tracker_activity`](../../server/db/migrations/140_campaign_tracker.sql)
 
-The initial URL carries `embed=1` and the resolved theme. Bidirectional
-`postMessage` synchronization accepts reports only from the iframe window
-and matching origin. The viewer reports its route and theme. The parent uses
-`replaceState` for the hash and sends navigation or theme corrections back
-without reloading the bundle. The frame owns its browser history entries.
+## Validator uptime
 
-`server/index-viewer-routes.js` exposes `/api/index-viewer/catalog`, an
-index-specific unlock and `/api/index-viewer/exchange`. Migration 149
-separates indices, codes and tokens. A catalog listing alone does not grant
-access to the underlying data.
+Feed verification uses two of three ML-DSA-65 observers. The liveness policy uses a 30-day horizon and 9,500 basis points. Outside ramp-in and recovery, fewer than 25 scored days can preserve active Hub access while withholding reward eligibility. [`server/l1-uptime-feed.js#QUORUM_POLICY`](../../server/l1-uptime-feed.js) · [`server/l1-uptime-feed.js#verifyUptimeFeed`](../../server/l1-uptime-feed.js) · [`server/l1-uptime-feed.js#deriveRow`](../../server/l1-uptime-feed.js)
 
-Migration 153 adds `index_viewer_bundles`. Migration 159 splits out
-`index_viewer_bundle_files`. `server/validator-bundle-files.js` handles file
-access. An encrypted bundle still requires a valid grant and a readable
-publication.
+The shared setting `TASKNODE_L1_UPTIME_REWARDS_ENABLED=false` selects `l1-participation-v1` in place of the probe-based `l1-uptime-v1` calculation. [`fly.toml#TASKNODE_L1_UPTIME_REWARDS_ENABLED`](../../fly.toml) · [`server/l1-validator-identity.js#l1RewardEligibility`](../../server/l1-validator-identity.js) · [`server/l1-validator-uptime.js#l1UptimeEnabled`](../../server/l1-validator-uptime.js) · [`server/l1-validator-uptime.js#l1Uptime`](../../server/l1-validator-uptime.js)
 
-The frame entry point in `src/features/research/finance-hub-route.js` is
-`/api/research/bundles/ga-models/index.html`. Check that route and the
-requested file independently. A successful shell response can still leave the
-frame without a dataset.
-
-### Validator research
-
-`server/validator-research-routes.js` handles `/api/validators/challenge`,
-`/api/validators/bind` and `/api/research/keys`. Migration 152 defines
-bindings, challenges, reward grants, research API keys and
-`research_gateway_jobs`.
-
-The separate connect flow ends at `/api/validators/connect/complete`. Check
-binding evidence before interpreting an access row. Settings → API keys
-(`#settings/api-keys`) opens `ResearchKeySettings.jsx` for creation and
-revocation. The worker in `server/validator-research-worker.js` reconciles
-configured research jobs via the [shared research gateway](assistant-chat.md),
-refreshes validator access every five minutes and checks the separate
-monthly reward switch. It runs independently of Chat polling.
-
-`server/l1-uptime-feed.js` verifies the pinned observer keyset and
-reconstructs rows from signed claims. It requires two of three ML-DSA-65
-observers. This signature scheme differs from the wallet's ML-DSA-87 everyday
-key.
-
-The feed uses a 30-day horizon, at least 25 observed days and a 9,500 basis
-point threshold. A stale or indeterminate feed cannot justify new credit.
-Migrations 171 and 172 separate access from persisted feed state.
-
-### Campaign Tracker
-
-`server/campaign-tracker-routes.js` serves
-`/api/terminal/tasknode/campaign-tracker`. Enrollment, grants and recorded
-activity belong to migration 140. `server/repositories/campaign-tracker.js`
-also tracks tombstones and audit events. Participation alone does not imply an
-award.
-
-## v2 Quantum-Resistant Chain Status & Known Gaps
-
-LIVE covers the application surfaces. Fly declares a validator research worker
-but explicitly sets `TASKNODE_L1_UPTIME_REWARDS_ENABLED` to false. A verified
-`postfiat-testnet-1` observation is insufficient to claim a payout.
-
-Finance Hub publishing and validator observations depend on external services.
-The tests below cover local boundaries and fixtures. No fresh publication,
-live feed quorum or per-validator award is asserted.
+With `TASKNODE_L1_UPTIME_FEED_ENFORCED=true`, the signed feed determines credit eligibility. The grant path rechecks it in the transaction. An indeterminate decision, missing row or stale observation blocks new credit. [`server/l1-validator-access.js#l1UptimeFeedConfig`](../../server/l1-validator-access.js) · [`server/l1-validator-access.js#creditFromFeedRow`](../../server/l1-validator-access.js) · [`server/l1-validator-rewards.js#grantL1ValidatorReward`](../../server/l1-validator-rewards.js)
 
 ## Migrations & Verification tests
 
 ### Migrations
 
-- [`server/db/migrations/140_campaign_tracker.sql`](../../server/db/migrations/140_campaign_tracker.sql)
-- [`server/db/migrations/149_index_viewer.sql`](../../server/db/migrations/149_index_viewer.sql)
-- [`server/db/migrations/152_validator_research.sql`](../../server/db/migrations/152_validator_research.sql)
-- [`server/db/migrations/153_validator_bundles.sql`](../../server/db/migrations/153_validator_bundles.sql)
-- [`server/db/migrations/156_l1_validator_bindings.sql`](../../server/db/migrations/156_l1_validator_bindings.sql)
-- [`server/db/migrations/157_l1_validator_reward_grants.sql`](../../server/db/migrations/157_l1_validator_reward_grants.sql)
-- [`server/db/migrations/159_validator_bundle_files.sql`](../../server/db/migrations/159_validator_bundle_files.sql)
-- [`server/db/migrations/171_l1_validator_access.sql`](../../server/db/migrations/171_l1_validator_access.sql)
-- [`server/db/migrations/172_l1_uptime_feed_state.sql`](../../server/db/migrations/172_l1_uptime_feed_state.sql)
+- [`140_campaign_tracker.sql`](../../server/db/migrations/140_campaign_tracker.sql)
+- [`149_index_viewer.sql`](../../server/db/migrations/149_index_viewer.sql)
+- [`152_validator_research.sql`](../../server/db/migrations/152_validator_research.sql)
+- [`153_validator_bundles.sql`](../../server/db/migrations/153_validator_bundles.sql)
+- [`156_l1_validator_bindings.sql`](../../server/db/migrations/156_l1_validator_bindings.sql)
+- [`157_l1_validator_reward_grants.sql`](../../server/db/migrations/157_l1_validator_reward_grants.sql)
+- [`159_validator_bundle_files.sql`](../../server/db/migrations/159_validator_bundle_files.sql)
+- [`171_l1_validator_access.sql`](../../server/db/migrations/171_l1_validator_access.sql)
+- [`172_l1_uptime_feed_state.sql`](../../server/db/migrations/172_l1_uptime_feed_state.sql)
 
 ### Verification tests
 

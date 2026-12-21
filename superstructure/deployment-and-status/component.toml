@@ -7,7 +7,7 @@ core = true
 visibility = "community"
 owner = "@goodalexander"
 summary = "Build the web app, start role-specific workers and check schema, queue and service health. CI validates catalog references and tracked-file ownership."
-depends_on = ["postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing"]
+depends_on = ["http-security-and-rate-limits", "postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing"]
 tasks = []
 proof_not_applicable = "Deployment and readiness depend on infrastructure and runtime configuration tested operationally."
 
@@ -133,7 +133,6 @@ paths = [
   "server/background-worker-liveness.js",
   "server/background-workers.js",
   "server/db/migrations/055_user_observability_events.sql",
-  "server/db/migrations/112_api_rate_limit_buckets.sql",
   "server/process-hardening.js",
   "server/process-role.js",
   "server/production-guards.js",

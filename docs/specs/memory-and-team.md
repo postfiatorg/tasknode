@@ -1,101 +1,48 @@
 # Memory, Team & Help
 
+[LIVE · Task Node v2](../../superstructure/memory-and-team/component.toml)
+
 ## Where this lives in the app
 
-These are three independent destinations under More. Memory and Team use
-the signed-in account. Help is public.
-
-| Entry | Route | React surface |
-| --- | --- | --- |
-| More → Memory | `#memory` | `src/features/memory/MemoryView.jsx` |
-| More → Team with `collaboration.teamEnabled` | `#team` | `src/features/team/TeamView.jsx` |
-| More → Help or Profile menu → Help | `#help`, `#help/<slug>` or old `#docs/<slug>` | `src/features/docs/DocsView.jsx` |
-
-[LIVE · Task Node v2 · `582d97cd`](../../superstructure/memory-and-team/component.toml)
+`#memory` and `#team` are extensions. Team depends on `collaboration.teamEnabled`. `#help` defaults to System Status. [`src/extensions/builtins.jsx#builtInTaskNodeExtensions`](../../src/extensions/builtins.jsx) · [`src/features/docs/DocsView.jsx#DEFAULT_DOC`](../../src/features/docs/DocsView.jsx)
 
 ## What users can do
 
-**Memory** lets members search the Memory and Deep Memory tabs, expand or
-delete entries and refresh the Network Diagnostic Report. Recent Memory
-shows turn summaries. Turn Memory and Deep Memory workers build account
-history. The Jobs pgvector corpus supplies separate reference material for Chat.
+**Memory** shows the network diagnostic report. **Deep Memory** lists deep summaries and recent turn memory in separate sections with search and deletion controls. **Stress Zero** opens the journal and uses the shared Refresh button to reload it. [`src/features/memory/MemoryView.jsx#MemoryView`](../../src/features/memory/MemoryView.jsx)
 
-**Team** offers wallet-authorized invitations and directional, read-only
-task-history grants. A grant from Alice to Bob lets Bob view Alice’s permitted
-history. It grants no wallet, Context, Docs, Memory or Messages access.
-Reverse access requires its own grant. Revoke each direction independently.
+The journal reads the same `/api/stress-zero/sessions` history as [Chat](assistant-chat.md). [`src/features/chat/StressZeroTracker.jsx#StressZeroHistory`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#journal`](../../src/features/chat/StressZeroTracker.jsx)
 
-**Help** opens [System Status](deployment-and-status.md) by default and
-lets visitors search and browse the public Wiki. The Help loader follows
-`docs/public-help-manifest.json`. UUID links still open [Docs](documents-and-prompts.md).
+Sending a Team invitation requires an unlocked Legacy mnemonic. The browser resolves the recipient and signs the invitation. The shared task list checks a grant and looks up the subject’s linked Legacy wallet. Without that wallet the list returns 404. [`src/features/team/TeamView.jsx#TeamView`](../../src/features/team/TeamView.jsx) · [`server/collaboration-routes.js#handleCollaborationRoute`](../../server/collaboration-routes.js) · [`server/repositories/collaboration.js#teammateWalletAddress`](../../server/repositories/collaboration.js)
+
+Help searches the wiki and loads Markdown separately from `/api/system/status`. [`src/features/docs/DocsView.jsx#DocsView`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/DocsView.jsx#SystemStatusPage`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/docs-content.js#loadDocMarkdown`](../../src/features/docs/docs-content.js)
+
+The public Help check compares the browser’s Markdown imports with `docs/public-help-manifest.json` and rejects unlisted sources. [`scripts/public-help-boundary.mjs#allowlist`](../../scripts/public-help-boundary.mjs) · [`scripts/public-help-boundary.mjs#markdownImports`](../../scripts/public-help-boundary.mjs)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### Turn Memory, Deep Memory and retrieval
+Turn summaries, deep memory and reward memory have separate jobs. The diagnostic report uses `/api/memory/network-task-profile`. [`server/chat-memory-worker.js#processMemoryQueueOnce`](../../server/chat-memory-worker.js) · [`src/features/memory/MemoryView.jsx#loadNetworkProfile`](../../src/features/memory/MemoryView.jsx)
 
-`server/chat-memory-worker.js` summarizes turns and consolidates longer-lived
-memory. Migrations 004 and 005 distinguish `chat_memory_jobs`,
-`chat_memory_entries` and `chat_deep_memory_jobs`. Inspect the account view at
-`/api/memory`.
+Jobs retrieval uses a separate corpus. Chunk identity includes embedding model and dimensions. The vector column holds 1,536 dimensions. [`server/jobs-corpus.js#jobsCorpusChunkId`](../../server/jobs-corpus.js) · [`server/jobs-corpus.js#searchJobsCorpus`](../../server/jobs-corpus.js) · [`server/db/migrations/014_jobs_corpus_pgvector.sql#jobs_corpus_chunks`](../../server/db/migrations/014_jobs_corpus_pgvector.sql)
 
-Migration 108 adds `task_reward_memory_jobs`. A rewarded task can contribute
-memory after payment. Deleting a memory does not reverse the task reward. A
-routing profile at `/api/memory/network-task-profile` serves a separate
-allocation decision.
+## Team permissions
 
-`server/jobs-corpus.js` uses `jobs_corpus_sources` and `jobs_corpus_chunks`.
-Migration 014 defines 1,536-dimensional pgvector embeddings. Model and
-dimension belong to chunk identity. Fly selects the gateway embedding
-provider.
+Task history grants authorize a specific subject and viewer. Revoking one direction leaves the reverse grant independent. A task grant confers no document access, wallet control or account session. [`server/repositories/collaboration.js#requireTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#revokeTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#requireDocumentAccess`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#requestedGrantDirections`](../../server/repositories/collaboration.js)
 
-`src/features/memory/MemoryView.jsx` is registered by
-`src/extensions/builtins.jsx`. When diagnosing a stale reply, compare the
-current draft, memory entries and any cached briefing before attributing the
-answer to corpus search.
+Team reads `/api/team/context` and updates inclusion in personal context at `/api/team/context/preference`. The report source selects rewards for members whose history the viewer can read. [`src/features/team/TeamView.jsx#TeamView`](../../src/features/team/TeamView.jsx) · [`server/collaboration-routes.js#handleCollaborationRoute`](../../server/collaboration-routes.js) · [`server/repositories/team-context.js#buildTeamContextSourcePacket`](../../server/repositories/team-context.js)
 
-### Team permissions
-
-`/api/team/invites` starts an invitation.
-`server/repositories/collaboration.js` checks `task_history_grants` for the
-ordered pair of subject and viewer. A viewer can read the subject's permitted
-history. Reverse access needs another grant.
-
-The revoke action under `/api/team/grants/` invalidates that direction.
-Neither participant receives edit rights, wallet control, message keys or
-general Context access. Team context reports have separate preferences and
-jobs in migration 130.
-
-`TeamView.jsx` resolves the recipient, signs the requested directions and
-loads `/api/team` and `/api/team/context`. Migration 110 separates grants
-from document records. `server/team-context-worker.js` handles reports.
-
-### Public Help
-
-`DocsView.jsx` uses `docs-content.js` to load allowlisted Markdown on demand.
-`scripts/public-help-boundary.mjs` checks that public content against the
-manifest. The full architecture catalog includes internal pages outside Help.
-The status page reads `/api/system/status` separately from Markdown.
-
-## v2 Quantum-Resistant Chain Status & Known Gaps
-
-LIVE describes application services. Memory remains account data, the Jobs
-corpus requires matching embeddings and Team uses wallet-authorized grants.
-A history grant neither re-encrypts records for L1 nor transfers signing
-authority. An L1 account link alone does not demonstrate that the browser
-can satisfy every collaboration proof. A stale worker or missing vector
-index can leave retrieval incomplete even when Help loads successfully.
+The memory-profile group starts the Team Context queue worker when inference is configured and `TASKNODE_TEAM_CONTEXT_ENABLED` is not `false`. [`server/background-workers.js#startMemoryProfileWorkers`](../../server/background-workers.js) · [`server/team-context-worker.js#startTeamContextWorker`](../../server/team-context-worker.js) · [`server/team-context-worker.js#processTeamContextQueueOnce`](../../server/team-context-worker.js)
 
 ## Migrations & Verification tests
 
 ### Migrations
 
-- [`server/db/migrations/004_chat_memory.sql`](../../server/db/migrations/004_chat_memory.sql)
-- [`server/db/migrations/005_deep_chat_memory.sql`](../../server/db/migrations/005_deep_chat_memory.sql)
-- [`server/db/migrations/013_deep_memory_snapshots.sql`](../../server/db/migrations/013_deep_memory_snapshots.sql)
-- [`server/db/migrations/014_jobs_corpus_pgvector.sql`](../../server/db/migrations/014_jobs_corpus_pgvector.sql)
-- [`server/db/migrations/108_rewarded_task_memory.sql`](../../server/db/migrations/108_rewarded_task_memory.sql)
-- [`server/db/migrations/110_docs_team_collaboration.sql`](../../server/db/migrations/110_docs_team_collaboration.sql)
-- [`server/db/migrations/130_team_context_reports.sql`](../../server/db/migrations/130_team_context_reports.sql)
+- [`004_chat_memory.sql`](../../server/db/migrations/004_chat_memory.sql)
+- [`005_deep_chat_memory.sql`](../../server/db/migrations/005_deep_chat_memory.sql)
+- [`013_deep_memory_snapshots.sql`](../../server/db/migrations/013_deep_memory_snapshots.sql)
+- [`014_jobs_corpus_pgvector.sql`](../../server/db/migrations/014_jobs_corpus_pgvector.sql)
+- [`108_rewarded_task_memory.sql`](../../server/db/migrations/108_rewarded_task_memory.sql)
+- [`110_docs_team_collaboration.sql`](../../server/db/migrations/110_docs_team_collaboration.sql)
+- [`130_team_context_reports.sql`](../../server/db/migrations/130_team_context_reports.sql)
 
 ### Verification tests
 

@@ -1,139 +1,43 @@
 # Deposit & Withdraw (Solana & EVM Bridges)
 
+[CODE · Task Node v2](../../superstructure/solana-and-evm-bridges/component.toml)
+
 ## Where this lives in the app
 
-Open **Deposit & withdraw** inside the [L1 wallet](l1-wallet-and-fastpay.md).
-The direction and source are controls within the tab.
-
-| Entry | Route or destination | React surface under `src/features/wallet/l1/bridge/` |
-| --- | --- | --- |
-| Wallet → Deposit & withdraw | `#wallet` in L1 mode or `#l1-wallet` | `index.jsx` and `Withdraw.jsx` |
-| Deposit USDC → Solana / Ethereum | [Phantom](https://phantom.com/download) / [MetaMask](https://metamask.io/download/) | `SolanaDeposit.jsx` / Ethereum deposit in `index.jsx` |
-| Withdraw USDC | `https://explorer.solana.com/tx/<signature>` or `https://etherscan.io/tx/<hash>` | `SolanaWithdraw.jsx`, `SolanaPayout.jsx` and `EthereumWithdraw.jsx` |
-| Legacy Ethereum account funding | `#settings/billing` | [BillingSettings](ai-inference-and-billing.md) |
-
-[CODE · Task Node v2 · `582d97cd`](../../superstructure/solana-and-evm-bridges/component.toml)
+In the unlocked L1 wallet, Deposit & withdraw offers Solana and Ethereum deposits. The withdrawal pane offers Solana alongside Ethereum when readiness reports it enabled or when a saved Solana burn needs tracking. Bridge requests use `/api/l1/bridge`. [`src/features/wallet/l1/L1WalletView.jsx#VIEWS`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/l1/bridge/index.jsx#BridgeTab`](../../src/features/wallet/l1/bridge/index.jsx) · [`server/l1/bridge-routes.js#handleBridgeRoutes`](../../server/l1/bridge-routes.js) · [`src/features/wallet/l1/bridge/Withdraw.jsx#Withdraw`](../../src/features/wallet/l1/bridge/Withdraw.jsx) · [`src/features/wallet/l1/bridge/solana-offer.js#solanaOffered`](../../src/features/wallet/l1/bridge/solana-offer.js)
 
 ## What users can do
 
-For Solana, connect Phantom, check the proving window and deposit intent,
-sign a USDC deposit, then track the proof and PFUSDC credit. For Ethereum,
-connect MetaMask, choose an amount, approve USDC and deposit. Follow approval
-and deposit transactions on Etherscan.
+Phantom signs Solana deposits. The browser checks intent and transaction shape before forwarding. Ethereum deposit progress tracks MetaMask confirmation, proof and PFUSDC credit separately. [`src/features/wallet/l1/bridge/SolanaDeposit.jsx#SolanaDeposit`](../../src/features/wallet/l1/bridge/SolanaDeposit.jsx) · [`src/features/wallet/l1/bridge/solana-session.js#sendDeposit`](../../src/features/wallet/l1/bridge/solana-session.js) · [`src/features/wallet/l1/bridge/solana-shape.js#checkDepositShape`](../../src/features/wallet/l1/bridge/solana-shape.js) · [`src/features/wallet/l1/bridge/index.jsx#Track`](../../src/features/wallet/l1/bridge/index.jsx) · [`src/features/wallet/l1/bridge/index.jsx#BridgeSession`](../../src/features/wallet/l1/bridge/index.jsx)
 
-Withdrawals require a destination, readiness checks, an L1 burn and a
-separate payout. Keep the existing job reference if confirmation is delayed.
-Legacy Ethereum deposits for usage credit have a separate account ledger.
+Withdrawals have separate burn and payout steps. The Solana UI checks the recipient and tracks a payout job. The Ethereum view tracks withdrawal by burn ID. [`src/features/wallet/l1/bridge/solana-withdrawal.js#checkRecipient`](../../src/features/wallet/l1/bridge/solana-withdrawal.js) · [`src/features/wallet/l1/bridge/solana-withdrawal.js#submitBurn`](../../src/features/wallet/l1/bridge/solana-withdrawal.js) · [`src/features/wallet/l1/bridge/solana-withdrawal.js#payoutJob`](../../src/features/wallet/l1/bridge/solana-withdrawal.js) · [`src/features/wallet/l1/bridge/EthereumWithdraw.jsx#EthereumWithdraw`](../../src/features/wallet/l1/bridge/EthereumWithdraw.jsx)
+
+Before a Solana burn, the browser requires a positive wallet lookup for the exact recipient. A failed recipient RPC lookup returns 503 and blocks the burn. [`server/l1/withdrawal-routes.js#recipientAnswer`](../../server/l1/withdrawal-routes.js) · [`server/l1/withdrawal-routes.js#handleWithdrawal`](../../server/l1/withdrawal-routes.js) · [`src/features/wallet/l1/bridge/solana-withdrawal.js#checkRecipient`](../../src/features/wallet/l1/bridge/solana-withdrawal.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### Routing and readiness
+### Solana
 
-`server/l1/bridge-routes.js` dispatches the wallet's `/api/l1/bridge`
-requests. The default upstream prefix is `/api/bridge`. Keep the signed-in
-account boundary distinct from the service credential used by the relay.
+The testnet-1 binding pins the Solana program, custody and USDC mint. The vault builds the deposit. The bridge exposes readiness, send, recovery and status operations. [`shared/solana-testnet.js#SOLANA_TESTNET`](../../shared/solana-testnet.js) · [`server/l1/solana-vault.js#buildVaultDeposit`](../../server/l1/solana-vault.js) · [`server/l1/solana-bridge.js#handleSolana`](../../server/l1/solana-bridge.js)
 
-`server/l1/solana-bridge.js` handles the Solana suffixes for readiness,
-intent, send, recovery, jobs and release. Readiness must agree with the
-configured vault, mint and verifier. A cached page cannot guarantee the relay
-is still accepting transfers.
+The proving window parser accepts a same-day UTC interval. Direct Solana payout service readiness caches positive replies unless `L1_SOLANA_READINESS_FRESH_MS=0`. Wallet proxy, relay forwarding and Ethereum requests skip this cache. [`server/l1/proving-window.js#parseProvingWindow`](../../server/l1/proving-window.js) · [`server/l1/withdrawal-routes.js#solanaReadiness`](../../server/l1/withdrawal-routes.js) · [`server/l1/withdrawal-routes.js#handleWithdrawal`](../../server/l1/withdrawal-routes.js)
 
-`server/l1/proving-window.js` parses `L1_PROVING_WINDOW_UTC` as a same-day UTC
-interval. Empty, reversed, overnight or malformed intervals do not announce a
-window. Missing window metadata is insufficient to infer the prover is
-running.
+The web handler checks the linked wallet and burn ownership before claiming a Solana payout. Migration 188 stores claims and account limits. The trusted relay claims each burn separately. A repeated claim switches to status lookup. [`server/l1/withdrawal-routes.js#burnOwnedBy`](../../server/l1/withdrawal-routes.js) · [`server/l1/withdrawal-routes.js#handleWithdrawal`](../../server/l1/withdrawal-routes.js) · [`server/db/migrations/188_solana_withdrawals.sql#solana_withdrawal_claims`](../../server/db/migrations/188_solana_withdrawals.sql) · [`server/db/migrations/188_solana_withdrawals.sql#solana_withdrawal_limits`](../../server/db/migrations/188_solana_withdrawals.sql) · [`server/l1/withdrawal-store.js#withdrawalStore`](../../server/l1/withdrawal-store.js)
 
-The Solana deposit and both withdrawal readiness responses can include server
-time and window data. `src/features/wallet/l1/bridge/use-proving-window.js`
-drives the browser display. Eligibility depends on service state as well as
-time.
+Keep `L1_SOLANA_CLAIM_DIR` private and persistent across relay restarts and releases. The relay needs an accessible absolute directory and creates exclusive mode-0600 claim files. Never clear claims to retry a payment. If payout is uncertain, track the original burn ID. Do not burn again. [`server/l1/withdrawal-store.js#checkRelayDirectory`](../../server/l1/withdrawal-store.js) · [`server/l1/withdrawal-store.js#claimRelayBurn`](../../server/l1/withdrawal-store.js) · [`server/l1/withdrawal-routes.js#handleWithdrawal`](../../server/l1/withdrawal-routes.js) · [`src/features/wallet/l1/bridge/solana-withdrawal.js#PAUSES`](../../src/features/wallet/l1/bridge/solana-withdrawal.js)
 
-### From intent to credit
+On the hop talking directly to the service, enabling both `L1_SOLANA_WITHDRAWALS_ENABLED` and `L1_SOLANA_WALLET_PROXY` selects the wallet proxy. It uses the burn ID as its idempotency key. Wallet Activity labels matching Solana credits and withdrawal burns in PFUSDC. [`server/l1/withdrawal-routes.js#handleWithdrawal`](../../server/l1/withdrawal-routes.js) · [`server/l1/solana-proxy.js#walletWithdrawal`](../../server/l1/solana-proxy.js) · [`src/features/wallet/l1/activity-model.js#activityPage`](../../src/features/wallet/l1/activity-model.js)
 
-`src/features/wallet/l1/bridge/SolanaDeposit.jsx` selects the Phantom Solana
-provider. The browser signing path here is Phantom-only.
-`server/l1/solana-vault.js` constructs the classic SPL Token deposit using the
-vault program and derived addresses.
+## Ethereum usage credit
 
-`src/features/wallet/l1/bridge/solana-shape.js` checks the transaction against
-expected deposit parameters. `src/features/wallet/l1/bridge/solana-session.js`
-checks intent before opening Phantom and checks the signed reply before
-forwarding bytes. The web gateway also decodes the intent and signed bytes.
-This Solana route requires the exact testnet-1 chain, program, mint, binding,
-derived custody and 32-byte recipient. Unknown chains are refused.
-
-A durable nonce lease belongs to the signed-in holder. Refusal before signing
-releases it. A signature can outlive a brief readiness interval, so the
-service checks that deposits remain open before broadcasting and during
-retries.
-
-A recorded Solana transaction is only the source leg. Follow the job and
-reconcile the proof transaction on L1. Recovery should recover the existing
-signature and job without requesting another Phantom signature.
-
-### Burn and payout
-
-`server/l1/withdrawal-routes.js` handles `/api/l1/bridge/solana/withdrawals`
-and the separate EVM withdrawal family. The service classifies the Solana
-recipient before burn construction. A failed lookup cannot authorize the
-address.
-
-The holder signs the burn. Registration checks accepted burn evidence against
-the wallet at the session boundary. The payout job has its own status. An
-accepted burn alone cannot establish a Solana transfer.
-
-Migration 188 stores rolling account limits and a permanent claim per Solana
-burn. The authenticated relay requires a private, writable, persistent
-`L1_SOLANA_CLAIM_DIR` shared by its processes across releases. Each hop claims
-before sending a POST. Even after a timeout, repeated requests read job
-status. If a claim exists without a job, reconcile the burn with the payout
-worker and the on-chain marker. Never clear claims to retry a payment.
-
-With `L1_SOLANA_WALLET_PROXY=true`, configure `L1_BRIDGE_PROXY_URL` as an
-HTTP(S) origin, a wallet proxy credential and an explicit bridge or wallet
-Origin. The proxy receives the burn ID as the idempotency key. It derives
-payment details from the accepted burn.
-
-The application may display a recent ready response during refresh. Chain
-reserve checks, a working prover, the vault program-derived address and payout
-service remain prerequisites. Do not repeat a burn to resolve an unknown
-payout.
-
-`server/l1/release-config.js` checks `L1_SOLANA_WITHDRAWALS_ENABLED` and the
-service origin on the host talking to the payout worker. The public Fly
-configuration alone cannot establish the state of that host.
-
-### Legacy Ethereum top-ups
-
-`/api/usage/top-up/start` and `/api/usage/top-up/sync` reach account funding
-logic. Migration 117 stores `ethereum_deposit_accounts` and
-`ethereum_deposit_allocator`. `server/ethereum-deposits.js` distinguishes
-pending balances from balances eligible for credit.
-
-The separate EVM bridge adapter accepts the ethereum-mainnet-usdc-v1 route for
-source chain 1, checks deposit transaction identity and forwards jobs to the
-proxy. `src/features/wallet/l1/bridge/EthereumWithdraw.jsx` reads withdrawal
-readiness and follows a burn by ID.
-
-The verifier compares observed and previously credited amounts. An inference
-credit in Task Node does not represent minted PFUSDC or a completed
-cross-chain withdrawal.
-
-## v2 Quantum-Resistant Chain Status & Known Gaps
-
-CODE describes the bridge integration for `postfiat-testnet-1`. Deposit
-proving is gated. Treat withdrawals as blocked pending chain, prover and PDA
-readiness. The legacy top-up verifier has a separate deployment dependency on
-Ethereum RPC.
-
-The fixtures cover shape checks, route selection and refusal. No live deposit,
-proof, burn or destination payout is established by this revision alone.
+Ethereum usage top-ups reconcile account deposits and previously credited amounts separately from the bridge’s PFUSDC credit. [`server/ethereum-deposits.js#syncEthereumTopUpAccount`](../../server/ethereum-deposits.js) · [`server/db/migrations/117_ethereum_deposit_accounts.sql#ethereum_deposit_accounts`](../../server/db/migrations/117_ethereum_deposit_accounts.sql) · [`src/features/wallet/l1/bridge/index.jsx#Track`](../../src/features/wallet/l1/bridge/index.jsx)
 
 ## Migrations & Verification tests
 
 ### Migrations
 
-- [`server/db/migrations/117_ethereum_deposit_accounts.sql`](../../server/db/migrations/117_ethereum_deposit_accounts.sql)
+- [`117_ethereum_deposit_accounts.sql`](../../server/db/migrations/117_ethereum_deposit_accounts.sql)
+- [`188_solana_withdrawals.sql`](../../server/db/migrations/188_solana_withdrawals.sql)
 
 ### Verification tests
 

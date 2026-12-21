@@ -7,7 +7,7 @@ core = false
 visibility = "community"
 owner = "@goodalexander"
 summary = "Edit and restore the account Context Doc, review Refine proposals and researched rewrites, and publish a sealed copy."
-depends_on = ["messages-and-pq-protocol", "postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing", "postfiatl1v2:message-protocol"]
+depends_on = ["semantic-classifier-and-prompt-registry", "messages-and-pq-protocol", "postgres-and-runtime-store", "chain-replay-and-indexers", "accounts-and-auth", "ai-inference-and-billing", "postfiatl1v2:message-protocol"]
 tasks = []
 
 [spec]
@@ -113,4 +113,8 @@ kind = "test"
 
 [[verification]]
 path = "scripts/context-rewrite-sample-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "src/features/wallet/l1/lib/context-publish.test.mjs"
 kind = "test"

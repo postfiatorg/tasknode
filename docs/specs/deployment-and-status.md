@@ -1,128 +1,42 @@
-# Fly Deployment & System Status
+# Deployment & System Status
+
+[LIVE · Task Node v2](../../superstructure/deployment-and-status/component.toml)
 
 ## Where this lives in the app
 
-System Status is the default Help page. The app does not register a standalone
-`/status` page or `#status` view at this revision.
-
-| Entry | Route or destination | Renderer |
-| --- | --- | --- |
-| More → Help or Profile → Help → System Status | `#help` or `#help/system-status-home` | `SystemStatusPage` in `src/features/docs/DocsView.jsx` |
-| Dashboard refresh | `/api/system/status` | `server/system-status.js` |
-| Web and startup checks | `/health`, `/api/health` and `/api/readiness` | Server JSON |
-| Fly public origin | [Task Node](https://tasknode.postfiat.org/#help/system-status-home) | Configured app shell |
-
-[LIVE · Task Node v2 · `582d97cd`](../../superstructure/deployment-and-status/component.toml)
+Help defaults to System Status at `#help/system-status-home`. Refresh reads `/api/system/status`. [`src/features/docs/DocsView.jsx#DEFAULT_DOC`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/DocsView.jsx#SystemStatusPage`](../../src/features/docs/DocsView.jsx)
 
 ## What users can do
 
-Refresh System Status, inspect timestamps, database state, individual worker
-observations and links to relevant Help pages. Operators can compare these
-with the build ID, startup readiness and process logs. A successful web
-probe alone cannot establish that an asynchronous job finished.
-
-Fly separates the web process from nine worker groups. CI checks source and
-catalog consistency. A runtime observation must identify the deployed build.
+Public responses contain overall health, generation time, database flags and aggregate counts. Operators can receive detailed worker and cost data. Snapshots reuse a promise for up to 15 seconds. [`server/system-status.js#publicHealth`](../../server/system-status.js) · [`server/system-status.js#handleSystemStatusRoute`](../../server/system-status.js) · [`server/system-status.js#systemStatusSnapshot`](../../server/system-status.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### Build and release
+### Web and workers
 
-`Dockerfile` uses a pinned Node Alpine base, installs dependencies, builds the
-app and calls `scripts/build-runtime-tree.mjs`. Web and worker trees have
-different entry points and production dependencies. A combined image is also
-defined.
+The Dockerfile defines separate web and worker targets. The checked-in build selects no target, so it uses the final combined `runtime` stage. The release command runs migrations. The web service sets port 8080 and a minimum of two machines. [`Dockerfile#web-runtime`](../../Dockerfile) · [`Dockerfile#worker-runtime`](../../Dockerfile) · [`fly.toml#release_command`](../../fly.toml) · [`fly.toml#internal_port`](../../fly.toml) · [`fly.toml#min_machines_running`](../../fly.toml) · [`Dockerfile#runtime`](../../Dockerfile) · [`fly.toml#dockerfile`](../../fly.toml)
 
-`fly.toml` names tasknodeofficial-dev in iad. The release command runs
-`scripts/migrate-db.mjs` before replacement processes use the schema. A failed
-migration blocks that release. The manifest alone does not identify the
-deployed commit.
+The nine split worker roles are pftl, taskgen, task-review, context-rewrite, hive, memory-profile, airdrop, nft-renderer and validator-research. [`fly.toml#processes`](../../fly.toml) · [`server/background-workers.js#startBackgroundWorkers`](../../server/background-workers.js)
 
-The app group runs `server/index.js` with the web role. Fly sends HTTPS
-traffic to internal port 8080 and probes `/health`. The minimum running
-setting is two. Only the app group mounts the data volume at `/data`.
+The configuration sets a 45-second kill timeout. Release, web and worker commands other than `worker-nft-renderer` use `env -u` to remove both profile NFT credentials. [`fly.toml#kill_timeout`](../../fly.toml) · [`fly.toml#release_command`](../../fly.toml) · [`fly.toml#processes`](../../fly.toml)
 
-The process commands remove portrait art credentials from web, migration and
-unrelated worker environments. The renderer is the designated image-generation
-process. Keep service secrets out of dashboard output.
+`/health` and `/api/health` can return 200 while the database is waiting. API startup gating runs separately. `/api/readiness` invokes the readiness check. [`server/index.js#server`](../../server/index.js) · [`server/index.js#routeApi`](../../server/index.js)
 
-### Worker assignment
+### Catalog checks
 
-`server/worker-entry.js` rejects roles that would start HTTP or omit
-background work. It installs shutdown handling, waits for the database, starts
-its group and checks liveness. `server/background-workers.js` defines nine
-split groups.
+The component-manifests CI job checks out full history, runs the checker and ownership suites, then runs `scripts/check-superstructure` without `--strict`. A passing job does not certify independent assurance. [`.github/workflows/ci.yml#component-manifests`](../../.github/workflows/ci.yml) · [`scripts/component_ownership.py#ownership_errors`](../../scripts/component_ownership.py) · [`scripts/check-superstructure#evaluate_component_assurance`](../../scripts/check-superstructure)
 
-The pftl group starts IPFS replication and cache watcher, sync, archive,
-reducer and retention work. Taskgen handles personal and network generation.
-Task-review handles review and reinstatement. Context-rewrite processes
-document jobs.
+## Chain worker configuration
 
-Hive starts group chat, secretaries, reports, Vast governance and Board
-Manager narration. Memory-profile handles retention, memory, Team context,
-public snapshots and recommended connections.
-
-Airdrop starts daily scoring and profile NFT awards. The nft-renderer and
-validator-research groups run separately. Starting a group can still leave an
-individual feature disabled by configuration.
-
-`server/process-hardening.js` provides shutdown hooks. Fly sets a 45-second
-kill timeout. A process exit cannot establish that every external call
-completed. Recover from durable claims and receipts on restart.
-
-### Health, readiness and observability
-
-`/health` and `/api/health` return service information including uptime, build
-ID and database state. They can return 200 with the database waiting. Check
-the body before relying on a web probe.
-
-`/api/readiness` exposes the readiness result. Startup waits for schema
-verification and legacy authority migration. Migration 116 records runtime
-state migrations. Realtime listener startup has its own failure log.
-
-`server/system-status.js` serves `/api/system/status`. It caches snapshots and
-combines pricing, PFTL, task worker and auxiliary observations. Failed
-subsidiary reads can produce unknown status. Inspect timestamps and queue age
-separately.
-
-`/api/user-observability/event` feeds user observations. Migration 055 creates
-`user_observability_events`. Migration 112 defines `api_rate_limit_buckets`.
-Neither table is a settlement ledger.
-
-The browser loads status through `src/features/docs/DocsView.jsx`.
-`server/system-status-pftl.js` and `server/system-status-task-workers.js`
-report different pipelines. Compare their last useful work with the expected
-cadence before diagnosing an idle queue.
-
-### CI and SuperStructure ownership
-
-The component-manifests job in `.github/workflows/ci.yml` checks out full
-history and runs both Python suites and `scripts/check-superstructure`. The
-ownership module enumerates the Git index. Stage files before checking local
-additions.
-
-CI leaves strict assurance gating off. Invalid manifests, missing paths and
-ownership errors still fail. An empty audit marker records no review. A green
-structural check cannot stand in for an independent assessment.
-
-## v2 Quantum-Resistant Chain Status & Known Gaps
-
-LIVE reflects the configured Fly topology and L1 integration. Fly enables
-`postfiat-testnet-1` support and retains PFTL workers. It explicitly disables
-L1 uptime rewards. External relay and prover readiness require independent
-observations.
-
-No deployment or production machine inventory was performed here. Compare
-actual release identity, worker heartbeats and end-to-end route results before
-declaring an operational rollout complete.
+Shared settings enable PFTL cache work for `worker-pftl`. Setting `TASKNODE_L1_UPTIME_REWARDS_ENABLED=false` selects participation for the base L1 eligibility calculation. The [validator worker](finance-hub-and-research.md) checks a separate monthly reward switch. [`fly.toml#PFTL_CACHE_WORKER_ENABLED`](../../fly.toml) · [`fly.toml#TASKNODE_L1_UPTIME_REWARDS_ENABLED`](../../fly.toml) · [`server/background-workers.js#startBackgroundWorkers`](../../server/background-workers.js) · [`server/l1-validator-identity.js#l1RewardEligibility`](../../server/l1-validator-identity.js) · [`server/l1-validator-uptime.js#l1UptimeEnabled`](../../server/l1-validator-uptime.js) · [`server/validator-research-worker.js#startValidatorResearchWorker`](../../server/validator-research-worker.js)
 
 ## Migrations & Verification tests
 
 ### Migrations
 
-- [`server/db/migrations/055_user_observability_events.sql`](../../server/db/migrations/055_user_observability_events.sql)
-- [`server/db/migrations/112_api_rate_limit_buckets.sql`](../../server/db/migrations/112_api_rate_limit_buckets.sql)
-- [`server/db/migrations/116_runtime_state_migrations.sql`](../../server/db/migrations/116_runtime_state_migrations.sql)
+- [`055_user_observability_events.sql`](../../server/db/migrations/055_user_observability_events.sql)
+- [`112_api_rate_limit_buckets.sql`](../../server/db/migrations/112_api_rate_limit_buckets.sql)
+- [`116_runtime_state_migrations.sql`](../../server/db/migrations/116_runtime_state_migrations.sql)
 
 ### Verification tests
 

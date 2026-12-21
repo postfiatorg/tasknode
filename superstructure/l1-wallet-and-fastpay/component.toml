@@ -37,11 +37,11 @@ path = "docs/wiki/architecture/encryption.md"
 
 [code]
 paths = [
+  "contracts/l1-client.md",
   "docs/specs/l1-wallet-and-fastpay.md",
   "docs/specs/l1-gateway-wallet-latency-v1.md",
   "docs/wiki/surfaces/wallet.md",
   "scripts/l1-derive-master-seed.py",
-  "scripts/realtime-wallet-events-smoke.mjs",
   "scripts/wallet-account-isolation-audit.mjs",
   "scripts/wallet-balance-smoke.mjs",
   "scripts/wallet-initiation-durable-account.test.mjs",
@@ -154,3 +154,11 @@ url = "https://postfiat.org/blog/sub-second-post-quantum-fastpay-x402/"
 
 [[posts]]
 url = "https://postfiat.org/guides/fastpay/"
+
+[[verification]]
+path = "src/features/wallet/l1/lib/fastpay-finality.test.mjs"
+kind = "test"
+
+[[verification]]
+path = "src/features/wallet/l1/lib/fastpay-send.test.mjs"
+kind = "test"

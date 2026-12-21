@@ -157,3 +157,7 @@ kind = "test"
 [[verification]]
 path = "scripts/pftl-cache-reducer-replay-smoke.mjs"
 kind = "test"
+
+[[verification]]
+path = "server/l1/gateway-latency.test.mjs"
+kind = "test"

@@ -1,84 +1,38 @@
 # Leaderboard & Directory
 
+[HYBRID · Task Node v2](../../superstructure/leaderboard-and-directory/component.toml)
+
 ## Where this lives in the app
 
-Two navigation paths open the same operator ranking. The public blacklist has
-its own route.
-
-| Entry | Route | React surface |
-| --- | --- | --- |
-| L1 sidebar → Leaderboard or Profile menu → Directory | `#directory` | `src/features/directory/DirectoryView.jsx` |
-| Discoverable member | `#profile?account=<id>` | [MemberProfileView](profile-and-nfts.md) |
-| Link validator | `#settings/validator` | `ValidatorSettings.jsx` |
-| Profile menu → Blacklist | `#blacklist` | `BlacklistView.jsx` and authorized `ReinstatementOverrides.jsx` |
-| Signed-in account with an active restriction | Shell card on the current view | `src/features/tasks/ReinstatementCard.jsx` |
-
-[HYBRID · Task Node v2 · `582d97cd`](../../superstructure/leaderboard-and-directory/component.toml)
+`#directory` shows ranked operators. `#blacklist` opens restrictions. The shell can also display an account reinstatement card. [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx) · [`src/features/directory/BlacklistView.jsx#BlacklistView`](../../src/features/directory/BlacklistView.jsx)
 
 ## What users can do
 
-Find a public operator by handle or display name, filter to accounts with
-validator bindings, refresh results and sort by a metric. Sorting by another
-column preserves the composite rank. Only rows with discoverable profiles
-open a member page. The default formula is
+Both views offer validator filtering and sortable column headers. L1 adds Find operator (handle or display name), a sort menu and Link validator. Sorting keeps the composite rank. Rows link to profiles when `hasPublicProfile` is true. [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx) · [`src/features/directory/DirectoryView.jsx#sortOperators`](../../src/features/directory/DirectoryView.jsx) · [`src/features/directory/DirectoryView.jsx#OperatorRow`](../../src/features/directory/DirectoryView.jsx)
 
-**Score = 3 × network tasks + personal tasks + PFT earned / 25,000 + alignment.**
-
-Alignment averages scored days over a default 30-day window. Missing alignment
-displays as a dash and contributes zero. Weights are configurable on the server.
-The UI displays the default formula. Rewarded work and current wallet balance
-measure different things.
-
-Blacklist shows the handle, reason, flagged task count, flagged PFT and
-date. Ordinary network assignments and rewards pause. After 24 hours a
-member can work on an unpaid reinstatement task and submit evidence through
-the account card. Authorized operators can request an override with a reason,
-approve it or withdraw their approval.
+The default score is **3 × network tasks + personal tasks + earned PFT / 25,000 + alignment**. The server can override the weights. Missing alignment contributes zero. The alignment window defaults to 30 days. [`server/repositories/directory-leaderboard.js#directoryLeaderboardScore`](../../server/repositories/directory-leaderboard.js) · [`server/repositories/directory-leaderboard.js#DIRECTORY_LEADERBOARD_RANK_FORMULA`](../../server/repositories/directory-leaderboard.js) · [`server/repositories/alignment-score.js#ALIGNMENT_WINDOW_DAYS`](../../server/repositories/alignment-score.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### Ranking data
+Ranking groups rewarded projections by account and joins alignment. Qualifying projections exclude fixtures and require a positive reward, events, a transaction hash and a CID. The browser displays the default weights. [`server/repositories/directory-leaderboard.js#queryDirectoryLeaderboardRows`](../../server/repositories/directory-leaderboard.js) · [`server/repositories/task-projection-integrity.js#canonicalRewardedTaskProjectionSql`](../../server/repositories/task-projection-integrity.js) · [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx)
 
-`server/directory-routes.js` serves `/api/directory/leaderboard` and
-`/api/directory/rewarded-tasks`. The corresponding repositories read ranked
-activity and rewarded work. Neither response is a live wallet balance.
+A new blacklist entry sets reinstatement eligibility 24 hours after creation. The worker offers an unpaid task to eligible waiting cases. Members can submit evidence. [`server/db/migrations/164_blacklist_reinstatement.sql#reinstatement_cases`](../../server/db/migrations/164_blacklist_reinstatement.sql) · [`server/reinstatement.js#issue`](../../server/reinstatement.js) · [`server/reinstatement.js#contributorAction`](../../server/reinstatement.js)
 
-`server/repositories/directory-leaderboard.js` groups rewarded task projections
-by account. `canonicalRewardedTaskProjectionSql` excludes fixtures and requires
-a positive reward, events, a transaction hash and a CID. The query joins
-alignment and the latest available profile information. The public ranking
-can outlive a profile edit while its cached document refreshes.
+Account cases use `/api/me/reinstatement`. Operator overrides require three approvals and exclude self-override. [`server/reinstatement-routes.js#handleReinstatementRoute`](../../server/reinstatement-routes.js) · [`server/reinstatement-routes.js#overrideAction`](../../server/reinstatement-routes.js)
 
-### Reinstatement
+## Network scope
 
-`src/features/directory/BlacklistView.jsx` reads `/api/directory/blacklist`.
-Operator actions use `/api/operator/blacklist` through
-`server/reinstatement-routes.js`. The member follows a case at
-`/api/me/reinstatement`. Viewing the list grants no override authority.
-
-`server/reinstatement.js` handles case progression. Migration 164 records
-reinstatement state. The task review and accountability paths enforce the
-pause. A public reason code alone cannot confirm restoration.
-
-## v2 Quantum-Resistant Chain Status & Known Gaps
-
-HYBRID describes the underlying task and profile evidence. Chain scoping at
-`582d97cd` is effectively **all** qualifying rows. `DirectoryView.jsx` gets
-`isL1` for layout and formatting but fetches `/api/directory/leaderboard`
-without a chain parameter. The handler passes the viewer account and the
-ranking SQL groups by account without a chain predicate. There is no
-`l1` / `legacy` / `all` selector or separate chain ranking in this path.
-Use the original task and receipt for chain-specific attribution.
+The browser fetches `/api/directory/leaderboard` without a chain parameter. The query aggregates qualifying work across networks. [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx) · [`server/directory-routes.js#handleDirectoryRoute`](../../server/directory-routes.js) · [`server/repositories/directory-leaderboard.js#queryDirectoryLeaderboardRows`](../../server/repositories/directory-leaderboard.js)
 
 ## Migrations & Verification tests
 
 ### Migrations
 
-- [`server/db/migrations/006_task_projections.sql`](../../server/db/migrations/006_task_projections.sql)
-- [`server/db/migrations/019_profile_daily_airdrop.sql`](../../server/db/migrations/019_profile_daily_airdrop.sql)
-- [`server/db/migrations/021_profile_public_snapshots.sql`](../../server/db/migrations/021_profile_public_snapshots.sql)
-- [`server/db/migrations/053_recommended_connections.sql`](../../server/db/migrations/053_recommended_connections.sql)
-- [`server/db/migrations/164_blacklist_reinstatement.sql`](../../server/db/migrations/164_blacklist_reinstatement.sql)
+- [`006_task_projections.sql`](../../server/db/migrations/006_task_projections.sql)
+- [`019_profile_daily_airdrop.sql`](../../server/db/migrations/019_profile_daily_airdrop.sql)
+- [`021_profile_public_snapshots.sql`](../../server/db/migrations/021_profile_public_snapshots.sql)
+- [`053_recommended_connections.sql`](../../server/db/migrations/053_recommended_connections.sql)
+- [`164_blacklist_reinstatement.sql`](../../server/db/migrations/164_blacklist_reinstatement.sql)
 
 ### Verification tests
 

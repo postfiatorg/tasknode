@@ -1,0 +1,45 @@
+id = "app-shell-and-router"
+layer = "app-surfaces"
+stage = "live"
+title = "App Shell & Router"
+kind = "module"
+core = false
+visibility = "community"
+owner = "@postfiatorg"
+summary = "Mount the app, resolve hash routes and coordinate navigation, session loading and wallet refreshes."
+depends_on = ["extensions-registry", "appearance", "realtime-and-app-state", "accounts-and-auth"]
+tasks = []
+
+[spec]
+path = "docs/specs/app-shell-and-router.md"
+
+[assurance]
+required = []
+
+[code]
+paths = [
+  "docs/specs/app-shell-and-router.md",
+  "index.html",
+  "scripts/route-smoke.mjs",
+  "src/api.js",
+  "src/app/App.jsx",
+  "src/app/HoodIcon.jsx",
+  "src/app/app-shell-shared.jsx",
+  "src/app/legacy-wallet-polling.test.mjs",
+  "src/features/shell",
+  "src/formatters.js",
+  "src/main.jsx",
+  "src/styles-responsive.css",
+  "src/styles-settings.css",
+  "src/styles-shell.css",
+  "src/styles-workspace.css",
+  "src/styles.css",
+]
+
+[[verification]]
+path = "src/app/legacy-wallet-polling.test.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/route-smoke.mjs"
+kind = "test"
