@@ -14,7 +14,7 @@ The nine modalities are Brainstorm, Motivation, Five Mirrors, I Ching, ODV (`odv
 
 The composer offers attachments, Context Refine and Rewrite, Decisions, Deep Research and task requests. The upload policy allows four files of up to 4 MiB each. [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx) · [`shared/chat-attachment-policy.js#CHAT_ATTACHMENT_MAX_COUNT`](../../shared/chat-attachment-policy.js) · [`shared/chat-attachment-policy.js#CHAT_ATTACHMENT_MAX_FILE_BYTES`](../../shared/chat-attachment-policy.js)
 
-Decisions takes a tier and optional context. Deep Research takes a question and optional spending limit. Each has its own job endpoint and polling hook. [`src/features/chat/decisions-client.js#createDecisionJob`](../../src/features/chat/decisions-client.js) · [`src/features/chat/deep-research-client.js#createDeepResearchJob`](../../src/features/chat/deep-research-client.js) · [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx)
+Decisions and Deep Research have separate availability checks. Decisions takes a tier and optional context. Deep Research takes a question and optional spending limit. Each has its own job endpoint and polling hook. [`src/features/chat/decisions-client.js#createDecisionJob`](../../src/features/chat/decisions-client.js) · [`src/features/chat/deep-research-client.js#createDeepResearchJob`](../../src/features/chat/deep-research-client.js) · [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx)
 
 ## How it fits together (data layer, APIs & dependencies)
 

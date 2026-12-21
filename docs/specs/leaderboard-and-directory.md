@@ -14,7 +14,7 @@ The default score is **3 × network tasks + personal tasks + earned PFT / 25,000
 
 ## How it fits together (data layer, APIs & dependencies)
 
-The ranking query groups rewarded projections by account and joins alignment. The browser displays the default weights. [`server/repositories/directory-leaderboard.js#queryDirectoryLeaderboardRows`](../../server/repositories/directory-leaderboard.js) · [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx)
+Ranking groups rewarded projections by account and joins alignment. Qualifying projections exclude fixtures and require a positive reward, events, a transaction hash and a CID. The browser displays the default weights. [`server/repositories/directory-leaderboard.js#queryDirectoryLeaderboardRows`](../../server/repositories/directory-leaderboard.js) · [`server/repositories/task-projection-integrity.js#canonicalRewardedTaskProjectionSql`](../../server/repositories/task-projection-integrity.js) · [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx)
 
 A new blacklist entry sets reinstatement eligibility 24 hours after creation. The worker offers an unpaid task to eligible waiting cases. Members can submit evidence. [`server/db/migrations/164_blacklist_reinstatement.sql#reinstatement_cases`](../../server/db/migrations/164_blacklist_reinstatement.sql) · [`server/reinstatement.js#issue`](../../server/reinstatement.js) · [`server/reinstatement.js#contributorAction`](../../server/reinstatement.js)
 

@@ -8,7 +8,7 @@
 
 ## What users can do
 
-With `VITE_FASTPAY_CERTIFICATE_FINALITY=true` the wallet can show Final (certified) before Spendable. Without that build flag the transfer path waits for the ordinary apply RPC. [`src/features/wallet/l1/core.js#L1WalletCore`](../../src/features/wallet/l1/core.js) · [`src/features/wallet/l1/lib/fastpay.js#executeFastPayTransfer`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/Send.jsx#Send`](../../src/features/wallet/l1/Send.jsx)
+The wallet can show Final (certified) before Spendable when the build sets `VITE_FASTPAY_CERTIFICATE_FINALITY=true` and the proxy advertises `durable_enqueue`. Otherwise the transfer waits for ordinary apply. [`src/features/wallet/l1/core.js#L1WalletCore`](../../src/features/wallet/l1/core.js) · [`src/features/wallet/l1/lib/fastpay.js#fetchFastPayContext`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeFastPayTransfer`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/Send.jsx#Send`](../../src/features/wallet/l1/Send.jsx)
 
 ## How it fits together (data layer, APIs & dependencies)
 
@@ -24,7 +24,7 @@ Concurrent requests on one parallel socket share an in-flight session refresh wh
 
 The wallet verifies votes, saves the certificate locally and reads it back before requesting durable enqueue. A matching proxy acknowledgment returns `certified` and starts an apply wait. [`src/features/wallet/l1/lib/fastpay.js#executeFastPayTransfer`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay-finality.js#enqueueTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js)
 
-Each apply RPC races a 15-second timeout. Missing enqueue confirmation or a failed apply wait yields `stalled`. A verified apply quorum clears the saved entry and returns `applied`. [`src/features/wallet/l1/lib/fastpay-finality.js#applyRpc`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`src/features/wallet/l1/lib/fastpay-finality.js#enqueueTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`src/features/wallet/l1/lib/fastpay-finality.js#waitForApply`](../../src/features/wallet/l1/lib/fastpay-finality.js)
+On the durable path, each apply RPC races a 15-second timeout. Missing enqueue confirmation or a failed apply wait yields `stalled`. A verified apply quorum returns `applied` and attempts to remove the saved entry. [`src/features/wallet/l1/lib/fastpay-finality.js#applyRpc`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`src/features/wallet/l1/lib/fastpay-finality.js#enqueueTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`src/features/wallet/l1/lib/fastpay-finality.js#waitForApply`](../../src/features/wallet/l1/lib/fastpay-finality.js)
 
 ## Retry after a stalled apply
 
