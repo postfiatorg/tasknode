@@ -325,7 +325,7 @@ export const apiRoutePolicies = [
     unauthenticatedError: "terminal_login_required",
   },
   { id: "identity_authorize", path: "/oauth/identity/authorize", methods: ["GET", "POST"], auth: "handler", rateLimit: { limit: 60, windowMs: tenMinutes }, form: true, body: requestBodies.identityDecisionBody },
-  { id: "identity_token", path: "/oauth/identity/token", methods: ["POST"], auth: "handler", rateLimit: { limit: 120, windowMs: tenMinutes }, form: true, body: requestBodies.identityTokenBody },
+  { id: "identity_token", path: "/oauth/identity/token", methods: ["POST"], auth: "handler", form: true, body: requestBodies.identityTokenBody },
   // Remote MCP endpoint and its OAuth login. /oauth/token parses and rate limits in its handler.
   { id: "mcp", path: "/mcp", methods: ["POST"], auth: "handler", rateLimit: { limit: 300, windowMs: 60_000 }, body: requestBodies.mcpBody },
   { id: "oauth_register", path: "/oauth/register", methods: ["POST"], auth: "none", rateLimit: { limit: 20, windowMs: tenMinutes }, body: requestBodies.oauthRegisterBody },

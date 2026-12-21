@@ -31,7 +31,7 @@ import { WalletUnlockModal } from "../features/wallet/WalletUnlockModal";
 import { formatCreditUsd } from "../formatters";
 import { isSignedInSession } from "../session";
 import { appExtensionRegistry, ExtensionSurface } from "../extensions/index.js";
-import { pendingAgentLinkFromLocation, usePendingAgentLink } from "./pending-agent-link.js";
+import { dismissPendingIdentityLink, pendingAgentLinkFromLocation, usePendingAgentLink } from "./pending-agent-link.js";
 import { AGENT_CONNECT_GUIDE_URL, APP_VIEWS, BlacklistView, DirectoryView, settingsPageFromLocation, EMPTY_TASKS, EMPTY_WALLET_VAULT_STATUS, MORE_EXTENSION_VIEWS, RouteErrorBoundary, StatusBanner, TASK_ACTION_RECEIPTS_STORAGE_KEY, WALLET_ACTIVITY_EVENT_NAME, WALLET_BALANCE_REFRESH_MS, WALLET_REALTIME_BALANCE_REFRESH_DELAY_MS, fallbackConfig, fetchAppStateWithSessionRetry, initialSidebarOpen, isMobileViewport, memberProfileAccountIdFromLocation, profileNftImageCandidates, taskIdFromLocation, taskLifecycleDirectOffchain, taskSelectionFingerprint, viewFromLocation, writeAuthSessionHint, writeTaskLocation, writeViewLocation } from "./app-shell-shared.jsx";
 const LoginDialog = lazy(() => import("../features/settings/AppDialogs.jsx").then((m) => ({ default: m.LoginDialog }))), SettingsModal = lazy(() => import("../features/settings/AppDialogs.jsx").then((m) => ({ default: m.SettingsModal })));
 const ContextView = lazy(() => import("../features/context/ContextView.jsx").then((module) => ({ default: module.ContextView })));
@@ -50,7 +50,7 @@ export function App() {
   const [view, setView] = useState(() => viewFromLocation());
   const [sidebarOpen, setSidebarOpen] = useState(initialSidebarOpen);
   const [loginOpen, setLoginOpen] = useState(false);
-  const [pendingAgentLink] = useState(() => pendingAgentLinkFromLocation());
+  const [pendingAgentLink, setPendingAgentLink] = useState(() => pendingAgentLinkFromLocation());
   const [addingAccount, setAddingAccount] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [retainedAccounts, setRetainedAccounts] = useState([]);
@@ -755,7 +755,10 @@ export function App() {
     addingAccount,
     loadRetainedAccounts,
     lockWalletVault,
-    onAddLoginClose: () => { setLoginOpen(false); setAddingAccount(false); },
+    onAddLoginClose: () => {
+      setPendingAgentLink(dismissPendingIdentityLink(pendingAgentLink));
+      setLoginOpen(false); setAddingAccount(false);
+    },
     onAddLoginOpen: () => { setAddingAccount(true); setLoginOpen(true); setProfileMenuOpen(false); },
     onMessage: setProfileAuthMessage,
     onPendingChange: setAccountMenuPending,

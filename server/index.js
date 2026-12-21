@@ -1,4 +1,4 @@
-import { handleIdentityRoute } from "./identity-sign-in.js";
+import { configuredIdentityClients, handleIdentityRoute } from "./identity-sign-in.js";
 import { handlePromptRoute } from "./prompt-routes.js";
 import { handleReinstatementRoute } from "./reinstatement-routes.js";
 import { handleValidatorBundleRoute } from "./validator-bundles.js";
@@ -946,7 +946,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (!databaseReady && url.pathname.startsWith("/api/")) {
+  if (!databaseReady && (url.pathname.startsWith("/api/") || configuredIdentityClients(url.pathname))) {
     json(res, 503, { ok: false, error: "service_starting", message: "Task Node is starting. Try again in a moment." }, { "retry-after": "5" });
     return;
   }

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { apiRoutePolicies, routePolicyForPath } from "../server/route-policies.js";
-import { pendingAgentLinkFromLocation } from "../src/app/pending-agent-link.js";
+import { dismissPendingIdentityLink, pendingAgentLinkFromLocation } from "../src/app/pending-agent-link.js";
 
 const dir = mkdtempSync(join(tmpdir(), "identity-smoke-"));
 const store = join(dir, "runtime.json");
@@ -52,14 +52,25 @@ await once(socket, "listening");
 const port = String(socket.address().port);
 socket.close();
 const origin = "http://127.0.0.1:" + port;
-const server = spawn(process.execPath, ["server/index.js"], {
+const startServer = (overrides = {}) => spawn(process.execPath, ["server/index.js"], {
   env: {
     PATH: process.env.PATH, PORT: port, TASKNODE_BIND_HOST: "127.0.0.1", TASKNODE_PROCESS_ROLE: "web",
     TASKNODE_ENV: "development", TASKNODE_STORE_PATH: store, TASKNODE_DATABASE_DISABLED: "true",
     TASKNODE_PUBLIC_URL: origin, TASKNODE_IDENTITY_CLIENTS_JSON: JSON.stringify([client, other]),
+    ...overrides,
   },
   stdio: ["ignore", "ignore", "inherit"],
 });
+
+async function waitForServer(server) {
+  for (let i = 0; i < 200; i++) {
+    if (server.exitCode !== null) throw Error("test server exited");
+    const health = await send("/health").catch(() => null);
+    if (health) return health.json();
+    await sleep(100);
+  }
+  throw Error("test server did not start");
+}
 
 async function send(route, headers = {}, body, method = body ? "POST" : "GET") {
   const response = await fetch(origin + route, { headers, body, method, redirect: "manual" });
@@ -70,10 +81,16 @@ async function send(route, headers = {}, body, method = body ? "POST" : "GET") {
 async function consent(route = path(), browser = cookie) {
   const page = await send(route, { cookie: browser });
   assert.equal(page.status, 200);
+  if (route.includes("?resume=")) assert.match(page.headers.get("set-cookie"), /^tasknode_identity_resume=; .*Max-Age=0/);
   assert.equal(page.headers.get("x-frame-options"), "DENY");
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
   const html = await page.text();
   assert.match(html, /Test &lt;App&gt;/);
+  const linked = browser !== otherCookie;
+  for (const field of linked ? [handle, github, account.id] : ["No handle set", "No verified GitHub linked", unlinked.session.accountId]) {
+    assert.ok(html.includes(`<dd>${field}</dd>`), `missing consent field ${field}`);
+  }
+  if (!linked) assert.ok(!html.includes(github));
   assert.match(html, /This app will see your Task Node handle, GitHub name and account id\. It cannot act for you\./);
   assert.match(html, />Approve<\/button>/);
   assert.match(html, />Cancel<\/button>/);
@@ -124,12 +141,28 @@ async function checkBearerRoutes(code) {
   assert.equal(runtime.getSession(code), null);
 }
 
+const starting = startServer({
+  TASKNODE_DATABASE_DISABLED: "false", TASKNODE_DATABASE_ENABLED: "true",
+  DATABASE_URL: `postgresql://fixture@localhost/identity_test?host=${dir}/missing`,
+});
 try {
-  for (let i = 0; i < 200; i++) {
-    if (server.exitCode !== null) throw Error("test server exited");
-    if (await send("/health").catch(() => null)) break;
-    await sleep(100);
+  assert.equal((await waitForServer(starting)).database, "waiting");
+  for (const [route, body] of [[path()], [authorize, new URLSearchParams()], [token, new URLSearchParams()]]) {
+    const response = await send(route, {}, body);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("retry-after"), "5");
+    assert.equal((await response.json()).error, "service_starting");
   }
+} finally {
+  if (starting.exitCode === null) {
+    starting.kill("SIGKILL");
+    await once(starting, "exit");
+  }
+}
+
+const server = startServer();
+try {
+  await waitForServer(server);
   for (const config of ["", "{", "[]", JSON.stringify([{ ...client, client_secret_sha256: undefined }]),
     JSON.stringify([client, client]), JSON.stringify([{ ...client, redirect_uri: "javascript:void(0)" }])]) {
     if (config) process.env.TASKNODE_IDENTITY_CLIENTS_JSON = config;
@@ -162,14 +195,28 @@ try {
   assert.equal(login.status, 302);
   const location = login.headers.get("location");
   assert.match(location, /^\/#identity\/[\w-]{43}$/);
-  globalThis.window = { location: new URL(location, origin) };
-  const { target } = pendingAgentLinkFromLocation();
+  const storage = new Map();
+  globalThis.window = {
+    location: new URL(location, origin),
+    sessionStorage: { setItem: storage.set.bind(storage), getItem: storage.get.bind(storage), removeItem: storage.delete.bind(storage) },
+  };
+  const link = pendingAgentLinkFromLocation();
+  const { target } = link;
   assert.match(target, /^\/oauth\/identity\/authorize\?resume=[\w-]{43}$/);
+  assert.ok(storage.has("tasknode.pendingAgentLink"));
+  assert.equal(dismissPendingIdentityLink(link), null);
+  assert.equal(storage.size, 0);
   globalThis.window.location.hash = "#identity///other.example";
   assert.equal(pendingAgentLinkFromLocation(), null);
   delete globalThis.window;
-  const csrf = await consent(target);
+  const binding = login.headers.get("set-cookie");
+  assert.match(binding, /^tasknode_identity_resume=[\w-]{43}; HttpOnly; SameSite=Lax; Path=\/oauth\/identity\/authorize; Max-Age=600$/);
+  const anotherBinding = (await send(path())).headers.get("set-cookie").split(";")[0];
   assert.equal((await send(target, { cookie })).status, 400);
+  assert.equal((await send(target, { cookie: cookie + "; " + anotherBinding })).status, 400);
+  const browser = cookie + "; " + binding.split(";")[0];
+  const csrf = await consent(target, browser);
+  assert.equal((await send(target, { cookie: browser })).status, 400);
   assert.equal((await decide(csrf, "approve", { origin })).status, 401);
   for (const headers of [{ cookie }, { cookie, origin: "https://other.example" }, { cookie: otherCookie, origin },
     { cookie: anotherSession, origin }, { cookie, origin, "sec-fetch-site": "same-site" }]) {
@@ -194,6 +241,17 @@ try {
     { code_verifier: "" }, { redirect_uri: client.redirect_uri + "/" }, { grant_type: "refresh_token" }]) {
     assert.equal((await exchange(code, fields)).status, 400);
   }
+  // Bad credentials and malformed bodies share an IP budget. Neither can
+  // spend the backend's authenticated budget, even with its real client ID.
+  let limited;
+  for (let i = 0; i < 130; i++) {
+    limited = await exchange(code, { client_secret: random() });
+    assert.ok([401, 429].includes(limited.status));
+  }
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("x-ratelimit-limit"), "60");
+  assert.ok(Number(limited.headers.get("retry-after")) > 0);
+  assert.equal((await send(token, {}, new URLSearchParams())).status, 429);
   const race = await Promise.all([exchange(code), exchange(code)]);
   assert.deepEqual(race.map((result) => result.status).sort(), [200, 400]);
   const result = await race.find((response) => response.ok).json();
@@ -214,15 +272,21 @@ try {
   assert.deepEqual(approvals.map((event) => event.accountId), [account.id, unlinked.session.accountId]);
   for (const event of approvals) assert.deepEqual(event.metadata, { clientId: client.client_id });
   for (const value of [csrf, code, secret, request.nonce, verifier]) assert.ok(!JSON.stringify(state).includes(value));
-  for (const route of [authorize, token]) {
-    let response;
-    const limit = routePolicyForPath(route).rateLimit.limit;
-    for (let i = 0; i <= limit && response?.status !== 429; i++) {
-      response = await send(route, {}, route === token ? new URLSearchParams() : undefined);
-    }
-    assert.equal(response.status, 429);
-    assert.ok(Number(response.headers.get("retry-after")) > 0);
+  let response;
+  for (let i = 0; i <= 1200 && response?.status !== 429; i++) {
+    response = await exchange(code);
   }
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("x-ratelimit-limit"), "1200");
+  const second = await exchange(code, { client_id: other.client_id, client_secret: otherSecret });
+  assert.equal(second.status, 400);
+  assert.equal((await second.json()).error, "invalid_grant");
+  for (let i = 0; i <= routePolicyForPath(authorize).rateLimit.limit; i++) {
+    response = await send(authorize);
+    if (response.status === 429) break;
+  }
+  assert.equal(response.status, 429);
+  assert.ok(Number(response.headers.get("retry-after")) > 0);
   console.log("Identity sign-in HTTP smoke passed");
 } finally {
   if (server.exitCode === null) {

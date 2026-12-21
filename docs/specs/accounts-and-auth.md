@@ -79,8 +79,11 @@ or invalid configuration disables both endpoints with HTTP 404.
    Use unpadded base64url of the SHA-256 digest of a fresh
    [PKCE verifier](https://www.rfc-editor.org/rfc/rfc7636#section-4.1).
    Invalid requests fail locally. Signed-out browsers resume the request
-   after normal login using a single-use reference on a fixed local path.
-2. Every request shows the app name and asks for a decision. The same-origin
+   after normal login using a single-use reference bound to a ten-minute
+   HttpOnly cookie on the authorize path. Resuming clears the cookie.
+   Dismissing login clears the pending link in that tab.
+2. Every request shows the app name, current handle, verified GitHub name
+   and account ID. Missing names are labeled. The same-origin
    form posts to the authorize path with a single-use CSRF value bound to
    that session, account and request. Cancel returns `error=access_denied`
    and `state`. Approve returns `code` and `state`. Check the returned state
@@ -99,10 +102,15 @@ or invalid configuration disables both endpoints with HTTP 404.
 114's `auth_challenges`. Login references and consent expire in ten minutes.
 Codes are stored as SHA-256 hashes and bound to the client, callback and PKCE
 challenge. A single conditional delete consumes each matching row. The existing
-retention job prunes expired rows. Local development without PostgreSQL
-uses a bounded process-local map. Each approval records
-`identity_sign_in_approved` with the account and client IDs in the bounded
-auth event log. Responses use `Cache-Control: no-store`. Unsetting the
+retention job prunes expired rows. PostgreSQL commits each code and its
+`user.identity_sign_in.approved` security event together. If auditing fails
+or is disabled, approval fails. Local development without PostgreSQL uses
+a bounded process-local map and the `identity_sign_in_approved` auth log.
+
+The token endpoint allows 60 malformed requests or failed client checks per
+IP address and 1,200 authenticated attempts per client in ten minutes.
+Configured endpoints return HTTP 503 while the database is starting.
+Responses use `Cache-Control: no-store`. Unsetting the
 configuration disables exchange immediately on processes using that config.
 
 ### Proof of wallet control

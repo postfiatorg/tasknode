@@ -16,15 +16,25 @@ const request = {
   state: randomUUID(), code_challenge: hash(verifier, "base64url"),
 };
 try {
-  const reference = await saveIdentityRequest(request);
-  assert.deepEqual(await resumeIdentityRequest(reference), request);
-  assert.equal(await resumeIdentityRequest(reference), null);
+  const browserKey = randomBytes(32).toString("base64url");
+  const reference = await saveIdentityRequest(request, browserKey);
+  assert.equal(await resumeIdentityRequest(reference, randomUUID()), null);
+  assert.deepEqual(await resumeIdentityRequest(reference, browserKey), request);
+  assert.equal(await resumeIdentityRequest(reference, browserKey), null);
   const csrf = await createConsent(session, request);
   assert.equal(await consumeConsent({ ...session, id: randomUUID() }, csrf), null);
   const decisions = await Promise.all([consumeConsent(session, csrf), consumeConsent(session, csrf)]);
   assert.equal(decisions.filter(Boolean).length, 1);
   const approval = decisions.find(Boolean);
   const code = await createIdentityCode(approval);
+  const events = await query(
+    `SELECT event_type, source_surface, result_status, privacy_class, metadata_json
+       FROM user_observability_events WHERE account_id = $1`, [session.accountId]
+  );
+  assert.deepEqual(events.rows, [{
+    event_type: "user.identity_sign_in.approved", source_surface: "identity_oauth",
+    result_status: "approved", privacy_class: "security", metadata_json: { clientId: request.client_id },
+  }]);
   const stored = (await query(
     "SELECT *, expires_at - created_at AS ttl FROM auth_challenges WHERE kind='identity_code' AND challenge_hash=$1",
     [hash(code)]
@@ -41,10 +51,29 @@ try {
   assert.deepEqual(results.filter(Boolean), [stored.payload_json]);
   assert.equal(await consumeIdentityCode(form), null);
 
+  // Reject only the test account's new event inserts, after its code insert has run.
+  await query(`ALTER TABLE user_observability_events ADD CONSTRAINT reject_fixture_approval
+    CHECK (account_id <> '${session.accountId}') NOT VALID`);
+  try {
+    await assert.rejects(createIdentityCode(approval), { code: "23514", constraint: "reject_fixture_approval" });
+  } finally {
+    await query("ALTER TABLE user_observability_events DROP CONSTRAINT reject_fixture_approval");
+  }
+  process.env.TASKNODE_USER_OBSERVABILITY_DISABLED = "true";
+  try {
+    await assert.rejects(createIdentityCode(approval), /identity_approval_audit_unavailable/);
+  } finally {
+    delete process.env.TASKNODE_USER_OBSERVABILITY_DISABLED;
+  }
+  const orphaned = await query(
+    "SELECT 1 FROM auth_challenges WHERE kind = 'identity_code' AND subject_key = $1", [session.accountId]
+  );
+  assert.equal(orphaned.rowCount, 0);
+
   const expired = await createIdentityCode(approval);
   await query("UPDATE auth_challenges SET expires_at = now() - interval '1 second' WHERE challenge_hash=$1", [hash(expired)]);
   assert.equal(await consumeIdentityCode({ ...form, code: expired }), null);
-  console.log("Identity challenges passed PostgreSQL binding, single-use, concurrency and expiry checks");
+  console.log("Identity challenges passed PostgreSQL audit, rollback, binding, single-use, concurrency and expiry checks");
 } finally {
   await closePool();
 }

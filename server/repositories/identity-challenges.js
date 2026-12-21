@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import { databaseEnabled, query } from "../db/pool.js";
+import { databaseEnabled, query, transactionCommand } from "../db/pool.js";
+import { recordAuthEvent } from "../runtime-store.js";
+import { recordUserObservabilityEvent } from "./user-observability.js";
 
 // Separate namespaces from provider login, device grants and terminal sessions.
 // Bind before lookup so even a valid reference cannot consume a different flow.
@@ -47,14 +49,31 @@ async function consume(kind, reference, binding) {
   return result.rows[0]?.payload_json || null;
 }
 
-export const saveIdentityRequest = (request) => issue("identity_resume", [], request, 600);
-export const resumeIdentityRequest = (reference) => consume("identity_resume", reference, []);
+export const saveIdentityRequest = (request, browserKey) => issue("identity_resume", [browserKey], request, 600);
+export const resumeIdentityRequest = (reference, browserKey) =>
+  browserKey ? consume("identity_resume", reference, [browserKey]) : null;
 export const createConsent = (session, request) =>
   issue("identity_consent", [session.id, session.accountId], { ...request, accountId: session.accountId }, 600);
 export const consumeConsent = (session, csrf) => consume("identity_consent", csrf, [session.id, session.accountId]);
 
 export function createIdentityCode({ accountId, client_id, redirect_uri, code_challenge, nonce }) {
-  return issue("identity_code", [client_id, redirect_uri, code_challenge], { accountId, nonce }, 60);
+  const issueCode = () => issue("identity_code", [client_id, redirect_uri, code_challenge], { accountId, nonce }, 60);
+  const metadata = { clientId: client_id };
+  if (!databaseEnabled()) {
+    recordAuthEvent({ eventType: "identity_sign_in_approved", accountId, decision: "approve", metadata });
+    return issueCode();
+  }
+  // Both repositories use the command's connection. Never release an unaudited code.
+  return transactionCommand(async () => {
+    const code = await issueCode();
+    const event = await recordUserObservabilityEvent({
+      eventType: "user.identity_sign_in.approved", accountId, metadata,
+      sourceSurface: "identity_oauth", sourceRoute: "server/identity-sign-in.js::decide",
+      resultStatus: "approved", privacyClass: "security",
+    }, { bestEffort: false });
+    if (!event.ok) throw new Error("identity_approval_audit_unavailable");
+    return code;
+  });
 }
 
 export function consumeIdentityCode({ code, client_id, redirect_uri, code_verifier }) {

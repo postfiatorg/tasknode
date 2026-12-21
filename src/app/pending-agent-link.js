@@ -35,6 +35,21 @@ function storedLink() {
   }
 }
 
+function clearStoredLink() {
+  try {
+    window.sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore blocked storage.
+  }
+}
+
+export function dismissPendingIdentityLink(initialLink) {
+  const link = storedLink() || initialLink;
+  if (!link?.target.startsWith("/oauth/identity/authorize?resume=")) return initialLink;
+  clearStoredLink();
+  return null;
+}
+
 export function usePendingAgentLink({ initialLink, loading, signedIn, onLogin, onSwitchAccount }) {
   const callbacks = useRef({ onLogin, onSwitchAccount });
   callbacks.current = { onLogin, onSwitchAccount };
@@ -51,11 +66,7 @@ export function usePendingAgentLink({ initialLink, loading, signedIn, onLogin, o
       return;
     }
     if (signedIn) {
-      try {
-        window.sessionStorage.removeItem(STORAGE_KEY);
-      } catch {
-        // Ignore blocked storage.
-      }
+      clearStoredLink();
       window.location.assign(link.target);
       return;
     }
