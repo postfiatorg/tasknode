@@ -4,11 +4,11 @@
 
 ## Where this lives in the app
 
-`#wallet` selects the primary wallet by network. The app also has a gated `#l1-wallet` view. The network switch saves the account preference at `/api/account/network-mode`. [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`src/features/wallet/PrimaryWalletView.jsx#PrimaryWalletView`](../../src/features/wallet/PrimaryWalletView.jsx) · [`src/app/network-mode-store.js#saveAccountNetworkMode`](../../src/app/network-mode-store.js)
+`#wallet` selects the primary wallet by network. The app also has a gated `#l1-wallet` view. The network switch saves the account preference at `/api/account/network-mode`. Forced L1 mode hides the switch. [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`src/features/wallet/PrimaryWalletView.jsx#PrimaryWalletView`](../../src/features/wallet/PrimaryWalletView.jsx) · [`src/app/network-mode-store.js#saveAccountNetworkMode`](../../src/app/network-mode-store.js) · [`src/app/NetworkModeUi.jsx#NetworkModeSwitch`](../../src/app/NetworkModeUi.jsx) · [`src/app/NetworkMode.jsx#setMode`](../../src/app/NetworkMode.jsx)
 
 ## What users can do
 
-The L1 tabs are Home, Deposit & withdraw, NAVCoins, Market, Cash in, Send and Activity. Wallet tools offer encrypted backup, lock and an optional Legacy callback. [`src/features/wallet/l1/L1WalletView.jsx#VIEWS`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/l1/L1WalletView.jsx#WalletMenu`](../../src/features/wallet/l1/L1WalletView.jsx)
+The unlocked L1 wallet shows Home, Deposit & withdraw, NAVCoins, Market, Cash in, Send and Activity. Wallet tools offer Download encrypted backup and Lock L1 wallet. The primary wallet also offers Legacy wallet unless L1 mode is forced. [`src/features/wallet/l1/L1WalletView.jsx#VIEWS`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/l1/L1WalletView.jsx#WalletMenu`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/PrimaryWalletView.jsx#PrimaryWalletView`](../../src/features/wallet/PrimaryWalletView.jsx)
 
 Activity labels Solana bridge credits and withdrawal burns in PFUSDC for the matching testnet genesis. It sorts those history pages newest first and flags limited coverage when the index is unavailable. [`src/features/wallet/l1/activity-model.js#activityPage`](../../src/features/wallet/l1/activity-model.js) · [`shared/solana-testnet.js#SOLANA_TESTNET`](../../shared/solana-testnet.js)
 
@@ -28,7 +28,7 @@ The r12 bounds allow 64 inputs and 512 KiB of certificate JSON. For 25 validator
 
 ## Payment recovery
 
-[Certificate recovery](l1-gateway-wallet-latency-v1.md) replays a saved certificate. For an interrupted consensus submission, server recovery instead looks for the exact envelope in a committed single-transaction batch without resubmitting it. [`src/features/wallet/l1/lib/fastpay-finality.js#replayTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`server/l1/submit-recovery.js#createSubmitRecovery`](../../server/l1/submit-recovery.js)
+[Certificate recovery](l1-gateway-wallet-latency-v1.md) replays a saved certificate. On a proxy connection error, a configured gateway can look for the exact signed transfer, asset or offer in a committed single-transaction batch without resubmitting. This excludes FastPay wrap. The relay disables this recovery hook. [`src/features/wallet/l1/lib/fastpay-finality.js#replayTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`server/l1/submit-recovery.js#createSubmitRecovery`](../../server/l1/submit-recovery.js) · [`server/l1/gateway.js#registerL1Gateway`](../../server/l1/gateway.js) · [`server/l1/relay.js#createRelayServer`](../../server/l1/relay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeWrapToFastPay`](../../src/features/wallet/l1/lib/fastpay.js)
 
 Self-unwrap can report `unwrap_sync_pending` while the consumed inputs and consensus balance catch up. The wallet resubscribes after socket reconnects. [`src/features/wallet/l1/core.js#L1WalletCore`](../../src/features/wallet/l1/core.js)
 

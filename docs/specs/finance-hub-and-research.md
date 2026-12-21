@@ -4,7 +4,7 @@
 
 ## Where this lives in the app
 
-`#finance-hub/<model>/<tab>` opens the embedded viewer for eligible users. A model without a tab defaults to `summary`. The shell shows the entry for a nonempty validator binding list, which can include suspended bindings. [`src/features/research/finance-hub-route.js#hasFinanceHubAccess`](../../src/features/research/finance-hub-route.js) · [`src/features/research/finance-hub-route.js#financeHubViewerHash`](../../src/features/research/finance-hub-route.js) · [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`server/app-state.js#appState`](../../server/app-state.js) · [`server/repositories/validator-bindings.js#publicValidatorBindingsByAccount`](../../server/repositories/validator-bindings.js)
+`#finance-hub/<model>/<tab>` opens the embedded viewer for eligible users. For a model without a tab, the viewer hash defaults to `summary`. The shell shows the entry for a nonempty validator binding list, which can include suspended bindings. [`src/features/research/finance-hub-route.js#hasFinanceHubAccess`](../../src/features/research/finance-hub-route.js) · [`src/features/research/finance-hub-route.js#financeHubViewerHash`](../../src/features/research/finance-hub-route.js) · [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`server/app-state.js#appState`](../../server/app-state.js) · [`server/repositories/validator-bindings.js#publicValidatorBindingsByAccount`](../../server/repositories/validator-bindings.js) · [`src/features/research/finance-hub-route.js#financeHubRouteFromAppHash`](../../src/features/research/finance-hub-route.js)
 
 ## What users can do
 

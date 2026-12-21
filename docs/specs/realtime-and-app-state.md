@@ -8,7 +8,7 @@ The shell reads `/api/app-state`. The session route extracts the session from th
 
 ## What users can do
 
-The signed-in Legacy wallet listens on `/api/events`. Wallet activity prompts a balance read unless the event names another address. [`src/app/App.jsx#scheduleWalletRefresh`](../../src/app/App.jsx) · [`server/index.js#routeApi`](../../server/index.js)
+When both network selections are Legacy, the signed-in browser with a linked wallet and EventSource support listens on `/api/events`. Wallet activity prompts a balance read unless the event names another address. [`src/app/App.jsx#scheduleWalletRefresh`](../../src/app/App.jsx) · [`server/index.js#routeApi`](../../server/index.js) · [`src/app/App.jsx#legacyBalanceEnabled`](../../src/app/App.jsx)
 
 Streams require an account. The default limit is four per account per process, with a heartbeat every 25 seconds. Events can reach local subscribers and propagate through PostgreSQL notifications. [`server/app-realtime.js#subscribeRealtimeEvents`](../../server/app-realtime.js) · [`server/app-realtime.js#publishRealtimeEvent`](../../server/app-realtime.js) · [`server/app-realtime.js#startRealtimeNotificationListener`](../../server/app-realtime.js)
 

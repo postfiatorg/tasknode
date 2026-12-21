@@ -10,13 +10,13 @@
 
 The router serves `/api/context`, `/api/context/history` and `/api/context/edit/save`. Historical IPFS fetch requires a linked Legacy wallet, checks the CID against its cached history and fetches JSON. [`server/index.js#routeApi`](../../server/index.js) · [`server/product-context-contracts.js#contextHistoryIpfsFetch`](../../server/product-context-contracts.js)
 
-For a historical pointer, Restore opens a preview using the unlocked local mnemonic. Use as draft replaces the editor contents and autosaves. This path does not open raw L1 `pf.context.v1` blocks with an Option D wallet. [`src/features/context/ContextView.jsx#ContextView`](../../src/features/context/ContextView.jsx) · [`src/app/App.jsx#hydrateContextPointer`](../../src/app/App.jsx) · [`server/product-context-contracts.js#contextHistoryIpfsFetch`](../../server/product-context-contracts.js)
+For a historical pointer, Restore opens a preview using the unlocked local mnemonic. Choosing **Use as draft** replaces the editor contents and autosaves. This path does not open raw L1 `pf.context.v1` blocks with an Option D wallet. [`src/features/context/ContextView.jsx#ContextView`](../../src/features/context/ContextView.jsx) · [`src/app/App.jsx#hydrateContextPointer`](../../src/app/App.jsx) · [`server/product-context-contracts.js#contextHistoryIpfsFetch`](../../server/product-context-contracts.js) · [`src/features/context/ContextView.jsx#restoreVersion`](../../src/features/context/ContextView.jsx)
 
 Apply checks the proposal’s base revision and body hash. A stale proposal returns 409. A successful apply saves the patch, while Reject marks the proposal rejected. [`server/context-edit-proposals.js#applyContextEditProposalToDocument`](../../server/context-edit-proposals.js) · [`server/context-edit-chat.js#applyContextEditProposal`](../../server/context-edit-chat.js) · [`server/context-edit-chat.js#rejectContextEditProposal`](../../server/context-edit-chat.js)
 
 Refine includes readable context text in the model instructions. IPFS encryption does not hide that text from the inference provider. [`server/context-edit-prompts.js#renderContextEditPrompt`](../../server/context-edit-prompts.js) · [`server/context-edit-chat.js#executeContextEditChat`](../../server/context-edit-chat.js)
 
-Rewrite creates a job with research and output artifacts. Completing the job leaves adoption to the editor. [`server/context-rewrite-actions.js#handleContextRewriteRoute`](../../server/context-rewrite-actions.js) · [`server/context-rewrite-worker.js#processContextRewriteJob`](../../server/context-rewrite-worker.js)
+Rewrite creates a job with research and output artifacts. The job exposes its output through the artifact route. [`server/context-rewrite-actions.js#handleContextRewriteRoute`](../../server/context-rewrite-actions.js) · [`server/context-rewrite-worker.js#processContextRewriteJob`](../../server/context-rewrite-worker.js) · [`server/context-rewrite-actions.js#readArtifact`](../../server/context-rewrite-actions.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 

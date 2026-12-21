@@ -4,13 +4,13 @@
 
 ## Where this lives in the app
 
-The L1 wallet exposes NAVCoins, Market and Cash in. Profiles use `#l1-wallet/navcoins/<slug>` with an optional `/snapshots/<epoch>`. [`src/features/wallet/l1/L1WalletView.jsx#VIEWS`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/l1/profile/index.jsx#profileLocation`](../../src/features/wallet/l1/profile/index.jsx)
+The unlocked L1 wallet exposes NAVCoins, Market and Cash in. Profile links use `#l1-wallet/navcoins/<slug>` with an optional `/snapshots/<epoch>` for positive integer epochs. [`src/features/wallet/l1/L1WalletView.jsx#VIEWS`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/l1/profile/index.jsx#profileLocation`](../../src/features/wallet/l1/profile/index.jsx)
 
 ## What users can do
 
 The gallery reads reserve proofs and book depth. B24, A666 and BMNRC are metadata candidates. B23 is marked retired. Discovery derives separate primary and order book capabilities from chain data. [`src/features/wallet/l1/gallery/model.js#readCoin`](../../src/features/wallet/l1/gallery/model.js) · [`server/l1/navcoin-metadata.json#retired`](../../server/l1/navcoin-metadata.json) · [`server/l1/navcoin-registry.js#discoverRegistry`](../../server/l1/navcoin-registry.js)
 
-The wallet can prepare and submit market actions. Cash-in checks tracked subscription inventory separately from the account balance. [`src/features/wallet/l1/market/transaction.js#prepareAction`](../../src/features/wallet/l1/market/transaction.js) · [`src/features/wallet/l1/market/transaction.js#submitAction`](../../src/features/wallet/l1/market/transaction.js) · [`src/features/wallet/l1/primary/model.js#subscriberQuote`](../../src/features/wallet/l1/primary/model.js)
+The wallet can prepare and submit market actions. Book purchases do not add tracked subscription inventory and cannot be cashed in at NAV. Cash in checks both tracked holdings and asset balance, and refuses a quote if the subscription balances are truncated. [`src/features/wallet/l1/market/transaction.js#prepareAction`](../../src/features/wallet/l1/market/transaction.js) · [`src/features/wallet/l1/market/transaction.js#submitAction`](../../src/features/wallet/l1/market/transaction.js) · [`src/features/wallet/l1/primary/model.js#subscriberQuote`](../../src/features/wallet/l1/primary/model.js) · [`src/features/wallet/l1/primary/model.js#trackedBalance`](../../src/features/wallet/l1/primary/model.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 

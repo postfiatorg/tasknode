@@ -4,7 +4,7 @@
 
 ## Where this lives in the app
 
-Chat is the default view. Returning to it clears the hash. Recents and Search reopen conversations. [`src/features/chat/ChatSearchModal.jsx#ChatSearchModal`](../../src/features/chat/ChatSearchModal.jsx) · [`src/app/app-shell-shared.jsx#viewFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/app-shell-shared.jsx#writeViewLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
+Chat is the default view. Returning to it clears the hash. Recents and Search chats reopen conversations. [`src/features/chat/ChatSearchModal.jsx#ChatSearchModal`](../../src/features/chat/ChatSearchModal.jsx) · [`src/app/app-shell-shared.jsx#viewFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/app-shell-shared.jsx#writeViewLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
 
 ## What users can do
 
@@ -12,9 +12,9 @@ The five personalities are ODV, Trading Coach, Jobs (default), Kravis and BasedG
 
 The nine modalities are Brainstorm, Motivation, Five Mirrors, I Ching, ODV (`odv-lindy`), Sprint Planner, Validator, Post Fiat Q&A and Stress Zero. [`shared/chat-personas.js#CHAT_MODALITIES`](../../shared/chat-personas.js)
 
-The composer offers attachments, Context Refine and Rewrite, Decisions, Deep Research and task requests. The upload policy allows four files of up to 4 MiB each. [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx) · [`shared/chat-attachment-policy.js#CHAT_ATTACHMENT_MAX_COUNT`](../../shared/chat-attachment-policy.js) · [`shared/chat-attachment-policy.js#CHAT_ATTACHMENT_MAX_FILE_BYTES`](../../shared/chat-attachment-policy.js)
+The signed-in Add menu includes Upload photos & files, Context Refine, Context Rewrite, Decisions, Deep Research and Request a task. The upload policy allows four files of up to 4 MiB each. [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx) · [`shared/chat-attachment-policy.js#CHAT_ATTACHMENT_MAX_COUNT`](../../shared/chat-attachment-policy.js) · [`shared/chat-attachment-policy.js#CHAT_ATTACHMENT_MAX_FILE_BYTES`](../../shared/chat-attachment-policy.js)
 
-Decisions and Deep Research have separate availability checks. Decisions takes a tier and optional context. Deep Research takes a question and optional spending limit. Each has its own job endpoint and polling hook. [`src/features/chat/decisions-client.js#createDecisionJob`](../../src/features/chat/decisions-client.js) · [`src/features/chat/deep-research-client.js#createDeepResearchJob`](../../src/features/chat/deep-research-client.js) · [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx)
+Decisions and Deep Research have separate availability checks and job endpoints. Decisions takes a tier and optional context. Deep Research takes a question and shows Maximum USD for at-cost research. [`src/features/chat/decisions-client.js#createDecisionJob`](../../src/features/chat/decisions-client.js) · [`src/features/chat/deep-research-client.js#createDeepResearchJob`](../../src/features/chat/deep-research-client.js) · [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx)
 
 ## How it fits together (data layer, APIs & dependencies)
 
@@ -24,13 +24,17 @@ Decisions and Deep Research have separate availability checks. Decisions takes a
 
 The model selection is separate from personality. Preflight can reject a billable request with 402 before execution. Stored conversations, messages and model runs have separate tables. [`server/product-chat-contracts.js#chatExecutionPreflight`](../../server/product-chat-contracts.js) · [`server/db/migrations/001_chat_billing.sql#chat_model_runs`](../../server/db/migrations/001_chat_billing.sql)
 
+The model provider receives readable messages. The request can include previous turns, attachments and instructions built from the user’s context, memory and tasks. [`server/chat-router.js#ambientChatRequest`](../../server/chat-router.js) · [`server/chat-provider-message-builders.js#openRouterMessages`](../../server/chat-provider-message-builders.js)
+
 ### Stress Zero
 
 Start with intention and gratitude or use Quick check-in. Record a thought, current and target pain and the reason for the target. The practice saves the step before asking for analysis and can retry from that saved step. [`src/features/chat/StressZeroTracker.jsx#StressZeroPractice`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#save`](../../src/features/chat/StressZeroTracker.jsx)
 
-During reflection, the pain bar can send a new score or confirm an unchanged score with Still. Text alone can leave the score unchanged. Review leads to another round, a new thought or completion. [`src/features/chat/StressZeroTracker.jsx#PainBar`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#sendReply`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#reviewThought`](../../src/features/chat/StressZeroTracker.jsx)
+During reflection, the pain bar can send a new score or confirm an unchanged score with Still. Text alone can leave the score unchanged. Review offers Finish session. Another round and Next thought depend on the dialogue, score and thought limits. [`src/features/chat/StressZeroTracker.jsx#PainBar`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#sendReply`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#reviewThought`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#StressZeroPractice`](../../src/features/chat/StressZeroTracker.jsx)
 
-The guide sends a thought or follow-up to `/api/stress-zero/guide` using the selected mode. Non-billed modes bypass credit checks. Paid calls check estimated credit and record usage by response ID before validating the answer. [`src/features/chat/StressZeroCoach.jsx#guideThought`](../../src/features/chat/StressZeroCoach.jsx) · [`server/stress-zero-routes.js#stressZeroModelRequest`](../../server/stress-zero-routes.js) · [`server/stress-zero-routes.js#stressZeroGuide`](../../server/stress-zero-routes.js)
+The guide sends practice data to `/api/stress-zero/guide`. Non-billed modes skip the balance check. Paid calls check estimated credit and record usage before validating the answer. The charge key uses a response ID or a generated UUID. [`src/features/chat/StressZeroCoach.jsx#guideThought`](../../src/features/chat/StressZeroCoach.jsx) · [`server/stress-zero-routes.js#stressZeroModelRequest`](../../server/stress-zero-routes.js) · [`server/stress-zero-routes.js#stressZeroGuide`](../../server/stress-zero-routes.js)
+
+A process-local set rejects overlapping paid guide calls for the same account with 429. Open full chat switches to the regular composer. Sending there follows normal Chat billing. [`server/stress-zero-routes.js#stressZeroGuide`](../../server/stress-zero-routes.js) · [`src/features/chat/StressZeroTracker.jsx#coach`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/ChatSurface.jsx#ChatSurface`](../../src/features/chat/ChatSurface.jsx) · [`server/product-chat-contracts.js#chatExecutionPreflight`](../../server/product-chat-contracts.js)
 
 ## Practice history
 
