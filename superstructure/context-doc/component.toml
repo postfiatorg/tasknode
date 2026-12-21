@@ -114,3 +114,7 @@ kind = "test"
 [[verification]]
 path = "scripts/context-rewrite-sample-smoke.mjs"
 kind = "test"
+
+[[verification]]
+path = "src/features/wallet/l1/lib/context-publish.test.mjs"
+kind = "test"

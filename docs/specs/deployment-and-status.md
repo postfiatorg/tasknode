@@ -24,7 +24,7 @@ The nine split worker roles are pftl, taskgen, task-review, context-rewrite, hiv
 
 The component-manifests CI job runs the checker and ownership suites with full history. Ownership checks enumerate tracked paths. [`.github/workflows/ci.yml#component-manifests`](../../.github/workflows/ci.yml) · [`scripts/component_ownership.py#ownership_errors`](../../scripts/component_ownership.py)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Chain worker configuration
 
 The checked-in configuration keeps the PFTL cache worker enabled and disables L1 uptime rewards. [`fly.toml#PFTL_CACHE_WORKER_ENABLED`](../../fly.toml) · [`fly.toml#TASKNODE_L1_UPTIME_REWARDS_ENABLED`](../../fly.toml)
 

@@ -12,7 +12,9 @@ Memory has three tabs. **Memory** shows the network diagnostic report. **Deep Me
 
 The journal reads the same `/api/stress-zero/sessions` history as [Chat](assistant-chat.md). [`src/features/chat/StressZeroTracker.jsx#StressZeroHistory`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#journal`](../../src/features/chat/StressZeroTracker.jsx)
 
-Team resolves a recipient, signs invitations and lists shared task histories. Help searches the wiki and loads Markdown separately from `/api/system/status`. [`src/features/team/TeamView.jsx#TeamView`](../../src/features/team/TeamView.jsx) · [`src/features/docs/DocsView.jsx#DocsView`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/DocsView.jsx#SystemStatusPage`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/docs-content.js#loadDocMarkdown`](../../src/features/docs/docs-content.js)
+Team resolves a recipient, signs invitations and lists shared task histories. [`src/features/team/TeamView.jsx#TeamView`](../../src/features/team/TeamView.jsx)
+
+Help searches the wiki and loads Markdown separately from `/api/system/status`. [`src/features/docs/DocsView.jsx#DocsView`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/DocsView.jsx#SystemStatusPage`](../../src/features/docs/DocsView.jsx) · [`src/features/docs/docs-content.js#loadDocMarkdown`](../../src/features/docs/docs-content.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
@@ -20,7 +22,7 @@ Turn summaries, deep memory and reward memory have separate jobs. The diagnostic
 
 Jobs retrieval uses a separate corpus. Chunk identity includes embedding model and dimensions. The vector column holds 1,536 dimensions. [`server/jobs-corpus.js#jobsCorpusChunkId`](../../server/jobs-corpus.js) · [`server/jobs-corpus.js#searchJobsCorpus`](../../server/jobs-corpus.js) · [`server/db/migrations/014_jobs_corpus_pgvector.sql#jobs_corpus_chunks`](../../server/db/migrations/014_jobs_corpus_pgvector.sql)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Team permissions
 
 Task history grants are directional. Access checks the subject and viewer in order. Revocation applies to the selected grant. Document access has its own check. [`server/repositories/collaboration.js#requireTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#revokeTaskHistoryGrant`](../../server/repositories/collaboration.js) · [`server/repositories/collaboration.js#requireDocumentAccess`](../../server/repositories/collaboration.js)
 

@@ -18,7 +18,7 @@ With `VITE_FASTPAY_CERTIFICATE_FINALITY=true` the wallet can show Final (certifi
 
 Parallel forwarding bounds queued plus pending frames at `max(32, 2 × committee size + 16)`. At the default maximum of 25 that gives 66 frames. Serial mode allows 32. [`server/l1/gateway.js#registerL1Gateway`](../../server/l1/gateway.js) · [`shared/fastpay-protocol.js#FASTPAY_MAX_COMMITTEE_SIZE`](../../shared/fastpay-protocol.js)
 
-Parallel sockets share an in-flight session refresh within each socket. The default five-second lease ends earlier on session expiry or local invalidation. [`server/l1/gateway-session.js#socketSession`](../../server/l1/gateway-session.js) · [`server/l1/gateway.js#registerL1Gateway`](../../server/l1/gateway.js)
+Concurrent requests on one parallel socket share an in-flight session refresh when caching is enabled. The default five-second lease ends earlier on session expiry or local invalidation. [`server/l1/gateway-session.js#socketSession`](../../server/l1/gateway-session.js) · [`server/l1/gateway.js#registerL1Gateway`](../../server/l1/gateway.js)
 
 ### Certificate path
 
@@ -26,7 +26,7 @@ The wallet verifies votes, saves the certificate locally and reads it back befor
 
 Each apply RPC races a 15-second timeout. Missing enqueue confirmation or a failed apply wait yields `stalled`. A verified apply quorum clears the saved entry and returns `applied`. [`src/features/wallet/l1/lib/fastpay-finality.js#applyRpc`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`src/features/wallet/l1/lib/fastpay-finality.js#enqueueTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`src/features/wallet/l1/lib/fastpay-finality.js#waitForApply`](../../src/features/wallet/l1/lib/fastpay-finality.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Retry after a stalled apply
 
 Retry validates the saved certificate against the wallet, digest, committee and votes before applying it again. A stalled status leaves spendability unconfirmed. [`src/features/wallet/l1/lib/fastpay-finality.js#replayTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`src/features/wallet/l1/Send.jsx#Send`](../../src/features/wallet/l1/Send.jsx)
 

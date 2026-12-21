@@ -22,7 +22,7 @@ The payout path uses stored task and wallet evidence to choose the lane. `TASKNO
 
 The configured driver checks the recipient key against the chain before leasing an object. If no object is available, it can add objects from the payout account on chain and retry the lease. [`server/l1/fastpay-config.js#resolveFastPayRecipient`](../../server/l1/fastpay-config.js) · [`server/l1/fastpay-pool-sync.js#addChainObjectsToPool`](../../server/l1/fastpay-pool-sync.js) · [`server/l1/fastpay-payout.js#createFastPayPayoutDriver`](../../server/l1/fastpay-payout.js)
 
-Known committees use fee-schedule-v1 with size, input and net new object charges. The r12 limits allow 25 validators with a 17-vote threshold. [`server/l1/fastpay-order.js#fastpayMinimumFeeAtoms`](../../server/l1/fastpay-order.js) · [`shared/fastpay-protocol.js#FASTPAY_MAX_COMMITTEE_SIZE`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#fastpayQuorumThreshold`](../../shared/fastpay-protocol.js)
+Known committees use fee-schedule-v1 with certificate size, vote, state, input and net new object charges. The r12 limits allow 25 validators with a 17-vote threshold. [`server/l1/fastpay-order.js#fastpayMinimumFeeAtoms`](../../server/l1/fastpay-order.js) · [`shared/fastpay-protocol.js#fastpayMinimumFeeAtoms`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#FASTPAY_MAX_COMMITTEE_SIZE`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#fastpayQuorumThreshold`](../../shared/fastpay-protocol.js)
 
 ### Settlement and cancellation
 
@@ -34,7 +34,7 @@ The worker also sweeps unsettled orders whose input disappeared or advanced, eve
 
 The cancellation tool previews by default. Submission requires one payout and a filing binary. The cancellation path collects validator attestations. [`scripts/l1-fastpay-cancel-order.mjs#submit`](../../scripts/l1-fastpay-cancel-order.mjs) · [`server/l1/fastpay-order-cancel.js#cancelStoredOrderOnChain`](../../server/l1/fastpay-order-cancel.js) · [`server/l1/fastpay-stuck-orders.js#collectCancelAttestations`](../../server/l1/fastpay-stuck-orders.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Offchain events and L1 pointers
 
 The web configuration selects offchain lifecycle events and disables dual writes. The PQ helper builds a sealed payload and pointer memo. Its return value alone gives no transaction receipt. [`fly.toml#TASKNODE_OFFCHAIN_TASK_LIFECYCLE`](../../fly.toml) · [`fly.toml#TASKNODE_OFFCHAIN_TASK_LIFECYCLE_DUAL_WRITE`](../../fly.toml) · [`server/l1/task-lifecycle-pq.js#sealAndAnchorTaskPayloadPq`](../../server/l1/task-lifecycle-pq.js)
 

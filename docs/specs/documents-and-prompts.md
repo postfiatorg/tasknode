@@ -18,7 +18,7 @@ The browser generates a random root key and encrypts document metadata. Prompt h
 
 The browser can approve or revoke prompt devices. Reading a device key through the terminal path checks device authorization. [`server/prompt-routes.js#handleBrowserDeviceRequest`](../../server/prompt-routes.js) · [`server/prompt-routes.js#handlePromptRoute`](../../server/prompt-routes.js) · [`server/repositories/prompt-devices.js#authorizePromptDevice`](../../server/repositories/prompt-devices.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Grant formats
 
 The server distinguishes root key, document share and device grant schemas. PQ verification checks the expected schema and optional recipient key ID. Storage validation also recognizes legacy v1 envelopes. [`server/l1/pq-doc-grants.js#PQ_DOC_GRANT_SCHEMA`](../../server/l1/pq-doc-grants.js) · [`server/l1/pq-doc-grants.js#verifyPqDocGrantEnvelope`](../../server/l1/pq-doc-grants.js) · [`server/l1/pq-doc-grants.js#validateDocsEnvelopeForStorage`](../../server/l1/pq-doc-grants.js)
 

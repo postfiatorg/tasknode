@@ -18,7 +18,7 @@ The validator research worker checks access on a five-minute interval. Monthly r
 
 Campaign Tracker is a terminal route at `/api/terminal/tasknode/campaign-tracker`. It records enrollment, grants, activity, tombstones and audit events. [`server/campaign-tracker-routes.js#handleCampaignTrackerRoute`](../../server/campaign-tracker-routes.js) · [`server/db/migrations/140_campaign_tracker.sql#campaign_tracker_enrollments`](../../server/db/migrations/140_campaign_tracker.sql) · [`server/db/migrations/140_campaign_tracker.sql#campaign_tracker_activity`](../../server/db/migrations/140_campaign_tracker.sql)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Validator uptime
 
 Feed verification uses two of three ML-DSA-65 observers. The liveness policy uses a 30-day horizon and 9,500 basis points. Outside ramp-in and recovery, fewer than 25 scored days can preserve active Hub access while withholding reward eligibility. [`server/l1-uptime-feed.js#QUORUM_POLICY`](../../server/l1-uptime-feed.js) · [`server/l1-uptime-feed.js#verifyUptimeFeed`](../../server/l1-uptime-feed.js) · [`server/l1-uptime-feed.js#deriveRow`](../../server/l1-uptime-feed.js)
 

@@ -24,9 +24,9 @@ The wallet uses WASM for root key generation and everyday key appointment. Local
 
 Wrap moves consensus funds into FastPay. Transfer and merge use `owned_sign_v3` and `owned_apply_v3`. Unwrap uses `owned_unwrap_sign_v3` and `owned_unwrap_apply_v3`. [`src/features/wallet/l1/lib/fastpay.js#executeWrapToFastPay`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeFastPayTransfer`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeFastPayMerge`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeUnwrapFromFastPay`](../../src/features/wallet/l1/lib/fastpay.js)
 
-The r12 bounds allow 64 inputs and 512 KiB of certificate JSON. For 25 validators the threshold is 17. Input selection accounts for fees. [`shared/fastpay-protocol.js#FASTPAY_MAX_INPUTS`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#MAX_CERT_JSON_BYTES`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#fastpayQuorumThreshold`](../../shared/fastpay-protocol.js) · [`src/features/wallet/l1/lib/fastpay.js#selectOwnedInputs`](../../src/features/wallet/l1/lib/fastpay.js)
+The r12 bounds allow 64 inputs and 512 KiB of certificate JSON. For 25 validators the threshold is 17. Input selection accounts for fees. [`shared/fastpay-protocol.js#FASTPAY_MAX_INPUTS`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#MAX_CERT_JSON_BYTES`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#fastpayQuorumThreshold`](../../shared/fastpay-protocol.js) · [`src/features/wallet/l1/lib/fastpay.js#planFastPayTransfer`](../../src/features/wallet/l1/lib/fastpay.js) · [`shared/fastpay-protocol.js#FASTPAY_MAX_COMMITTEE_SIZE`](../../shared/fastpay-protocol.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Payment recovery
 
 [Certificate recovery](l1-gateway-wallet-latency-v1.md) replays a saved certificate. For an interrupted consensus submission, server recovery instead looks for the exact envelope in a committed single-transaction batch without resubmitting it. [`src/features/wallet/l1/lib/fastpay-finality.js#replayTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`server/l1/submit-recovery.js#createSubmitRecovery`](../../server/l1/submit-recovery.js)
 

@@ -4,7 +4,7 @@
 
 ## Where this lives in the app
 
-The wallet uses the WebSocket gateway at `/api/l1/rpc` and can read `/api/l1/history`. The disabled L1 gateway returns 404. [`server/l1/gateway.js#registerL1Gateway`](../../server/l1/gateway.js)
+The wallet uses the WebSocket gateway at `/api/l1/rpc` and can read `/api/l1/history`. The disabled L1 gateway returns 404. [`server/l1/gateway.js#registerL1Gateway`](../../server/l1/gateway.js) · [`src/features/wallet/l1/Activity.jsx#useActivity`](../../src/features/wallet/l1/Activity.jsx)
 
 ## What users can do
 
@@ -26,7 +26,7 @@ History can project activity from committed blocks, archives and receipts. The p
 
 The PFTL watcher ingests transactions. The reducer claims queued events and records completion or failure. Web configuration enables cache workers and disables raw transaction pruning and task pointer reduction. [`server/pftl-cache-watcher.js#startPftlCacheWatcher`](../../server/pftl-cache-watcher.js) · [`server/pftl-cache-reducer.js#runPftlCacheReducerOnce`](../../server/pftl-cache-reducer.js) · [`fly.toml#PFTL_CACHE_WORKER_ENABLED`](../../fly.toml) · [`fly.toml#PFTL_CACHE_RETENTION_RAW_TX_ENABLED`](../../fly.toml) · [`fly.toml#TASKNODE_TASK_POINTER_REDUCER_ENABLED`](../../fly.toml)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Legacy writes
 
 The legacy gate returns 410 for guarded writes when legacy writes are disabled or L1-only mode is selected. [`server/l1/legacy-write-gate.js#isLegacyPftlWritesDisabled`](../../server/l1/legacy-write-gate.js) · [`server/l1/legacy-write-gate.js#legacyWriteGoneResponse`](../../server/l1/legacy-write-gate.js)
 

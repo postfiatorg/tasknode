@@ -10,7 +10,7 @@ Board Manager classifies outgoing message intent. Hive account state classifies 
 
 The classifier sends instructions separately from JSON input and requests a strict JSON schema using the configured structured model. It parses and validates the result. A failed request, parse or validation returns a clone of the caller’s fallback. [`server/semantic-classifier.js#classifySemanticInput`](../../server/semantic-classifier.js)
 
-The default completion path caches validated results in process. Its key covers name, instruction, schema, input and model. At 500 entries it drops the oldest insertion. Injected completion functions bypass this cache. [`server/semantic-classifier.js#classifySemanticInput`](../../server/semantic-classifier.js)
+The default completion path caches validated results in process. Its key covers name, instruction, schema, input and model. At 500 entries it drops the oldest insertion. A custom completion function bypasses this cache. [`server/semantic-classifier.js#classifySemanticInput`](../../server/semantic-classifier.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 

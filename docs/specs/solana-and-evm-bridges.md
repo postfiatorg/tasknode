@@ -24,7 +24,7 @@ Registration checks burn ownership. Migration 188 stores burn claims and account
 
 On the hop talking directly to the service, enabling both `L1_SOLANA_WITHDRAWALS_ENABLED` and `L1_SOLANA_WALLET_PROXY` selects the wallet proxy. It uses the burn ID as its idempotency key. Wallet Activity labels matching Solana credits and withdrawal burns in PFUSDC. [`server/l1/withdrawal-routes.js#handleWithdrawal`](../../server/l1/withdrawal-routes.js) · [`server/l1/solana-proxy.js#walletWithdrawal`](../../server/l1/solana-proxy.js) · [`src/features/wallet/l1/activity-model.js#activityPage`](../../src/features/wallet/l1/activity-model.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Ethereum usage credit
 
 Ethereum usage top-ups reconcile account deposits and previously credited amounts separately from the bridge’s PFUSDC credit. [`server/ethereum-deposits.js#syncEthereumTopUpAccount`](../../server/ethereum-deposits.js) · [`server/db/migrations/117_ethereum_deposit_accounts.sql#ethereum_deposit_accounts`](../../server/db/migrations/117_ethereum_deposit_accounts.sql) · [`src/features/wallet/l1/bridge/index.jsx#Track`](../../src/features/wallet/l1/bridge/index.jsx)
 

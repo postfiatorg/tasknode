@@ -18,7 +18,7 @@ Board Manager acquires leases, starts runs and records action results. Board sec
 
 Governance separates quotes, run creation, stop and reverification. The automatic mention trigger checks founder access. The dual-host path compares eight GPU ranks across two four-B200 hosts. [`server/hive-governance-runs-routes.js#handleHiveGovernanceRunsRoute`](../../server/hive-governance-runs-routes.js) · [`server/hive-governance-mention-trigger.js#maybeStartGovernanceRunFromHiveMention`](../../server/hive-governance-mention-trigger.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Replay and chain evidence
 
 The worker reconciles run resources. Governance anchor verification checks L1 transaction evidence separately from replay results. [`server/hive-governance-vast-worker.js#reconcileGovernanceVastRun`](../../server/hive-governance-vast-worker.js) · [`server/hive-governance-runtime.js#createGovernanceAnchorVerifier`](../../server/hive-governance-runtime.js)
 

@@ -26,9 +26,9 @@ Chat preflight can return 402 when the account cannot cover an estimate. Task ge
 
 Model runs and ledger entries record provider cost. Available credit floors credit less spend at zero. [`server/db/migrations/109_chat_provider_cost_accounting.sql#provider_cost_usd`](../../server/db/migrations/109_chat_provider_cost_accounting.sql) · [`server/repositories/chat-billing.js#recordBillableModelRun`](../../server/repositories/chat-billing.js) · [`server/repositories/chat-billing-read.js#usageSummary`](../../server/repositories/chat-billing-read.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Account credit and wallet balances
 
-Top-up start and sync operations use the Ethereum funding flow. The sidebar can show chat credit alongside separate wallet information. [`server/product-usage-contracts.js#usageTopUpStart`](../../server/product-usage-contracts.js) · [`server/product-usage-contracts.js#usageTopUpSync`](../../server/product-usage-contracts.js) · [`src/features/shell/ShellControls.jsx#SidebarBalance`](../../src/features/shell/ShellControls.jsx)
+Top-up start and sync operations use the Ethereum funding flow. The balance button opens Billing on L1 and the wallet flow on Legacy. [`server/product-usage-contracts.js#usageTopUpStart`](../../server/product-usage-contracts.js) · [`server/product-usage-contracts.js#usageTopUpSync`](../../server/product-usage-contracts.js) · [`src/features/shell/ShellControls.jsx#SidebarBalance`](../../src/features/shell/ShellControls.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
 
 ## Migrations & Verification tests
 

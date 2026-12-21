@@ -24,7 +24,7 @@ The runtime authority module checks durable adapters and coordinates legacy impo
 
 Deleted chat and transient job retention default to 30 days. Observability defaults to 90. The memory-profile group starts the retention worker. [`server/data-retention.js#retentionSchedule`](../../server/data-retention.js) · [`server/background-workers.js#startMemoryProfileWorkers`](../../server/background-workers.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## IPFS replication
 
 Replication jobs distinguish CID, payload class, source and source reference. The worker can pin and verify retrieval through a clean gateway. [`server/db/migrations/054_ipfs_replication_jobs.sql#ipfs_replication_jobs`](../../server/db/migrations/054_ipfs_replication_jobs.sql) · [`server/ipfs-replication-worker.js#processIpfsReplicationJob`](../../server/ipfs-replication-worker.js) · [`server/ipfs-replication-worker.js#verifyCidOnCleanGateway`](../../server/ipfs-replication-worker.js)
 

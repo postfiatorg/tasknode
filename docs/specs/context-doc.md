@@ -8,6 +8,8 @@
 
 ## What users can do
 
+The router serves `/api/context`, `/api/context/history` and `/api/context/edit/save`. Fetching an older IPFS copy checks the requested CID against history. [`server/index.js#routeApi`](../../server/index.js) · [`server/product-context-contracts.js#contextHistoryIpfsFetch`](../../server/product-context-contracts.js)
+
 The editor saves a draft, previews history and offers restore for available revisions. [`src/features/context/ContextView.jsx#ContextView`](../../src/features/context/ContextView.jsx) · [`server/repositories/context.js#saveContextDocument`](../../server/repositories/context.js)
 
 Apply checks the proposal’s base revision and body hash. A stale proposal returns 409. A successful apply saves the patch, while Reject marks the proposal rejected. [`server/context-edit-proposals.js#applyContextEditProposalToDocument`](../../server/context-edit-proposals.js) · [`server/context-edit-chat.js#applyContextEditProposal`](../../server/context-edit-chat.js) · [`server/context-edit-chat.js#rejectContextEditProposal`](../../server/context-edit-chat.js)
@@ -24,7 +26,7 @@ The browser seals a single `pf.context.v1` envelope for the wallet and Task Node
 
 The browser compares the returned CID and memo with its own v5 pointer. It quotes a 100-atom FastPay self-payment and refuses fees above 20,000 atoms. [`src/features/context/context-publish-l1.js#contextPointerMemoHex`](../../src/features/context/context-publish-l1.js) · [`src/features/context/context-publish-l1.js#publishContextToL1`](../../src/features/context/context-publish-l1.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## L1 confirmation and retry
 
 The browser waits for transaction evidence before recording a new pointer. Submit verifies the chain transaction against the account and CID. [`src/features/context/context-publish-l1.js#paymentInBlock`](../../src/features/context/context-publish-l1.js) · [`server/context-publish.js#submitContextPublish`](../../server/context-publish.js) · [`server/context-publish.js#verifyL1ContextAnchorOnChain`](../../server/context-publish.js)
 
@@ -50,3 +52,4 @@ A matching pending record in local storage lets Publish retry recording first fo
 - [`scripts/context-edit-smoke.mjs`](../../scripts/context-edit-smoke.mjs)
 - [`scripts/context-history-rpc-smoke.mjs`](../../scripts/context-history-rpc-smoke.mjs)
 - [`scripts/context-rewrite-sample-smoke.mjs`](../../scripts/context-rewrite-sample-smoke.mjs)
+- [`src/features/wallet/l1/lib/context-publish.test.mjs`](../../src/features/wallet/l1/lib/context-publish.test.mjs)

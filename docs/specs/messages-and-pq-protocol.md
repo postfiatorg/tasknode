@@ -20,7 +20,7 @@ The separate `pf.msg.v1` protocol signs envelopes. The codec encodes compact v5 
 
 Manifest assembly checks chunks and limits plaintext to 16 MiB. [`shared/l1-message-protocol.js#MAX_MANIFEST_PLAINTEXT_BYTES`](../../shared/l1-message-protocol.js) · [`server/l1/message-protocol.js#assembleManifestChunks`](../../server/l1/message-protocol.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Private payments and inbox delivery
 
 The private-payment proxy handles snapshot, page, authorize, submit and receipt under `/api/l1/pq/`. It checks login, request size and custody material. Inbox Send publishes to Nostr relays. [`server/l1/pq-routes.js#ROUTES`](../../server/l1/pq-routes.js) · [`server/l1/pq-routes.js#handlePqRoutes`](../../server/l1/pq-routes.js) · [`src/features/messages/MessagesView.jsx#sendMessage`](../../src/features/messages/MessagesView.jsx) · [`src/features/messages/nostr-messages.js#publishDirectMessage`](../../src/features/messages/nostr-messages.js)
 

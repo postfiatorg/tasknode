@@ -20,7 +20,7 @@ A new blacklist entry sets reinstatement eligibility 24 hours after creation. Th
 
 Account cases use `/api/me/reinstatement`. Operator overrides require three approvals and exclude self-override. [`server/reinstatement-routes.js#handleReinstatementRoute`](../../server/reinstatement-routes.js) · [`server/reinstatement-routes.js#overrideAction`](../../server/reinstatement-routes.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Network scope
 
 The browser fetches `/api/directory/leaderboard` without a chain parameter. The query aggregates qualifying work across networks. [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx) · [`server/directory-routes.js#handleDirectoryRoute`](../../server/directory-routes.js) · [`server/repositories/directory-leaderboard.js#queryDirectoryLeaderboardRows`](../../server/repositories/directory-leaderboard.js)
 

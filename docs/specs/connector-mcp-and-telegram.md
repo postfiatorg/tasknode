@@ -18,7 +18,7 @@ Remote MCP at `/mcp` dispatches tools through terminal handlers. An HTTP error f
 
 The Telegram webhook checks authorization. The bot filters duplicate update IDs in process and restricts linked account conversations to private chats. Migration 047 stores bot events. [`server/telegram-bot.js#handleTelegramBotRoute`](../../server/telegram-bot.js) · [`server/telegram-bot.js#markTelegramUpdate`](../../server/telegram-bot.js) · [`server/telegram-bot.js#processTelegramBotUpdate`](../../server/telegram-bot.js) · [`server/db/migrations/047_telegram_bot_events.sql#telegram_bot_events`](../../server/db/migrations/047_telegram_bot_events.sql)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Terminal wallet access
 
 `/api/terminal/tasknode/network-mode` reads and updates account preference. Task writes check wallet capabilities. L1 balance reads combine consensus PFT and owned FastPay objects. [`server/l1/terminal-l1-parity.js#handleTerminalNetworkModeRoute`](../../server/l1/terminal-l1-parity.js) · [`server/l1/terminal-l1-parity.js#guardTerminalTaskWrite`](../../server/l1/terminal-l1-parity.js) · [`server/l1/terminal-balance.js#fetchOptionDL1UnifiedBalance`](../../server/l1/terminal-balance.js)
 

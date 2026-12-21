@@ -4,7 +4,7 @@
 
 ## Where this lives in the app
 
-Chat is the default view. Returning to it clears the hash. Recents and Search reopen conversations. [`src/app/app-shell-shared.jsx#viewFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/app-shell-shared.jsx#writeViewLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
+Chat is the default view. Returning to it clears the hash. Recents and Search reopen conversations. [`src/features/chat/ChatSearchModal.jsx#ChatSearchModal`](../../src/features/chat/ChatSearchModal.jsx) · [`src/app/app-shell-shared.jsx#viewFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/app-shell-shared.jsx#writeViewLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/App.jsx#App`](../../src/app/App.jsx)
 
 ## What users can do
 
@@ -30,9 +30,11 @@ Start with intention and gratitude or use Quick check-in. Record a thought, curr
 
 During reflection, the pain bar can send a new score or confirm an unchanged score with Still. Text alone can leave the score unchanged. Review leads to another round, a new thought or completion. [`src/features/chat/StressZeroTracker.jsx#PainBar`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#sendReply`](../../src/features/chat/StressZeroTracker.jsx) · [`src/features/chat/StressZeroTracker.jsx#reviewThought`](../../src/features/chat/StressZeroTracker.jsx)
 
-Guide calls use the selected mode. Non-billed modes bypass credit checks. Paid calls check estimated credit and record usage by response ID before validating the answer. [`server/stress-zero-routes.js#stressZeroModelRequest`](../../server/stress-zero-routes.js) · [`server/stress-zero-routes.js#stressZeroGuide`](../../server/stress-zero-routes.js)
+The guide sends a thought or follow-up to `/api/stress-zero/guide` using the selected mode. Non-billed modes bypass credit checks. Paid calls check estimated credit and record usage by response ID before validating the answer. [`src/features/chat/StressZeroCoach.jsx#guideThought`](../../src/features/chat/StressZeroCoach.jsx) · [`server/stress-zero-routes.js#stressZeroModelRequest`](../../server/stress-zero-routes.js) · [`server/stress-zero-routes.js#stressZeroGuide`](../../server/stress-zero-routes.js)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## Practice history
+
+A stale revision conflicts with a concurrent update. History separates completed sessions in the last seven days from the thoughts rated within them. [`server/repositories/stress-zero-journal.js#savePractice`](../../server/repositories/stress-zero-journal.js) · [`server/repositories/stress-zero-journal.js#practiceHistory`](../../server/repositories/stress-zero-journal.js)
 
 Sessions use account and session IDs, a revision and a completion time. The profile and briefing routes are separate. [Memory](memory-and-team.md) displays the same journal. [`server/db/migrations/185_stress_zero_sessions.sql#stress_zero_sessions`](../../server/db/migrations/185_stress_zero_sessions.sql) · [`server/stress-zero-routes.js#handleStressZeroRoute`](../../server/stress-zero-routes.js) · [`src/features/memory/MemoryView.jsx#MemoryView`](../../src/features/memory/MemoryView.jsx)
 

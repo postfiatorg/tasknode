@@ -18,7 +18,7 @@ Daily issuance tracks submission and reconciliation separately. L1 accounts and 
 
 The renderer processes queued jobs. Face preferences and manual usage have separate tables. [`server/profile-nft-render-worker.js#runProfileNftRenderWorkerOnce`](../../server/profile-nft-render-worker.js) · [`server/db/migrations/177_profile_nft_face_preferences.sql#profile_nft_face_preferences`](../../server/db/migrations/177_profile_nft_face_preferences.sql) · [`server/db/migrations/178_profile_nft_generation_limits.sql#profile_nft_manual_usage`](../../server/db/migrations/178_profile_nft_generation_limits.sql)
 
-## v2 Quantum-Resistant Chain Status & Known Gaps
+## NFT migration
 
 The migration dialog posts to `/api/profile/nft/migrate`. Migration records include legacy burn evidence. The migrator checks the old token and owner against the burn proof, then checks L1 ownership, issuer and metadata for delivery. [`src/features/profile/NftMigrationDialog.jsx#postMigrate`](../../src/features/profile/NftMigrationDialog.jsx) · [`server/db/migrations/176_profile_nft_migrations.sql#profile_nft_migrations`](../../server/db/migrations/176_profile_nft_migrations.sql) · [`server/l1/nft-burn-migrator.js#validateOldBurnProof`](../../server/l1/nft-burn-migrator.js) · [`server/l1/nft-burn-migrator.js#l1NftInfoMismatch`](../../server/l1/nft-burn-migrator.js)
 
