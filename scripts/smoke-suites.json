@@ -79,6 +79,7 @@
     "scripts/hive-state-integrity-smoke.mjs",
     "scripts/i-ching-profile-smoke.mjs",
     "scripts/identity-provider-resolvers-smoke.mjs",
+    "scripts/identity-sign-in-smoke.mjs",
     "scripts/inference-feature-smoke.mjs",
     "scripts/jobs-embedding-provider-smoke.mjs",
     "scripts/ipfs-active-replay-window-smoke.mjs",
@@ -262,7 +263,8 @@
     "scripts/validator-ux-postgres-smoke.mjs",
     "scripts/taskgen-credit-outage-retry-smoke.mjs",
     "scripts/prompt-history-smoke.mjs",
-    "scripts/prompt-deletion-smoke.mjs"
+    "scripts/prompt-deletion-smoke.mjs",
+    "scripts/identity-challenges-smoke.mjs"
   ],
   "manual": {
     "scripts/ambient-cache-live-smoke.mjs": "calls a live inference provider",

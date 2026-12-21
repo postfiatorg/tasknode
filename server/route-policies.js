@@ -324,8 +324,9 @@ export const apiRoutePolicies = [
     auth: "bearer",
     unauthenticatedError: "terminal_login_required",
   },
-  // Remote MCP endpoint and its OAuth login (server/tasknode-mcp.js). The
-  // /oauth/token form body is parsed and rate limited by its handler.
+  { id: "identity_authorize", path: "/oauth/identity/authorize", methods: ["GET", "POST"], auth: "handler", rateLimit: { limit: 60, windowMs: tenMinutes }, form: true, body: requestBodies.identityDecisionBody },
+  { id: "identity_token", path: "/oauth/identity/token", methods: ["POST"], auth: "handler", rateLimit: { limit: 120, windowMs: tenMinutes }, form: true, body: requestBodies.identityTokenBody },
+  // Remote MCP endpoint and its OAuth login. /oauth/token parses and rate limits in its handler.
   { id: "mcp", path: "/mcp", methods: ["POST"], auth: "handler", rateLimit: { limit: 300, windowMs: 60_000 }, body: requestBodies.mcpBody },
   { id: "oauth_register", path: "/oauth/register", methods: ["POST"], auth: "none", rateLimit: { limit: 20, windowMs: tenMinutes }, body: requestBodies.oauthRegisterBody },
   { id: "oauth_authorize", path: "/oauth/authorize", methods: ["GET"], auth: "none", rateLimit: { limit: 30, windowMs: tenMinutes } },

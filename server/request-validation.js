@@ -85,7 +85,7 @@ export function bodyPolicy(maxBytes, schema = {}) {
   return Object.freeze({ maxBytes, schema: Object.freeze({ type: "object", allowUnknown: true, ...schema }) });
 }
 
-export async function readValidatedJson(req, maxBytes = 16_384, schema = null) {
+export async function readValidatedJson(req, maxBytes = 16_384, schema = null, { form = false } = {}) {
   if (req[parsedJsonBody]) {
     if (req[parsedJsonBody].bytes > maxBytes) {
       const error = new Error("request_too_large");
@@ -114,7 +114,14 @@ export async function readValidatedJson(req, maxBytes = 16_384, schema = null) {
   }
 
   const contentType = String(req.headers?.["content-type"] || "").split(";", 1)[0].trim().toLowerCase();
-  if (contentType && contentType !== "application/json" && !contentType.endsWith("+json")) {
+  if (form && contentType === "application/x-www-form-urlencoded") {
+    const params = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+    if (params.size !== new Set(params.keys()).size) throw failure("duplicate_form_field");
+    const value = Object.fromEntries(params);
+    req[parsedJsonBody] = { bytes: total, value };
+    return validateJsonDocument(value, schema);
+  }
+  if (form || (contentType && contentType !== "application/json" && !contentType.endsWith("+json"))) {
     const error = new Error("unsupported_media_type");
     error.status = 415;
     throw error;

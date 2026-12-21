@@ -28,7 +28,7 @@ const authDescriptions = {
 
 function bodyDescription(policy) {
   if (!routeHasMutation(policy)) return "—";
-  const label = (body) => `${body.schema?.allowUnknown === false ? "strict" : "provider-shaped"} JSON ≤ ${body.maxBytes} bytes`;
+  const label = (body) => `${body.schema?.allowUnknown === false ? "strict" : "provider-shaped"} ${policy.form ? "form" : "JSON"} ≤ ${body.maxBytes} bytes`;
   if (policy.body) return label(policy.body);
   if (policy.bodies) {
     return Object.entries(policy.bodies)

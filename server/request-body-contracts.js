@@ -271,6 +271,25 @@ export const mcpBody = strictBody(MiB, {
   jsonrpc: text(10), id: { type: ["string", "integer", "number", "null"], maxLength: 200 }, method: text(200),
   params: opaqueObject, result: opaqueObject, error: opaqueObject,
 });
+export const identityDecisionBody = bodyPolicy(1024, {
+  allowUnknown: false,
+  required: ["decision", "csrf"],
+  properties: { decision: text(7, 1, { enum: ["approve", "cancel"] }), csrf: text(80, 1) },
+});
+
+export const identityTokenBody = bodyPolicy(16 * KiB, {
+  allowUnknown: false,
+  required: ["grant_type", "client_id", "client_secret", "redirect_uri", "code", "code_verifier"],
+  properties: {
+    grant_type: text(32, 1, { enum: ["authorization_code"] }),
+    client_id: text(100, 1),
+    client_secret: text(512, 1),
+    redirect_uri: text(2048, 1),
+    code: text(80, 1),
+    code_verifier: text(128, 43),
+  },
+});
+
 // RFC 7591 requires servers to ignore unrecognized client metadata, and real
 // clients send OIDC extensions (Codex sends application_type), so only the
 // fields the handler reads are typed.

@@ -56,7 +56,9 @@ paths = [
   "scripts/device-account-concurrency-smoke.mjs",
   "scripts/duplicate-account-absorb-smoke.mjs",
   "scripts/durable-identity-boundary-smoke.mjs",
+  "scripts/identity-challenges-smoke.mjs",
   "scripts/identity-provider-resolvers-smoke.mjs",
+  "scripts/identity-sign-in-smoke.mjs",
   "scripts/multi-account-password-wallet-smoke.mjs",
   "scripts/profile-account-recovery-smoke.mjs",
   "scripts/recover-split-provider-account.mjs",
@@ -99,6 +101,7 @@ paths = [
   "server/db/migrations/128_multi_account_password_wallet_isolation.sql",
   "server/db/migrations/181_account_l1_wallets.sql",
   "server/db/migrations/182_account_network_preferences.sql",
+  "server/identity-sign-in.js",
   "server/l1/account-network-mode.js",
   "server/l1/account-network-mode.test.mjs",
   "server/l1/wallet-balance-link.test.mjs",
@@ -113,6 +116,7 @@ paths = [
   "server/repositories/collaboration-proofs.js",
   "server/repositories/device-account-sets.js",
   "server/repositories/identity-approvals.js",
+  "server/repositories/identity-challenges.js",
   "server/repositories/identity-provider-resolvers.js",
   "server/route-auth.js",
   "server/runtime-store-account-login.js",
@@ -154,4 +158,12 @@ kind = "test"
 
 [[verification]]
 path = "server/l1/wallet-balance-link.test.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/identity-sign-in-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/identity-challenges-smoke.mjs"
 kind = "test"

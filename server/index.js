@@ -1,3 +1,4 @@
+import { handleIdentityRoute } from "./identity-sign-in.js";
 import { handlePromptRoute } from "./prompt-routes.js";
 import { handleReinstatementRoute } from "./reinstatement-routes.js";
 import { handleValidatorBundleRoute } from "./validator-bundles.js";
@@ -175,6 +176,15 @@ async function agentOriginForCurrentWalletSession(session = null, payload = {}) 
 
 async function routeApi(req, url, res) {
   const sessionId = cookieValue(req, sessionCookieName);
+  if (url.pathname.startsWith("/oauth/identity/")) {
+    await handleIdentityRoute({ req, res, url, sessionId });
+    return true;
+  }
+  // Reject identity codes even on idempotent endpoints such as terminal revocation.
+  if (/^Bearer\s+tnic_[A-Za-z0-9_-]{43}$/i.test(req.headers.authorization || "")) {
+    json(res, 401, { error: "invalid_token" });
+    return true;
+  }
   const session = await getSession(sessionId);
   if (await renewSessionIfDue(sessionId, session)) res.setHeader("set-cookie", sessionCookie(req, sessionId));
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {

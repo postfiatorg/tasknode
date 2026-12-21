@@ -49,7 +49,7 @@ const contentTypes = new Map([
   [".woff2", "font/woff2"],
 ]);
 
-export function securityHeaders() {
+export function securityHeaders({ formRedirectOrigin = "" } = {}) {
   const { read, publish } = hiveRelayLists();
   const relayOrigins = [...new Set([...DEFAULT_NOSTR_RELAYS, ...read, ...publish].map(url => new URL(url).origin))];
   const pfdocsFrameOrigin = (() => {
@@ -75,7 +75,7 @@ export function securityHeaders() {
       `frame-src 'self'${pfdocsFrameOrigin ? ` ${pfdocsFrameOrigin}` : ""}`,
       "object-src 'none'",
       "base-uri 'self'",
-      "form-action 'self'",
+      formRedirectOrigin ? `form-action 'self' ${formRedirectOrigin}` : "form-action 'self'",
       "frame-ancestors 'none'",
     ].join("; "),
   };
@@ -287,7 +287,7 @@ export async function enforceRoutePolicy(req, url, res, session) {
       return true;
     }
     try {
-      await readJson(req, bodyContract.maxBytes, bodyContract.schema);
+      await readJson(req, bodyContract.maxBytes, bodyContract.schema, { form: policy.form });
     } catch (error) {
       json(res, error?.status || 400, {
         ok: false,

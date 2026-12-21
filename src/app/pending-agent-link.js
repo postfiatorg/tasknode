@@ -10,10 +10,13 @@ export function pendingAgentLinkFromLocation() {
   if (typeof window === "undefined") return null;
   const hash = window.location.hash.replace(/^#\/?/, "");
   const match = hash.match(/^(activate|connect)(?:\/([A-Za-z0-9-]{4,12}))?(\/switch)?$/i);
-  if (!match) return null;
-  const code = match[2] && match[1].toLowerCase() === "activate" ? match[2].toUpperCase() : "";
-  const target = match[1].toLowerCase() === "activate" ? `/activate${code ? `?code=${encodeURIComponent(code)}` : ""}` : "/connect";
-  const link = { target, switchAccount: Boolean(match[3]), at: Date.now() };
+  // Identity login carries only a short-lived server reference. Never accept a return URL.
+  const resume = hash.match(/^identity\/([A-Za-z0-9_-]{43})$/);
+  if (!match && !resume) return null;
+  const code = match?.[2] && match[1].toLowerCase() === "activate" ? match[2].toUpperCase() : "";
+  const target = resume ? `/oauth/identity/authorize?resume=${resume[1]}`
+    : match[1].toLowerCase() === "activate" ? `/activate${code ? `?code=${encodeURIComponent(code)}` : ""}` : "/connect";
+  const link = { target, switchAccount: Boolean(match?.[3]), at: Date.now() };
   try {
     window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(link));
   } catch {
@@ -25,7 +28,8 @@ export function pendingAgentLinkFromLocation() {
 function storedLink() {
   try {
     const link = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) || "null");
-    return link && Date.now() - Number(link.at) < MAX_AGE_MS ? link : null;
+    if (!link || !/^\/(?:activate(?:\?code=[A-Z0-9-]{4,12})?|connect|oauth\/identity\/authorize\?resume=[A-Za-z0-9_-]{43})$/.test(link.target)) return null;
+    return Date.now() - Number(link.at) < MAX_AGE_MS ? link : null;
   } catch {
     return null;
   }

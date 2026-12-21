@@ -59,6 +59,52 @@ Migration 128 also defines `device_account_sets` and members.
 before accepting a delayed wallet response. `/api/auth/logout-all` serves a
 wider revocation purpose than ordinary logout.
 
+### Sign in with Task Node
+
+Configured first-party apps can ask a member to share identity once.
+This flow grants no scopes and creates no device, terminal session, access
+token or refresh token. The app manages its own session.
+
+The server reads `TASKNODE_IDENTITY_CLIENTS_JSON` as an array of objects.
+Each has a unique `client_id`, a display `name`, one canonical HTTPS
+`redirect_uri` and `client_secret_sha256` (64 hex digits, SHA-256 of the
+UTF-8 secret). The app backend holds the high-entropy secret. Keep it out
+of browser code and URLs. Callback URLs cannot contain user information,
+fragments, or preset `code`, `state` or `error` parameters. Missing, empty
+or invalid configuration disables both endpoints with HTTP 404.
+
+1. Open `GET /oauth/identity/authorize` with `response_type=code`, `client_id`,
+   the exact `redirect_uri`, fresh `state` and `nonce` (1–512 visible ASCII
+   characters each), `code_challenge_method=S256` and `code_challenge`.
+   Use unpadded base64url of the SHA-256 digest of a fresh
+   [PKCE verifier](https://www.rfc-editor.org/rfc/rfc7636#section-4.1).
+   Invalid requests fail locally. Signed-out browsers resume the request
+   after normal login using a single-use reference on a fixed local path.
+2. Every request shows the app name and asks for a decision. The same-origin
+   form posts to the authorize path with a single-use CSRF value bound to
+   that session, account and request. Cancel returns `error=access_denied`
+   and `state`. Approve returns `code` and `state`. Check the returned state
+   against the initiating browser session before exchange.
+3. Within 60 seconds the app backend sends an
+   `application/x-www-form-urlencoded` POST to `/oauth/identity/token` with
+   `grant_type=authorization_code`, `client_id`, `client_secret`, the same
+   `redirect_uri`, `code` and `code_verifier`. A successful response contains
+   exactly `account_id`, `handle` (empty if unset), `github` (linked GitHub
+   OAuth username with a matching provider identity, otherwise null),
+   `issued_at`, `expires_at`, `nonce` and `client_id`. Check nonce, client
+   and validity on the backend. Times are Unix seconds with a 60-second
+   validity window from exchange. Use `account_id` as the stable key.
+
+`server/repositories/identity-challenges.js` uses separate kinds in migration
+114's `auth_challenges`. Login references and consent expire in ten minutes.
+Codes are stored as SHA-256 hashes and bound to the client, callback and PKCE
+challenge. A single conditional delete consumes each matching row. The existing
+retention job prunes expired rows. Local development without PostgreSQL
+uses a bounded process-local map. Each approval records
+`identity_sign_in_approved` with the account and client IDs in the bounded
+auth event log. Responses use `Cache-Control: no-store`. Unsetting the
+configuration disables exchange immediately on processes using that config.
+
 ### Proof of wallet control
 
 `/api/auth/wallet/start` and `/api/auth/wallet/verify` concern login. Legacy
@@ -126,6 +172,8 @@ separation without asserting an active production session.
 
 - [`scripts/auth-session-repository-smoke.mjs`](../../scripts/auth-session-repository-smoke.mjs)
 - [`scripts/auth-challenge-repository-smoke.mjs`](../../scripts/auth-challenge-repository-smoke.mjs)
+- [`scripts/identity-sign-in-smoke.mjs`](../../scripts/identity-sign-in-smoke.mjs)
+- [`scripts/identity-challenges-smoke.mjs`](../../scripts/identity-challenges-smoke.mjs)
 - [`scripts/multi-account-password-wallet-smoke.mjs`](../../scripts/multi-account-password-wallet-smoke.mjs)
 - [`server/wallet-proof-option-d.test.mjs`](../../server/wallet-proof-option-d.test.mjs)
 - [`server/l1/account-network-mode.test.mjs`](../../server/l1/account-network-mode.test.mjs)
