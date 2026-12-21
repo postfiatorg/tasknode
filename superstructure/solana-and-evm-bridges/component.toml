@@ -31,7 +31,6 @@ path = "docs/wallet/navcoin-config.md"
 
 [code]
 paths = [
-  "contracts",
   "docs/specs/solana-and-evm-bridges.md",
   "docs/wiki/architecture/ethereum-deposit-rpc.md",
   "scripts/ethereum-deposit-repository-smoke.mjs",

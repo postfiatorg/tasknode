@@ -1,140 +1,45 @@
 # Wallet (L1 FastPay & Legacy)
 
+[LIVE · Task Node v2](../../superstructure/l1-wallet-and-fastpay/component.toml)
+
 ## Where this lives in the app
 
-[Payment latency and certificate recovery](l1-gateway-wallet-latency-v1.md)
-
-The sidebar **Wallet** action calls `openWalletSummary` in `src/app/App.jsx`.
-It opens `#wallet` in both modes, subject to the Legacy unlock prompt.
-`#l1-wallet` is also a direct L1 entry when the feature is enabled.
-
-| Entry | Route or destination | React surface |
-| --- | --- | --- |
-| Sidebar footer → Post Fiat L1 / Legacy | Account preference, no new hash | `NetworkModeSwitch` in `NetworkModeUi.jsx` |
-| Wallet or Profile menu → Wallet | `#wallet` | `PrimaryWalletView.jsx` selects `L1WalletView.jsx` or Legacy `WalletView.jsx` |
-| Direct L1 entry | `#l1-wallet` | `src/features/wallet/l1/L1WalletView.jsx` |
-| L1 banner → Set up wallet / Port history | Wallet or [History Port](chain-replay-and-indexers.md) modal | `NetworkModeBanner` and `HistoryPortModal` |
-| Protocol references | [FastPay article](https://postfiat.org/blog/sub-second-post-quantum-fastpay-x402/) · [FastPay guide](https://postfiat.org/guides/fastpay/) | External reading |
-
-[LIVE · Task Node v2 · `582d97cd`](../../superstructure/l1-wallet-and-fastpay/component.toml)
+`#wallet` selects the primary wallet by network. The app also has a gated `#l1-wallet` view. The network switch saves the account preference at `/api/account/network-mode`. [`src/app/App.jsx#App`](../../src/app/App.jsx) · [`src/features/wallet/PrimaryWalletView.jsx#PrimaryWalletView`](../../src/features/wallet/PrimaryWalletView.jsx) · [`src/app/network-mode-store.js#saveAccountNetworkMode`](../../src/app/network-mode-store.js)
 
 ## What users can do
 
-Create, restore or unlock the local Option D wallet. It uses an SLH-DSA root
-and ML-DSA-87 everyday signing key. **Wallet tools** offers Download encrypted
-backup, Legacy wallet (r…) when the host supplies the callback, and Lock L1
-wallet. Forced L1-only mode hides the switch and Legacy escape. Direct L1
-entry also lacks the Legacy callback.
+The L1 tabs are Home, Deposit & withdraw, NAVCoins, Market, Cash in, Send and Activity. Wallet tools offer encrypted backup, lock and an optional Legacy callback. [`src/features/wallet/l1/L1WalletView.jsx#VIEWS`](../../src/features/wallet/l1/L1WalletView.jsx) · [`src/features/wallet/l1/L1WalletView.jsx#WalletMenu`](../../src/features/wallet/l1/L1WalletView.jsx)
 
-| Seven L1 tabs | Action |
-| --- | --- |
-| Home | Inspect balances and holdings, manage FastPay. |
-| Deposit & withdraw | Move USDC through [bridge flows](solana-and-evm-bridges.md). |
-| NAVCoins | Browse the [gallery and reserve snapshots](navcoin-markets.md). |
-| Market | Select a NAVCoin for order book trading or subscription. |
-| Cash in | Check redemption terms for eligible units. |
-| Send | Transfer PFT or PFUSDC to a Post Fiat address. |
-| Activity | Follow signed transactions and incoming payments. |
-
-Tabs use local state. **Issuer desk** has an operator label in the source,
-but the consumer navigation omits it and directs issuer actions to the CLI.
-In Legacy mode a linked wallet may prompt for vault unlock before opening.
+Activity labels Solana bridge credits and withdrawal burns in PFUSDC for the matching testnet genesis. It sorts those history pages newest first and flags limited coverage when the index is unavailable. [`src/features/wallet/l1/activity-model.js#activityPage`](../../src/features/wallet/l1/activity-model.js) · [`shared/solana-testnet.js#SOLANA_TESTNET`](../../shared/solana-testnet.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
-### Account and custody
+### Local wallet
 
-`src/app/NetworkMode.jsx` and `src/app/network-mode-store.js` synchronize the
-account selection through `/api/account/network-mode`. Migration 182
-distinguishes `legacy` on postfiatd from `l1_testnet_1` on postfiat-testnet-1.
+The chain defaults to `postfiat-testnet-1`. Genesis selection checks `TASKNODE_L1_GENESIS_HASH`, `POSTFIAT_GENESIS_HASH` and the build value `VITE_POSTFIAT_GENESIS_HASH` in order before using the bundled pin. [`shared/l1-domain.js#configuredL1ChainId`](../../shared/l1-domain.js) · [`shared/l1-domain.js#GENESIS_HASH`](../../shared/l1-domain.js)
 
-The browser can update the selection before the request completes. Use the
-server's resolved mode after a failed change. The selection neither copies
-funds nor reassigns the chain on existing tasks.
+The wallet uses WASM for root key generation and everyday key appointment. Local vault encryption uses PBKDF2 and AES-256-GCM. [`src/features/wallet/l1/core.js#L1WalletCore`](../../src/features/wallet/l1/core.js) · [`src/features/wallet/l1/lib/vault.js#encryptVault`](../../src/features/wallet/l1/lib/vault.js)
 
-The wallet and NFT settlement helper default to the `postfiat-testnet-1`
-genesis pinned in `shared/l1-domain.js` and `scripts/l1-nft-settle.py`.
-Set `VITE_POSTFIAT_GENESIS_HASH` at build time to override the browser pin.
-At runtime, `TASKNODE_L1_GENESIS_HASH` takes precedence over
-`POSTFIAT_GENESIS_HASH`. Changing runtime settings cannot update an already
-built wallet. The FastPay payout domain still requires an explicit genesis
-and registry ID.
+### FastPay
 
-`src/features/wallet/l1/core.js` uses the WASM `root_wallet_keygen` export
-with chain ID, genesis hash, protocol version, root entropy and everyday seed.
-The bindings in `src/features/wallet/l1/wasm/postfiat_wallet_wasm.js` describe
-SLH-DSA-SHA2-256s root authority and ML-DSA-87 everyday consent.
+Wrap moves consensus funds into FastPay. Transfer and merge use `owned_sign_v3` and `owned_apply_v3`. Unwrap uses `owned_unwrap_sign_v3` and `owned_unwrap_apply_v3`. [`src/features/wallet/l1/lib/fastpay.js#executeWrapToFastPay`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeFastPayTransfer`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeFastPayMerge`](../../src/features/wallet/l1/lib/fastpay.js) · [`src/features/wallet/l1/lib/fastpay.js#executeUnwrapFromFastPay`](../../src/features/wallet/l1/lib/fastpay.js)
 
-`shared/l1-unified-kdf.js` also contains BIP39 and SHA3-384 derivation
-helpers, older ML-DSA-65 support and Option D backup import. The latter checks
-a supplied public key against the derived one. A derived string alone cannot
-establish a chain appointment.
-
-`src/features/wallet/l1/lib/vault.js` uses PBKDF2 and AES-256-GCM. Signing
-needs an unlocked current wallet. Neither the root backup nor everyday secret
-belongs in an RPC request.
-
-### Appointment and payment
-
-The core checks account state before calling `root_wallet_appoint_everyday`.
-An unfunded account can remain unappointed. After submission the wallet reads
-the epoch again. A pending appointment can outlive the polling deadline.
-
-`src/features/wallet/l1/FastPayPanel.jsx` exposes operations implemented in
-`src/features/wallet/l1/lib/fastpay.js`. Wrapping uses consensus funds and
-sequence. Sending spends versioned owned objects and returns any change.
-
-Merge consolidates fragments and needs at least two usable objects. An input
-limit can prevent a send even when the total looks sufficient. Fees must fit
-within the selected value.
-
-The transfer and merge paths collect validator votes with `owned_sign_v3` and
-apply a certificate through `owned_apply_v3`. Unwrap uses
-`owned_unwrap_sign_v3` and `owned_unwrap_apply_v3`.
-
-For self-unwrap, the core checks that the consumed inputs disappear and
-consensus balance reaches the expected target. A lagging read yields
-`unwrap_sync_pending`. Do not count the same value in both balances.
-
-On Home, **Add to FastPay** wraps PFT and **Unwrap to L1** returns it to
-consensus. The [sidebar credit pill](ai-inference-and-billing.md) hides
-the Legacy PFT and vault rows in L1 mode.
-
-### Activity and recovery
-
-For WebSocket push the browser calls `wallet_subscribe` over `/api/l1/rpc`. It tracks the current
-socket, resubscribes after reconnect and drops late subscriptions. A push
-prompts a refresh. It cannot replace final receipt evidence.
-
-`src/features/wallet/l1/Activity.jsx` presents history. The server exposes
-`/api/l1/history`. `server/l1/submit-recovery.js` looks for an exact signed
-envelope in committed single-transaction batches after transport failure. It
-never resubmits.
-
-The subscription tests simulate a second disconnect during resubscription.
-They also assert that locking the wallet or switching accounts stops updates,
-so an old socket cannot populate a new account view.
+The r12 bounds allow 64 inputs and 512 KiB of certificate JSON. For 25 validators the threshold is 17. Input selection accounts for fees. [`shared/fastpay-protocol.js#FASTPAY_MAX_INPUTS`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#MAX_CERT_JSON_BYTES`](../../shared/fastpay-protocol.js) · [`shared/fastpay-protocol.js#fastpayQuorumThreshold`](../../shared/fastpay-protocol.js) · [`src/features/wallet/l1/lib/fastpay.js#selectOwnedInputs`](../../src/features/wallet/l1/lib/fastpay.js)
 
 ## v2 Quantum-Resistant Chain Status & Known Gaps
 
-LIVE denotes the configured Option D wallet integration on
-`postfiat-testnet-1`. Actual payment depends on the relay, appointment,
-funding and validator responses. No wallet was unlocked or payment attempted
-for this catalog.
+[Certificate recovery](l1-gateway-wallet-latency-v1.md) replays a saved certificate. For an interrupted consensus submission, server recovery instead looks for the exact envelope in a committed single-transaction batch without resubmitting it. [`src/features/wallet/l1/lib/fastpay-finality.js#replayTransfer`](../../src/features/wallet/l1/lib/fastpay-finality.js) · [`server/l1/submit-recovery.js#createSubmitRecovery`](../../server/l1/submit-recovery.js)
 
-Legacy PFTL uses `src/wallet-core.js`, `/api/wallet/balance`,
-`/api/wallet/send/prepare` and `/api/wallet/send/submit`. The linked wallet
-records in 103 and 181 are distinct. An XRPL-style signature cannot authorize
-the Option D transaction.
+Self-unwrap can report `unwrap_sync_pending` while the consumed inputs and consensus balance catch up. The wallet resubscribes after socket reconnects. [`src/features/wallet/l1/core.js#L1WalletCore`](../../src/features/wallet/l1/core.js)
 
 ## Migrations & Verification tests
 
 ### Migrations
 
-- [`server/db/migrations/046_wallet_initiation_grants.sql`](../../server/db/migrations/046_wallet_initiation_grants.sql)
-- [`server/db/migrations/103_account_linked_wallets.sql`](../../server/db/migrations/103_account_linked_wallets.sql)
-- [`server/db/migrations/181_account_l1_wallets.sql`](../../server/db/migrations/181_account_l1_wallets.sql)
-- [`server/db/migrations/182_account_network_preferences.sql`](../../server/db/migrations/182_account_network_preferences.sql)
+- [`046_wallet_initiation_grants.sql`](../../server/db/migrations/046_wallet_initiation_grants.sql)
+- [`103_account_linked_wallets.sql`](../../server/db/migrations/103_account_linked_wallets.sql)
+- [`181_account_l1_wallets.sql`](../../server/db/migrations/181_account_l1_wallets.sql)
+- [`182_account_network_preferences.sql`](../../server/db/migrations/182_account_network_preferences.sql)
 
 ### Verification tests
 
@@ -144,3 +49,5 @@ the Option D transaction.
 - [`src/features/wallet/l1/custody-browser.test.mjs`](../../src/features/wallet/l1/custody-browser.test.mjs)
 - [`server/l1/submit-recovery.test.mjs`](../../server/l1/submit-recovery.test.mjs)
 - [`src/app/network-mode-store.test.mjs`](../../src/app/network-mode-store.test.mjs)
+- [`src/features/wallet/l1/lib/fastpay-finality.test.mjs`](../../src/features/wallet/l1/lib/fastpay-finality.test.mjs)
+- [`src/features/wallet/l1/lib/fastpay-send.test.mjs`](../../src/features/wallet/l1/lib/fastpay-send.test.mjs)
