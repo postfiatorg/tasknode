@@ -33,9 +33,10 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 DEFAULT_CHAIN_ID = os.environ.get("POSTFIAT_CHAIN_ID", "postfiat-testnet-1")
-DEFAULT_GENESIS_HASH = os.environ.get(
-    "POSTFIAT_GENESIS_HASH",
-    "80f4659518a4c8addc1e265a2c26bfab4cf055e75d5b66cf17342df897e5c614d8023a818c839002286ff7dd05171a98",
+DEFAULT_GENESIS_HASH = (
+    os.environ.get("TASKNODE_L1_GENESIS_HASH", "").strip()
+    or os.environ.get("POSTFIAT_GENESIS_HASH", "").strip()
+    or "ded9fc1113e6ca7325091d51277fd6a9b79ceb92a20c6aef633f5b86cce45db5bae4079ca309df20efa3691f5e55d5f1"
 )
 DEFAULT_PROTOCOL_VERSION = int(os.environ.get("POSTFIAT_PROTOCOL_VERSION", "1"))
 DEFAULT_ADDRESS_NAMESPACE = "postfiat.address.v1"

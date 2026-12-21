@@ -52,6 +52,14 @@ The browser can update the selection before the request completes. Use the
 server's resolved mode after a failed change. The selection neither copies
 funds nor reassigns the chain on existing tasks.
 
+The wallet and NFT settlement helper default to the `postfiat-testnet-1`
+genesis pinned in `shared/l1-domain.js` and `scripts/l1-nft-settle.py`.
+Set `VITE_POSTFIAT_GENESIS_HASH` at build time to override the browser pin.
+At runtime, `TASKNODE_L1_GENESIS_HASH` takes precedence over
+`POSTFIAT_GENESIS_HASH`. Changing runtime settings cannot update an already
+built wallet. The FastPay payout domain still requires an explicit genesis
+and registry ID.
+
 `src/features/wallet/l1/core.js` uses the WASM `root_wallet_keygen` export
 with chain ID, genesis hash, protocol version, root entropy and everyday seed.
 The bindings in `src/features/wallet/l1/wasm/postfiat_wallet_wasm.js` describe

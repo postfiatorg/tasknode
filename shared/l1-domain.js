@@ -8,8 +8,10 @@ export function configuredL1ChainId(env = runtime) {
 }
 
 export const CHAIN_ID = configuredL1ChainId();
-export const GENESIS_HASH = runtime.TASKNODE_L1_GENESIS_HASH || runtime.POSTFIAT_GENESIS_HASH
-  || build.VITE_POSTFIAT_GENESIS_HASH || '80f4659518a4c8addc1e265a2c26bfab4cf055e75d5b66cf17342df897e5c614d8023a818c839002286ff7dd05171a98';
+// Fly builds the wallet without build args. Keep this pin in sync with the NFT settlement helper.
+export const GENESIS_HASH = [runtime.TASKNODE_L1_GENESIS_HASH, runtime.POSTFIAT_GENESIS_HASH, build.VITE_POSTFIAT_GENESIS_HASH]
+  .map(value => String(value ?? '').trim()).find(Boolean)
+  || 'ded9fc1113e6ca7325091d51277fd6a9b79ceb92a20c6aef633f5b86cce45db5bae4079ca309df20efa3691f5e55d5f1';
 export const PFUSDC_ASSET_ID = runtime.POSTFIAT_PFUSDC_ASSET_ID
   || build.VITE_POSTFIAT_PFUSDC_ASSET_ID || 'c72ae06a60d65e7e4c637baf8733737576b483347ef8f09c4fb580b49e8d4125a2e101d963e5efb9566c14dffc525a8c';
 export const PFUSDC_SOLANA_SERIES_ID = runtime.POSTFIAT_PFUSDC_SOLANA_SERIES_ID

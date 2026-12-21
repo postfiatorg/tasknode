@@ -39,6 +39,11 @@ test('changed quote, intent, chain domain and unreviewed quote cannot sign', asy
   const wrong = new TxBuilder({ call: async () => ({ ok: true, result: { ...quote, chain_id: 'wrong' } }) });
   await assert.rejects(wrong.quote(intent, address), /postfiat-testnet-1/);
 });
+test('a retired r11 fee quote on the same chain ID is rejected before signing', async () => {
+  const retired = '80f4659518a4c8addc1e265a2c26bfab4cf055e75d5b66cf17342df897e5c614d8023a818c839002286ff7dd05171a98';
+  const builder = new TxBuilder({ call: async () => ({ ok: true, result: { ...quote, genesis_hash: retired } }) });
+  await assert.rejects(builder.quote(intent, address), /Fee quote does not match/);
+});
 test('exact PFT conversion rejects precision loss, zero, negatives and unsafe amounts', () => {
   assert.equal(pftInputAtoms('1.000001'), '1000001');
   for (const value of ['0', '-1', '0.0000001', '1e6', '9999999999999999999']) assert.throws(() => pftInputAtoms(value));

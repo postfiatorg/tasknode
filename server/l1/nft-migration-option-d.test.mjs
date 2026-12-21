@@ -730,6 +730,7 @@ test("scripts/l1-nft-settle.py handles Option D dry-run, live mock rpc-serve fin
   assert.equal(offlineOut.ok, true);
   assert.equal(offlineOut.dry_run, true);
   assert.equal(offlineOut.chain_id, POSTFIAT_TESTNET_1_CHAIN_ID);
+  assert.equal(offlineOut.unsigned_tx.genesis_hash, POSTFIAT_TESTNET_1_GENESIS_HASH);
   assert.equal(offlineOut.unsigned_tx.everyday_intent.chain_hash, "SHA3-384");
   assert.equal(offlineOut.unsigned_tx.signature_algorithm_id, "ML-DSA-87");
 
