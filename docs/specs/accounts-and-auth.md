@@ -4,11 +4,13 @@
 
 ## Where this lives in the app
 
-Settings opens on General by default. Its sections include Security, Data controls, Billing, Validator and API keys. [`src/app/app-shell-shared.jsx#settingsPageFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/features/settings/AppDialogs.jsx#SettingsModal`](../../src/features/settings/AppDialogs.jsx)
+Settings opens on General by default. Its sections include Security, Data controls, Billing, Validator and API keys. [`src/app/app-shell-shared.jsx#settingsPageFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/features/settings/AppDialogs.jsx#SettingsModal`](../../src/features/settings/AppDialogs.jsx) · [`src/app/app-shell-shared.jsx#SETTINGS_PAGES`](../../src/app/app-shell-shared.jsx)
 
 ## What users can do
 
 The app exposes the current session, provider login, email challenges and wallet login. Password login, reset, switching retained accounts and logout use the account router. Passwords use Argon2id. [`server/index.js#routeApi`](../../server/index.js) · [`server/account-auth-routes.js#handleAccountAuthRoutes`](../../server/account-auth-routes.js) · [`server/repositories/account-passwords.js#passwordHash`](../../server/repositories/account-passwords.js) · [`server/repositories/account-passwords.js#ARGON2_OPTIONS`](../../server/repositories/account-passwords.js)
+
+`/api/auth/logout` removes the current account from this browser and can switch to the first remaining account. `/api/auth/logout-all` revokes the browser’s retained account set and destroys the current session. [`server/account-auth-routes.js#handleAccountAuthRoutes`](../../server/account-auth-routes.js) · [`server/account-switching.js#accountLogoutCurrent`](../../server/account-switching.js) · [`server/account-switching.js#accountLogoutAll`](../../server/account-switching.js)
 
 ### Sign in with Task Node
 
@@ -16,7 +18,7 @@ Configured first-party clients request one-time identity sharing at `/oauth/iden
 
 Each registered client has a unique ID, display name, canonical HTTPS redirect and SHA-256 secret digest. The consent screen shows the app, account ID, handle and verified GitHub name, with placeholders for missing names. [`server/identity-sign-in.js#configuredIdentityClients`](../../server/identity-sign-in.js) · [`server/identity-sign-in.js#authorize`](../../server/identity-sign-in.js)
 
-Login resumption and consent each last ten minutes. Consent binds to the account and session. Cancel sends `access_denied`. Approval returns a single-use code valid for 60 seconds. PostgreSQL commits issuance and the approval event together. [`server/repositories/identity-challenges.js#saveIdentityRequest`](../../server/repositories/identity-challenges.js) · [`server/repositories/identity-challenges.js#createConsent`](../../server/repositories/identity-challenges.js) · [`server/identity-sign-in.js#decide`](../../server/identity-sign-in.js) · [`server/repositories/identity-challenges.js#createIdentityCode`](../../server/repositories/identity-challenges.js)
+Login resumption and consent each last ten minutes. Consent binds to the account and session. Cancel sends `access_denied`. Approval returns a single-use code valid for 60 seconds. PostgreSQL commits issuance and the approval event together. If the audit write fails, the transaction aborts. [`server/repositories/identity-challenges.js#saveIdentityRequest`](../../server/repositories/identity-challenges.js) · [`server/repositories/identity-challenges.js#createConsent`](../../server/repositories/identity-challenges.js) · [`server/identity-sign-in.js#decide`](../../server/identity-sign-in.js) · [`server/repositories/identity-challenges.js#createIdentityCode`](../../server/repositories/identity-challenges.js)
 
 ## How it fits together (data layer, APIs & dependencies)
 
@@ -27,6 +29,10 @@ The backend exchanges the code at `/oauth/identity/token` using a form with the 
 ### Wallet links
 
 A signed-in account requests `/api/account/l1-wallet/challenge` and posts the response to `/api/account/l1-wallet/link`. The server checks the appointed everyday key and epoch, the signed challenge and the message key binding. [`server/l1/wallet-link-routes.js#handleAccountL1WalletRoute`](../../server/l1/wallet-link-routes.js) · [`server/l1/wallet-link-routes.js#verifyOnChainEverydayKey`](../../server/l1/wallet-link-routes.js) · [`server/wallet-proof.js#verifyOptionDWalletBootstrap`](../../server/wallet-proof.js)
+
+Account sign-in, wallet ownership and local vault access are separate. Resetting the account password replaces the credential and revokes account sessions. It cannot recreate the seed in the browser’s encrypted mnemonic vault. [`server/account-password-auth.js#passwordResetVerify`](../../server/account-password-auth.js) · [`src/wallet-core.js#saveEncryptedMnemonicVault`](../../src/wallet-core.js) · [`src/wallet-core.js#unlockEncryptedMnemonicVault`](../../src/wallet-core.js)
+
+Migration 181 permits one wallet record per account and chain. A linked address can have one active owner per chain. [`server/db/migrations/181_account_l1_wallets.sql#account_l1_wallets_active_addr_unique_idx`](../../server/db/migrations/181_account_l1_wallets.sql)
 
 ## Network preference
 

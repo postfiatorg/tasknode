@@ -8,7 +8,7 @@
 
 ## What users can do
 
-Directory supports search, validator filtering and column sorting. Sorting preserves the composite rank. Profile links depend on discoverability. [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx) · [`src/features/directory/DirectoryView.jsx#sortOperators`](../../src/features/directory/DirectoryView.jsx) · [`src/features/directory/DirectoryView.jsx#OperatorRow`](../../src/features/directory/DirectoryView.jsx)
+Both views offer validator filtering and sortable column headers. L1 adds Find operator (handle or display name), a sort menu and Link validator. Sorting keeps the composite rank. Rows link to profiles when `hasPublicProfile` is true. [`src/features/directory/DirectoryView.jsx#DirectoryView`](../../src/features/directory/DirectoryView.jsx) · [`src/features/directory/DirectoryView.jsx#sortOperators`](../../src/features/directory/DirectoryView.jsx) · [`src/features/directory/DirectoryView.jsx#OperatorRow`](../../src/features/directory/DirectoryView.jsx)
 
 The default score is **3 × network tasks + personal tasks + earned PFT / 25,000 + alignment**. The server can override the weights. Missing alignment contributes zero. The alignment window defaults to 30 days. [`server/repositories/directory-leaderboard.js#directoryLeaderboardScore`](../../server/repositories/directory-leaderboard.js) · [`server/repositories/directory-leaderboard.js#DIRECTORY_LEADERBOARD_RANK_FORMULA`](../../server/repositories/directory-leaderboard.js) · [`server/repositories/alignment-score.js#ALIGNMENT_WINDOW_DAYS`](../../server/repositories/alignment-score.js)
 

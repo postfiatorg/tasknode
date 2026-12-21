@@ -10,7 +10,7 @@ The browser mounts App at `root`. The shell reads the first hash segment, includ
 
 The sidebar changes views, closes open menus and collapses on mobile. Settings resolves its own page and defaults to General. Returning to Chat clears the hash. [`src/app/App.jsx#navigateToView`](../../src/app/App.jsx) · [`src/app/app-shell-shared.jsx#settingsPageFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/app-shell-shared.jsx#writeViewLocation`](../../src/app/app-shell-shared.jsx)
 
-Task links accept an ID in the hash path or a `taskId` query parameter, with the query taking priority. Non-document `#docs/<slug>` links open Help. [`src/app/app-shell-shared.jsx#taskIdFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/app-shell-shared.jsx#viewFromLocation`](../../src/app/app-shell-shared.jsx)
+Task links use `#tasks/<id>` or `#tasks?taskId=<id>`. A nonempty `taskId` inside the hash takes precedence over the path. The parser ignores the page query. For `#docs/<slug>`, Help handles slugs that fail the 36-character hex-and-hyphen test. [`src/app/app-shell-shared.jsx#taskIdFromLocation`](../../src/app/app-shell-shared.jsx) · [`src/app/app-shell-shared.jsx#viewFromLocation`](../../src/app/app-shell-shared.jsx)
 
 ## How it fits together (data layer, APIs & dependencies)
 
