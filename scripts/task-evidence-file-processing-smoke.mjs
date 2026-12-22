@@ -23,9 +23,9 @@ async function processFile({ bytes, name, type }) {
     },
     method: "file",
     value: name,
-    env: { AMBIENT_API_KEY: "evidence-file-smoke", INFERENCE_AMBIENT_BACKUP_ENABLED: "true" },
+    env: { VERCEL_AI_GATEWAY_API_KEY: "evidence-file-smoke" },
     fetchImpl: async () => new Response(JSON.stringify({
-      id: "ambient_vision_document_smoke",
+      id: "gateway_vision_document_smoke",
       model: "moonshotai/kimi-k2.7-code",
       choices: [{ message: { content: "The rendered page visibly contains the verification evidence text." } }],
     }), { status: 200, headers: { "content-type": "application/json" } }),
@@ -179,7 +179,7 @@ function samplePdf() {
     file: { dataUrl: dataUrl(png, "image/png"), name: "dense-terminal.png", size: png.length, type: "image/png" },
     method: "screenshot",
     task: { title: "Link wallet to validator" },
-    env: { AMBIENT_API_KEY: "evidence-file-smoke", INFERENCE_AMBIENT_BACKUP_ENABLED: "true" },
+    env: { VERCEL_AI_GATEWAY_API_KEY: "evidence-file-smoke" },
     fetchImpl: async (_url, init) => {
       requested = JSON.parse(init.body).max_tokens;
       const truncated = requested < reasoningTokens + 300;

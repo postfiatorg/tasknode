@@ -1,4 +1,4 @@
-import { inferenceError, providerApiKey, providerBaseUrl } from "./inference-policy.js";
+import { inferenceError, providerApiKey, providerBaseUrl, requireZeroRetentionProvider } from "./inference-policy.js";
 import { createInferenceSseParser, gatewayProviderOptions, outputTextFromInference } from "./inference-protocol.js";
 
 function abortable(promise, signal) {
@@ -57,12 +57,15 @@ function providerError(provider, response, body) {
 }
 
 export async function inferenceHttp(provider, path, { body, env = process.env, fetchImpl = fetch, signal, method = "POST" } = {}) {
+  requireZeroRetentionProvider(provider);
   const apiKey = providerApiKey(provider, env, body?.model);
   const headers = { accept: body?.stream ? "text/event-stream" : "application/json" };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   // Direct transport callers must meet the same policy as normalized chat.
-  if (body && provider === "vercel") body = { ...body, providerOptions: gatewayProviderOptions(body.providerOptions) };
-  if (body) headers["content-type"] = "application/json";
+  if (body) {
+    body = { ...body, providerOptions: gatewayProviderOptions(body.providerOptions) };
+    headers["content-type"] = "application/json";
+  }
   try {
     return await abortable(fetchImpl(`${providerBaseUrl(provider, env)}${path}`, {
       method, headers, body: body ? JSON.stringify(body) : undefined, signal,
@@ -91,55 +94,15 @@ export async function readInferenceJson(provider, response, signal) {
   return body;
 }
 
-function addUsage(total, usage) {
-  if (!usage) return total;
-  if (!total) return structuredClone(usage);
-  const result = { ...total };
-  for (const [key, value] of Object.entries(usage)) {
-    if (typeof value === "number") result[key] = Number(total[key] || 0) + value;
-    else if (value && typeof value === "object" && !Array.isArray(value)) result[key] = addUsage(total[key], value);
-  }
-  return result;
-}
-
 export async function completeWithProvider(provider, request, options) {
   return withInferenceDeadline({ ...options, provider }, async (signal) => {
-    let body;
-    let current = request;
-    let usage = null;
-    let toolRounds = 0;
-    let searchCalls = 0;
-    const maxRounds = Math.max(1, Math.min(6, Number(options.env?.AMBIENT_MAX_TOOL_ROUNDS) || 3));
-    while (true) {
-      const response = await inferenceHttp(provider, "/chat/completions", { ...options, body: current, signal });
-      body = await readInferenceJson(provider, response, signal);
-      usage = addUsage(usage, body.usage);
-      const message = body.choices?.[0]?.message;
-      const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
-      if (!calls.length) break;
-      if (provider !== "ambient" || !current.enabled_tools?.includes("websearch")) {
-        throw inferenceError("inference_unexpected_tool_calls", { status: 422, provider });
-      }
-      if (toolRounds >= maxRounds) throw inferenceError("inference_tool_round_limit", { status: 422, provider });
-      const toolsResponse = await inferenceHttp(provider, "/tools", { ...options, body: { tool_calls: calls }, signal });
-      const toolsBody = await readInferenceJson(provider, toolsResponse, signal);
-      const results = Array.isArray(toolsBody.tool_calls) ? toolsBody.tool_calls : [];
-      if (results.length !== calls.length || results.some((tool, i) => tool.id !== calls[i].id || tool.content?.success === false)) {
-        throw inferenceError("inference_tool_execution_failed", { status: 502, provider });
-      }
-      current = { ...current, messages: [...current.messages,
-        { role: "assistant", content: message.content || "", tool_calls: calls },
-        ...results.map((tool) => ({ role: "tool", tool_call_id: tool.id, content: JSON.stringify(tool.content ?? tool.result ?? {}) })),
-      ] };
-      toolRounds += 1;
-      searchCalls += calls.length;
-    }
-    if (searchCalls) usage = { ...usage, server_tool_use: { ...usage?.server_tool_use, web_search_requests: searchCalls } };
-    if (usage) body.usage = usage;
+    const response = await inferenceHttp(provider, "/chat/completions", { ...options, body: request, signal });
+    const body = await readInferenceJson(provider, response, signal);
+    if (body.choices?.[0]?.message?.tool_calls?.length) throw inferenceError("inference_unexpected_tool_calls", { status: 422, provider });
     if (body.choices?.[0]?.finish_reason === "length") throw inferenceError("inference_response_truncated", { status: 422, provider });
     const text = outputTextFromInference(body);
     if (!text) throw inferenceError("inference_empty_response", { status: 502, provider });
-    return { body, request, text, id: body.id || null, model: body.model || request.model, usage: usage || null, toolRounds };
+    return { body, request, text, id: body.id || null, model: body.model || request.model, usage: body.usage || null, toolRounds: 0 };
   });
 }
 

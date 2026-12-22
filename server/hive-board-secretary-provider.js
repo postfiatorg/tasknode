@@ -2,7 +2,7 @@ import { stripMarkdownFence } from "./inference-text.js";
 import { createHash } from "node:crypto";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
 import { hiveBoardSecretaryPromptVersion } from "./repositories/hive-board-secretary.js";
-import { resolveInferenceModel, inferenceChatCompletion, inferenceConfigured } from "./inference.js";
+import { configuredInferenceModel, inferenceChatCompletion, inferenceConfigured } from "./inference.js";
 
 const boardSecretaryPrompt = loadPrompt("hive/glm_board_secretary_status_memo_v1.md");
 
@@ -19,7 +19,7 @@ export function hiveBoardSecretaryProvider() {
 }
 
 export function hiveBoardSecretaryModel(env = process.env) {
-  return resolveInferenceModel({ model: env.TASKNODE_HIVE_BOARD_SECRETARY_MODEL, capability: "strict_json", env });
+  return configuredInferenceModel({ model: env.TASKNODE_HIVE_BOARD_SECRETARY_MODEL, capability: "strict_json", env });
 }
 
 export function hiveBoardSecretaryPromptDigest() {

@@ -38,7 +38,6 @@ import {
 } from "./chat-router.js";
 export { chatEstimate, chatEstimateForAccount } from "./chat-estimate.js";
 import { recordAuthEvent } from "./runtime-store.js";
-import { ambientBackupEnabled } from "./inference-policy.js";
 import { gatewayCreditStatus, publicGatewayCreditView } from "./inference-credits.js";
 import { taskGenerationInferenceModels } from "./task-generation-contract.js";
 import { findAccountByEmail, getOrCreateEmailAccount } from "./repositories/accounts.js";
@@ -759,11 +758,11 @@ export async function readiness({ creditWaitMs } = {}) {
       ].filter(Boolean),
     },
     llm: {
-      ambientConfigured: ambientBackupEnabled() && chatProviderConfigured("ambient"),
+      ambientConfigured: false,
       profileNftImageConfigured: process.env.TASKNODE_PROFILE_NFT_RENDERER_CONFIGURED === "true",
       aiGatewayConfigured: chatProviderConfigured("vercel"),
       defaultProvider: "vercel",
-      backupProvider: ambientBackupEnabled() ? "ambient" : "",
+      backupProvider: "",
       gatewayCredits,
       warnings: gatewayCredits.warning ? [gatewayCredits.warning] : [],
     },

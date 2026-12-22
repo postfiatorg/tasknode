@@ -66,6 +66,22 @@ try {
   assert.ok(!chatModes().some(mode => mode.label.includes("Fable")));
   // All selected models use the same gateway retention policy.
   const { ambientChatRequest } = await import("../server/chat-router.js");
+  for (const mode of ["Instant", "Thinking", "Help"]) {
+    const capability = { Instant: "instant_text", Thinking: "reasoning_text", Help: "fast_text" }[mode];
+    const body = ambientChatRequest({ mode, model: modelForMode(mode), message: "ready", conversationId: "zdr" });
+    assert.equal(body.providerOptions.gateway.zeroDataRetention, true);
+    for (const enabled of ["true", "false"]) {
+      const env = { VERCEL_AI_GATEWAY_API_KEY: "fixture", VERCEL_AI_GATEWAY_BASE_URL: "https://gateway.invalid",
+        AMBIENT_API_KEY: "backup", INFERENCE_AMBIENT_BACKUP_ENABLED: enabled };
+      for (const complete of [inferenceChatCompletion, inferenceChatCompletionStream]) {
+        const hosts = [];
+        const fetchImpl = async url => { hosts.push(new URL(url).host); return Response.json({}, { status: 503 }); };
+        await assert.rejects(complete({ env, body, capability, fetchImpl }),
+          { code: enabled === "true" ? "inference_zdr_fallback_forbidden" : "inference_http_503" });
+        assert.deepEqual(hosts, ["gateway.invalid"]);
+      }
+    }
+  }
   for (const mode of Object.keys(apiChatModels)) {
     const request = normalizeInferenceRequest(ambientChatRequest({ mode, model: apiChatModels[mode].defaultModel, message: "ready", conversationId: "zdr" }), { capability: "selected_model" });
     assert.equal(request.providerOptions.gateway.zeroDataRetention, true, mode);

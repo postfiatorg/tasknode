@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { chatMemoryContextForAccount, formatChatMemoryContext } from "./chat-memory-context.js";
-import { inferenceChatCompletion, outputTextFromInference } from "./inference.js";
+import { INFERENCE_MODELS, inferenceChatCompletion, outputTextFromInference } from "./inference.js";
 import { inferenceProviderUsage } from "./inference-usage.js";
 import { deleteContextBriefings, getContextBriefing, saveContextBriefing } from "./repositories/stress-zero.js";
 
-// The briefing model: the 1214 edition of DeepSeek V4.1 Flash on Vercel AI Gateway,
-// routed only to providers that keep no data.
-export const CONTEXT_BRIEFING_MODEL = "deepseek/deepseek-v4.1-flash-1214";
+// Briefings and Stress Zero follow the active Flash edition.
+export const CONTEXT_BRIEFING_MODEL = INFERENCE_MODELS.reasoningText;
 export const zeroRetention = Object.freeze({ gateway: { zeroDataRetention: true } });
 
 // A changed memory replaces a cached briefing only after it is this old, so an

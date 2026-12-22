@@ -10,9 +10,6 @@ const copiedKeys = [
   "VERCEL_AI_GATEWAY_API_KEY",
   "AI_GATEWAY_API_KEY",
   "VERCEL_AI_GATEWAY_BASE_URL",
-  "INFERENCE_AMBIENT_BACKUP_ENABLED",
-  "AMBIENT_API_KEY",
-  "AMBIENT_BASE_URL",
   "TASKNODE_TASKGEN_MODEL",
   "TASKNODE_TASK_REVIEW_MODEL",
   "PFTL_RPC_URL",
@@ -79,8 +76,8 @@ next.TASKNODE_TASK_REVIEW_MODEL ||= "deepseek/deepseek-v4.1-flash-1214";
 await writeFile(targetPath, serializeEnv(next), { mode: 0o600 });
 await chmod(targetPath, 0o600);
 
-const missing = !next.VERCEL_AI_GATEWAY_API_KEY && !next.AI_GATEWAY_API_KEY && !next.AMBIENT_API_KEY
-  ? ["VERCEL_AI_GATEWAY_API_KEY (primary) or AMBIENT_API_KEY (backup)"] : [];
+const missing = !next.VERCEL_AI_GATEWAY_API_KEY && !next.AI_GATEWAY_API_KEY
+  ? ["VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY"] : [];
 console.log(`wrote ${targetPath}`);
 console.log(`namespace=${next.TASKNODE_LOCAL_NAMESPACE}`);
 console.log("local_authority_seed=configured");

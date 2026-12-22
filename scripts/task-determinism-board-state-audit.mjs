@@ -459,7 +459,7 @@ async function main() {
     environment: {
       repoPath: process.cwd(),
       appUrl: "https://tasknodeofficial-dev.fly.dev/",
-      provider: "vercel_with_ambient_backup",
+      provider: "vercel",
       model: taskgenModel,
       promptVersion: taskgenPromptVersion,
       promptDigest: promptDigest(systemPrompt),

@@ -140,7 +140,7 @@ function usage() {
     "  npm run deathmarch -- --poll --seed-file ./deathmarchseed.txt",
     "",
     "Required env:",
-    "  VERCEL_AI_GATEWAY_API_KEY (primary); AMBIENT_API_KEY (backup)",
+    "  VERCEL_AI_GATEWAY_API_KEY",
     "  DEATHMARCH_DISCORD_WEBHOOK_URL or DISCORD_BOT_TOKEN + DEATHMARCH_DISCORD_CHANNEL_ID",
     "",
     "Optional env:",

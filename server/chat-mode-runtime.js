@@ -1,10 +1,9 @@
-import { ambientBackupEnabled } from "./inference-policy.js";
 import { apiChatModels } from "./chat-api-models.js";
 import {
   INFERENCE_MODELS,
   inferenceConfigured,
   inferenceProviderConfigured,
-  resolveInferenceModel,
+  configuredInferenceModel,
 } from "./inference.js";
 import { effectiveDefaultChatMode, fallbackChatModeLabel } from "./chat-mode-defaults.js";
 
@@ -133,7 +132,7 @@ export function normalizedChatMode(mode) {
 export function modelForMode(mode) {
   const normalizedMode = normalizedChatMode(mode);
   const config = chatModeConfig(normalizedMode);
-  return resolveInferenceModel({
+  return configuredInferenceModel({
     model: config.defaultModel,
     capability: config.capability,
   });
@@ -142,7 +141,8 @@ export function modelForMode(mode) {
 export function chatExecutionStatus(mode) {
   const normalizedMode = normalizedChatMode(mode);
   const config = chatModeConfig(normalizedMode);
-  const primaryConfigured = inferenceProviderConfigured("vercel", process.env, modelForMode(normalizedMode));
+  const model = modelForMode(normalizedMode);
+  const primaryConfigured = inferenceProviderConfigured("vercel", process.env, model);
   const configured = config.exactModel ? primaryConfigured : inferenceConfigured();
   const enabled = configured && (config.exactModel ? process.env.INFERENCE_CHAT_ENABLED !== "false" : chatProviderEnabled(config.provider));
 
@@ -150,11 +150,11 @@ export function chatExecutionStatus(mode) {
     mode: normalizedMode,
     provider: config.provider,
     providerLabel: config.providerLabel || config.provider,
-    model: modelForMode(normalizedMode),
+    model,
     configured,
     primaryConfigured,
-    backupConfigured: !config.exactModel && ambientBackupEnabled() && chatProviderConfigured("ambient"),
-    backupProvider: !config.exactModel && ambientBackupEnabled() ? "ambient" : "",
+    backupConfigured: false,
+    backupProvider: "",
     enabled,
     status: enabled ? "ready" : configured ? "disabled" : "missing_config",
   };

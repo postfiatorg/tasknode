@@ -43,11 +43,9 @@ tier. An estimate cannot substitute for returned provider usage.
 updates Vercel defaults. Fly can override individual worker models
 independently.
 
-`server/inference.js` routes selected-model calls only to Vercel AI Gateway.
-Every Vercel inference call, including embeddings, explicitly requires zero data retention.
-Other eligible requests can use Ambient backup when
-`INFERENCE_AMBIENT_BACKUP_ENABLED` is explicitly true. The checked-in Fly
-environment does not request this backup.
+Shared inference uses Vercel AI Gateway with zero data retention for every
+request, including embeddings. A missing key or failed gateway call cannot
+send a request to Ambient, even with `INFERENCE_AMBIENT_BACKUP_ENABLED=true`.
 
 ### Execution and failure
 

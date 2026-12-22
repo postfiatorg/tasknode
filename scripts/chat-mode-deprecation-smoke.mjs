@@ -44,4 +44,9 @@ assert.equal(contextEditEstimate.mode, "Thinking");
 assert.equal(contextEditEstimate.model, "deepseek/deepseek-v4.1-flash-1214");
 assert.equal(contextEditEstimate.estimatedWebSearchCalls, 0);
 
+process.env.INFERENCE_MODEL_REASONING = "deepseek/deepseek-v4-pro";
+assert.equal(chatEstimate({ message: "test", mode: "Thinking" }).model, "deepseek/deepseek-v4-pro");
+const { normalizeInferenceRequest } = await import("../server/inference.js");
+assert.throws(() => normalizeInferenceRequest({ messages: [] }), { code: "inference_model_unsupported" });
+
 console.log("chat mode deprecation smoke ok");

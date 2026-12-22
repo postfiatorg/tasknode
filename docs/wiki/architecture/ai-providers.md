@@ -11,9 +11,11 @@ and each Jobs embedding batch. Caller options cannot turn it off. Catalogue
 and credit checks are metadata reads without inference payloads. Separate
 services below have their own retention policies.
 
-Ambient was deprecated on 2026-10-27. Nothing falls back to it; the route remains
-in code only behind `INFERENCE_AMBIENT_BACKUP_ENABLED=true` for an emergency
-re-enable, and historical completions keep their recorded `ambient` provider.
+All shared requests require zero retention, including Docs and background
+workers. Ambient cannot receive them. If the legacy backup switch and key
+are both set, a blocked fallback returns `inference_zdr_fallback_forbidden`
+with the original gateway error as its cause. Historical completions keep
+their recorded provider.
 
 ## Models
 
@@ -76,9 +78,17 @@ Fallback providers for task generation are a separate, unshipped proposal:
 - `INFERENCE_CHAT_ENABLED=false` disables chat inference.
 - Capability overrides: `INFERENCE_MODEL_INSTANT`, `INFERENCE_MODEL_FAST_TEXT`, `INFERENCE_MODEL_REASONING`, `INFERENCE_MODEL_STRUCTURED`, `INFERENCE_MODEL_RESEARCH`, and `INFERENCE_MODEL_VISION`.
 - Task generation: `TASKNODE_TASKGEN_MODEL` and `TASKNODE_NETWORK_TASKGEN_MODEL` (default Kimi K3.1 Pro), `TASKNODE_TASKGEN_REASONING_EFFORT` and `TASKNODE_NETWORK_TASKGEN_REASONING_EFFORT`.
-- Deprecated: `AMBIENT_API_KEY`, `AMBIENT_BASE_URL` and `AMBIENT_BACKUP_MODEL_*` take effect only with `INFERENCE_AMBIENT_BACKUP_ENABLED=true`; `AMBIENT_MODEL_*` aliases are no longer read.
+- `INFERENCE_AMBIENT_BACKUP_ENABLED=true` cannot override zero retention.
 
-For new calls, the 1017 edition, unversioned V4.1 Flash, V4 Flash
+### Emergency Flash rollback
+
+Set `INFERENCE_FLASH_EDITION=1017` and restart the app and all workers on
+the same release. This single setting redirects Flash defaults, aliases and
+explicit 1214 settings, including Stress Zero and Context Briefings. Both
+editions support image input. Zero retention and historical cost records stay
+intact. Unset the setting and restart all processes to restore 1214.
+
+By default, the 1017 edition, unversioned V4.1 Flash, V4 Flash
 (including 0731) and registered GLM 5.2 and 5.3 aliases resolve to 1214.
 Completed runs keep their original provider, model and cost. Profile snapshot
 lookups and task replay keys use the resolved model for new requests. Changing

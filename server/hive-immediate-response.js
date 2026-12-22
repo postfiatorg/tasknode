@@ -5,7 +5,7 @@ import {
 } from "./chat-attachment-utils.js";
 import { actualChatCost } from "./chat-router.js";
 import { loadPrompt, promptDigest, renderPromptTemplate } from "./prompt-registry.js";
-import { resolveInferenceModel, inferenceConfigured, inferenceFetchCompatibility } from "./inference.js";
+import { configuredInferenceModel, inferenceConfigured, inferenceFetchCompatibility } from "./inference.js";
 import { getChatMessagesForWrite } from "./repositories/chat-billing.js";
 import { buildBoardManagerSourcePacket } from "./repositories/board-manager.js";
 import { buildHiveSecretarySourcePacket } from "./repositories/hive-context.js";
@@ -282,7 +282,7 @@ export function hiveImmediateResponseStatus() {
 }
 
 function hiveImmediateModel() {
-  return resolveInferenceModel({ model: process.env.TASKNODE_HIVE_IMMEDIATE_MODEL, capability: "fast_text" });
+  return configuredInferenceModel({ model: process.env.TASKNODE_HIVE_IMMEDIATE_MODEL, capability: "fast_text" });
 }
 
 function hiveImmediateMaxTokens() {

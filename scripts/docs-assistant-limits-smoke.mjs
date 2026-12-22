@@ -20,6 +20,7 @@ for (const prompt of ["@coach thoughts on this", "Could you review this thorough
   let firstSignal;
   const result = await generateDocsAssistantResponse(input(prompt), dependencies(async (_url, options) => {
     const request = JSON.parse(options.body);
+    assert.equal(request.providerOptions.gateway.zeroDataRetention, true);
     budgets.push(request.max_tokens);
     firstSignal ||= options.signal;
     assert.equal(request.model, "deepseek/deepseek-v4.1-flash-1214");
@@ -45,14 +46,22 @@ assert.ok(exhausted.message.includes("split"));
 assert.equal(logs.length, 1);
 assert.equal(logs[0].completionTokens, 65536);
 
-const fallbackCalls = [];
-const fallback = await generateDocsAssistantResponse(input("@coach review"), dependencies(async url => {
-  fallbackCalls.push(new URL(url).host);
-  return fallbackCalls.length === 1 ? new Response(JSON.stringify({ error: { message: "private upstream data" } }), { status: 503 }) : complete();
-}));
-assert.equal(fallback.provider, "ambient");
-assert.equal(fallback.response, longAnswer);
-assert.equal(fallbackCalls.length, 2);
+for (const enabled of ["true", "false"]) {
+  for (const prompt of ["@coach review", "@ODV review"]) {
+    const hosts = [];
+    const result = await generateDocsAssistantResponse(input(prompt), {
+      authorize: async () => ({ ok: true }),
+      reportFailure: () => {},
+      infer: options => inferenceChatCompletion({
+        ...options, env: { ...env, INFERENCE_AMBIENT_BACKUP_ENABLED: enabled, VERCEL_AI_GATEWAY_BASE_URL: "https://gateway.invalid" },
+        fetchImpl: async url => { hosts.push(new URL(url).host); return Response.json({}, { status: 503 }); },
+      }),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error, enabled === "true" ? "docs_assistant_zdr_required" : "docs_assistant_unavailable");
+    assert.deepEqual(hosts, ["gateway.invalid"]);
+  }
+}
 for (const [code, expected] of [["inference_timeout", "docs_assistant_timeout"], ["inference_http_429", "docs_assistant_busy"], ["inference_http_400", "docs_assistant_unavailable"]]) {
   let calls = 0;
   const events = [];
@@ -72,4 +81,4 @@ for (const action of ["assistant", "odv", "share", "tasks"]) {
   assert.equal(response.status, 405);
 }
 for (const value of ["x".repeat(36), "-".repeat(36), id + "/extra", ""]) assert.equal(matchCollaborationPath(`/api/docs/documents/${value}/assistant`, "/api/docs/documents/:uuid/assistant"), null);
-console.log("Docs assistants: large complete responses, both personas, token-limit recovery, bounded retries, backup, safe failures, and route validation passed.");
+console.log("Docs assistants: large complete responses, both personas, token-limit recovery, bounded retries, blocked backup, safe failures, and route validation passed.");

@@ -4,7 +4,7 @@ import {
   chatModePrices,
 } from "./chat-router.js";
 import { inferenceModels } from "./inference.js";
-import { ambientBackupEnabled, providerBaseUrl } from "./inference-policy.js";
+import { providerBaseUrl } from "./inference-policy.js";
 import { databaseEnabled, query } from "./db/pool.js";
 
 const inferenceModelsUrl = `${providerBaseUrl("vercel")}/models`;
@@ -24,9 +24,9 @@ const cacheEfficiencyWindowDays = Math.min(
 );
 
 const modeDescriptions = {
-  Instant: "DeepSeek V4.1 Flash 1214 through Vercel AI Gateway, reasoning off.",
-  Thinking: "DeepSeek V4.1 Flash 1214 with deep reasoning through Vercel AI Gateway.",
-  Help: "Plain-English Task Node help with DeepSeek V4.1 Flash 1214 through Vercel AI Gateway.",
+  Instant: "DeepSeek V4.1 Flash through Vercel AI Gateway, reasoning off.",
+  Thinking: "DeepSeek V4.1 Flash with deep reasoning through Vercel AI Gateway.",
+  Help: "Plain-English Task Node help with DeepSeek V4.1 Flash through Vercel AI Gateway.",
 };
 
 function pricingEnabled() {
@@ -203,10 +203,8 @@ function baseModeRows(liveByModel = new Map(), endpointsByModel = new Map()) {
         : config.disableReasoning
           ? "none"
           : "",
-      privacyPolicy: execution.backupConfigured
-        ? "Vercel AI Gateway requests require zero data retention. The enabled Ambient backup has separate retention policies."
-        : "Vercel AI Gateway requests require zero data retention.",
-      providerOrder: ["vercel", ...(!config.exactModel && ambientBackupEnabled() ? ["ambient"] : [])],
+      privacyPolicy: "Vercel AI Gateway requests require zero data retention.",
+      providerOrder: ["vercel"],
       liveModel,
       liveEndpoints: endpointsByModel.get(execution.model) || [],
     };

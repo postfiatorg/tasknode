@@ -1,6 +1,8 @@
 // Shared text and image default. Resolve retired IDs only for new requests,
 // leaving the actual model on stored completions and billing records intact.
-const DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1214";
+const FLASH_1214 = "deepseek/deepseek-v4.1-flash-1214";
+const FLASH_1017 = "deepseek/deepseek-v4.1-flash-1017";
+const DEEPSEEK_V41_FLASH = process.env.INFERENCE_FLASH_EDITION === "1017" ? FLASH_1017 : FLASH_1214;
 
 export const INFERENCE_MODELS = Object.freeze({
   instantText: DEEPSEEK_V41_FLASH,
@@ -12,13 +14,13 @@ export const INFERENCE_MODELS = Object.freeze({
 });
 
 const models = new Map([
-  ["openai/gpt-6-astra", { ambient: "", image: true }],
-  ["openai/gpt-6.3-astra", { ambient: "", image: true }],
-  ["moonshotai/kimi-k3.1-pro", { ambient: "", image: true }],
-  ["anthropic/claude-opus-5.5", { ambient: "", image: true }],
-  ["google/gemini-4-hydrogen", { ambient: "", image: true }],
-  [DEEPSEEK_V41_FLASH, { ambient: "z-ai/glm-5.2", image: true }],
-  [INFERENCE_MODELS.vision, { ambient: "google/gemma-4-26b-a4b-it", image: true }],
+  ["openai/gpt-6-astra", { image: true }],
+  ["openai/gpt-6.3-astra", { image: true }],
+  ["moonshotai/kimi-k3.1-pro", { image: true }],
+  ["anthropic/claude-opus-5.5", { image: true }],
+  ["google/gemini-4-hydrogen", { image: true }],
+  [DEEPSEEK_V41_FLASH, { image: true }],
+  [INFERENCE_MODELS.vision, { image: true }],
 ]);
 const aliases = new Map([
   ["z-ai/glm-5.2", INFERENCE_MODELS.reasoningText],
@@ -34,7 +36,8 @@ const aliases = new Map([
   ["v4.1-flash-1017", DEEPSEEK_V41_FLASH],
   ["v4.1-flash", DEEPSEEK_V41_FLASH],
   ["v4-flash", DEEPSEEK_V41_FLASH],
-  ["deepseek/deepseek-v4.1-flash-1017", DEEPSEEK_V41_FLASH],
+  [FLASH_1017, DEEPSEEK_V41_FLASH],
+  [FLASH_1214, DEEPSEEK_V41_FLASH],
   ["deepseek-v4.1-flash-1017", DEEPSEEK_V41_FLASH],
   ["deepseek-v4.1-flash-1214", DEEPSEEK_V41_FLASH],
   ["deepseek/deepseek-v4.1-flash", DEEPSEEK_V41_FLASH],
@@ -121,21 +124,28 @@ export function inferenceProviderConfigured(provider, env = process.env, model =
   return Boolean(providerApiKey(provider, env, model));
 }
 
-// Ambient is deprecated (2026-10-27): every request goes to Vercel AI Gateway.
-// The Ambient route stays in code only behind an explicit opt-in so it can be
-// re-enabled in an emergency; nothing falls back to it by default.
-export function ambientBackupEnabled(env = process.env) {
-  return env.INFERENCE_AMBIENT_BACKUP_ENABLED === "true";
-}
-
 export function inferenceConfigured(env = process.env) {
-  return inferenceProviderConfigured("vercel", env) ||
-    (ambientBackupEnabled(env) && inferenceProviderConfigured("ambient", env));
+  return inferenceProviderConfigured("vercel", env);
 }
 
-export function inferenceRoutes(env = process.env, model = "") {
-  return ["vercel", ...(ambientBackupEnabled(env) ? ["ambient"] : [])]
-    .filter((provider) => inferenceProviderConfigured(provider, env, model));
+// All shared calls require zero retention, including workers without caller
+// options. Apply the same rule to direct transport and normalized requests.
+export function requireZeroRetentionProvider(provider) {
+  if (provider === "ambient") throw blockedFallback();
+  if (provider !== "vercel") throw inferenceError("inference_provider_unsupported", { status: 400 });
+}
+
+function blockedFallback(cause) {
+  const error = inferenceError("inference_zdr_fallback_forbidden", { status: cause?.status || 409, cause });
+  error.attempts = cause?.attempts || [];
+  return error;
+}
+
+// The legacy switch only changes the diagnostic. Preserve the gateway failure
+// for credit handling and never construct a second provider request.
+export function gatewayFailure(env, error) {
+  return env.INFERENCE_AMBIENT_BACKUP_ENABLED === "true" && inferenceProviderConfigured("ambient", env)
+    ? blockedFallback(error) : error;
 }
 
 export function resolveModelAlias(model) {
@@ -149,37 +159,25 @@ export function canonicalModel(model) {
   return resolved;
 }
 
-export function resolveInferenceModel({ model = "", capability = "reasoning_text", env = process.env, hasImages = false } = {}) {
-  // A user-selected model is an exact contract, independent of operator defaults.
-  if (capability === "selected_model") {
-    const selected = canonicalModel(model);
-    if (hasImages && !models.get(selected).image) throw inferenceError("inference_image_model_required", { status: 400 });
-    return selected;
-  }
+// Status, estimates and mock providers can describe an unrecognised setting.
+// Real dispatch still validates the resolved name against the model registry.
+export function configuredInferenceModel({ model = "", capability = "reasoning_text", env = process.env } = {}) {
+  if (capability === "selected_model") return resolveModelAlias(model);
   const policy = capabilities[capability];
   if (!policy) throw inferenceError("inference_capability_unsupported", { status: 400 });
   const configured = cleanConfig(env[policy[0]]) || cleanConfig(env[policy[1]]);
-  let resolved = canonicalModel(configured || model || policy[2]);
+  return resolveModelAlias(configured || model || policy[2]);
+}
+
+export function resolveInferenceModel({ model = "", capability = "reasoning_text", env = process.env, hasImages = false } = {}) {
+  let resolved = canonicalModel(configuredInferenceModel({ model, capability, env }));
   if ((hasImages || capability === "vision_text" || capability === "verification_vision") && !models.get(resolved).image) {
+    if (capability === "selected_model") throw inferenceError("inference_image_model_required", { status: 400 });
     const vision = capabilities.vision_text;
     resolved = canonicalModel(cleanConfig(env[vision[0]]) || cleanConfig(env[vision[1]]) || vision[2]);
     if (!models.get(resolved).image) throw inferenceError("inference_image_model_required", { status: 400 });
   }
   return resolved;
-}
-
-export function modelForProvider(model, provider, env = process.env, capability = "reasoning_text", hasImages = false) {
-  const canonical = canonicalModel(model);
-  if (provider === "vercel") return canonical;
-  if (provider !== "ambient") throw inferenceError("inference_provider_unsupported", { status: 400 });
-  if (!models.get(canonical).ambient || capability === "selected_model") throw inferenceError("inference_private_model_fallback_forbidden", { status: 400 });
-  // Ambient catalogue verified 2026-09-05: text GLM 5.2; vision Gemma 4.
-  // Record actual provider/model on every completion; primary is DeepSeek V4.1 Flash.
-  const needsVision = hasImages || capability === "vision_text" || capability === "verification_vision";
-  const overrideName = needsVision ? "AMBIENT_BACKUP_MODEL_VISION" : capability === "instant_text" ? "AMBIENT_BACKUP_MODEL_INSTANT"
-    : models.get(canonical).image ? "AMBIENT_BACKUP_MODEL_VISION"
-      : capability === "fast_text" ? "AMBIENT_BACKUP_MODEL_FAST_TEXT" : "AMBIENT_BACKUP_MODEL_REASONING";
-  return cleanConfig(env[overrideName]) || (needsVision ? "google/gemma-4-26b-a4b-it" : models.get(canonical).ambient);
 }
 
 export function inferenceProviderForResponse(body = {}) {

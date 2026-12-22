@@ -175,7 +175,7 @@
     "eth-deposit-wallet": "node scripts/generate-eth-deposit-wallet.mjs",
     "eth-deposit-verify": "node scripts/verify-eth-deposit-wallet.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "inference-failover-smoke": "node scripts/inference-failover-smoke.mjs",
+    "inference-failover-smoke": "node scripts/inference-failover-smoke.mjs && node scripts/inference-flash-rollback-smoke.mjs",
     "inference-no-regex-check": "node scripts/inference-no-regex-check.mjs",
     "hive-group-smoke": "node scripts/hive-group-smoke.mjs",
     "campaign-tracker-body-smoke": "node scripts/campaign-tracker-body-smoke.mjs",

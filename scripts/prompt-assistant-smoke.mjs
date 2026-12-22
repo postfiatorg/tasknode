@@ -48,12 +48,10 @@ for (const [prompt, persona] of [
   assert.equal(result.response, "Line 2 conflicts with line 3.");
   assert.equal(calls.context, 0, "the prompt assistant never loads account context");
   assert.equal(calls.infer.length, 1);
-  const [{ body, capability, allowFallback, env }] = calls.infer;
+  const [{ body, capability }] = calls.infer;
   assert.equal(capability, "reasoning_text");
   assert.equal(body.model, "deepseek/deepseek-v4.1-flash-1214");
   assert.equal(body.providerOptions.gateway.zeroDataRetention, true);
-  assert.equal(allowFallback, false);
-  assert.equal(env.INFERENCE_AMBIENT_BACKUP_ENABLED, "false");
   assert.deepEqual(body.messages.map((message) => message.role), ["system", "user"]);
   const [system, user] = body.messages.map((message) => message.content);
   assert.ok(system.includes("expert prompt engineer"));
@@ -110,8 +108,7 @@ for (const documentType of ["rich_text", "sheet", undefined]) {
   const regular = harness(documentType);
   const answered = await generateDocsAssistantResponse({ ...base, prompt: "see the @prompt notes, @ODV summarize", persona: "odv" }, regular.deps);
   assert.equal(answered.persona, "odv");
-  assert.equal(regular.calls.infer[0].body.providerOptions, undefined);
-  assert.equal(regular.calls.infer[0].allowFallback, undefined);
+  assert.equal(regular.calls.infer[0].body.providerOptions.gateway.zeroDataRetention, true);
   assert.equal(regular.calls.context, 1, "document assistants keep their opt-in context path");
 }
 assert.equal(detectDocsPersonaMention("@prompt review"), null);
@@ -128,7 +125,7 @@ assert.throws(() => buildDocsAssistantRequest({ persona: "prompt", prompt: "@pro
   const backupEnv = { VERCEL_AI_GATEWAY_API_KEY: "fixture", AMBIENT_API_KEY: "fixture-backup" };
   const infer = (respond) => (options) => inferenceChatCompletion({
     ...options,
-    env: { ...backupEnv, INFERENCE_AMBIENT_BACKUP_ENABLED: options.env?.INFERENCE_AMBIENT_BACKUP_ENABLED ?? "true" },
+    env: { ...backupEnv, INFERENCE_AMBIENT_BACKUP_ENABLED: "true" },
     fetchImpl: async (url, init) => {
       hosts.push(new URL(url).host);
       sent.push(JSON.parse(init.body));
@@ -151,7 +148,7 @@ assert.throws(() => buildDocsAssistantRequest({ persona: "prompt", prompt: "@pro
     infer: infer(() => new Response(JSON.stringify({ error: { message: "upstream" } }), { status: 503 })),
   });
   assert.equal(failed.ok, false);
-  assert.equal(failed.error, "docs_assistant_unavailable");
+  assert.equal(failed.error, "docs_assistant_zdr_required");
   assert.equal(hosts.length, 1, "a zero-retention request must not fail over");
   assert.ok(!hosts[0].includes("ambient"));
 }

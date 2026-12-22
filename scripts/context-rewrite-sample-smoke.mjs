@@ -93,6 +93,19 @@ const conversationId = `chat_context_rewrite_smoke_${suffix}`;
 
 try {
   await migrateDatabase();
+  // The missing-instructions response includes the estimate without starting a job.
+  const { handleContextRewriteRoute } = await import("../server/context-rewrite-actions.js");
+  process.env.CONTEXT_REWRITE_GLM_MODEL = "mock-scorer";
+  process.env.CONTEXT_REWRITE_RESEARCH_MODEL = "qwen/qwen3.7-max";
+  let estimate;
+  await handleContextRewriteRoute({
+    url: new URL("https://fixture.invalid/api/context/rewrite/jobs"), req: { method: "POST" }, session: { accountId },
+    readJson: async () => ({}), json: (_res, _status, body) => { estimate = body.estimate; },
+  });
+  assert.equal(estimate.models.polish, "mock-scorer");
+  assert.equal(estimate.models.research, "qwen/qwen3.7-max");
+  delete process.env.CONTEXT_REWRITE_GLM_MODEL;
+  delete process.env.CONTEXT_REWRITE_RESEARCH_MODEL;
   await query("DELETE FROM jobs_corpus_sources WHERE raw_sha256 = $1", [jobsRawSha]);
   await ingestJobsCorpus({
     raw: jobsRaw,

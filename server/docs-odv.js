@@ -206,6 +206,7 @@ export function buildDocsAssistantRequest({
     reasoning: { effort: "medium", exclude: true },
     max_tokens: DOCS_ASSISTANT_LIMITS.completionTokens,
     temperature: 0.1,
+    providerOptions: { gateway: { zeroDataRetention: true } },
   };
 }
 
@@ -257,11 +258,6 @@ export async function generateDocsAssistantResponse({
     promptDocument,
   });
   const { persona: resolvedPersona, label, ...providerBody } = body;
-  // A zero-data-retention request stays on the gateway; it is never retried on
-  // a backup provider that would drop the retention requirement.
-  const zeroRetention = providerBody.providerOptions?.gateway?.zeroDataRetention === true
-    ? { allowFallback: false, env: { ...process.env, INFERENCE_AMBIENT_BACKUP_ENABLED: "false" } }
-    : {};
   const signal = AbortSignal.timeout(DOCS_ASSISTANT_LIMITS.totalTimeoutMs);
   let completionTokens = providerBody.max_tokens;
   while (true) {
@@ -271,7 +267,6 @@ export async function generateDocsAssistantResponse({
         capability: "reasoning_text",
         timeoutMs: DOCS_ASSISTANT_LIMITS.providerTimeoutMs,
         signal,
-        ...zeroRetention,
       });
       // The provider token budget bounds output. Preserve the entire answer.
       const response = typeof result?.text === "string" ? result.text.trim() : "";
@@ -310,6 +305,9 @@ export function docsAssistantFailure(error, { timedOut = false } = {}) {
   }
   if (error?.code === "inference_response_truncated") {
     return { ok: false, status: 502, error: "docs_assistant_response_limit", message: "The answer exceeded the document assistant's response limit. Ask it to split the answer into parts." };
+  }
+  if (error?.code === "inference_zdr_fallback_forbidden") {
+    return { ok: false, status: 503, error: "docs_assistant_zdr_required", message: "The gateway is unavailable. Zero data retention rules out the backup provider. Please try again later." };
   }
   if (error?.code === "inference_http_429") {
     return { ok: false, status: 503, error: "docs_assistant_busy", message: "The document assistant is busy. Please try again shortly." };

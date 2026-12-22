@@ -1,6 +1,6 @@
 import { inferenceCallGraph } from "./inference-call-graph.mjs";
 import assert from "node:assert/strict";
-import { inferenceChatCompletion, inferenceChatCompletionStream, inferenceFetchCompatibility, inferenceModels, resolveInferenceModel, INFERENCE_MODELS } from "../server/inference.js";
+import { inferenceChatCompletion, inferenceChatCompletionStream, inferenceFetchCompatibility, inferenceConfigured, inferenceModels, resolveInferenceModel, INFERENCE_MODELS } from "../server/inference.js";
 import { inferenceHttp } from "../server/inference-transport.js";
 import { normalizeInferenceRequest } from "../server/inference-protocol.js";
 
@@ -61,7 +61,8 @@ for (const capability of ["instant_text", "fast_text", "reasoning_text", "strict
 }
 assert.equal(options.gateway.zeroDataRetention, false);
 assert.deepEqual(options.gateway.tags, ["fixture"]);
-assert.equal(normalizeInferenceRequest({ ...body, providerOptions: options }, { env, provider: "ambient" }).providerOptions, undefined);
+const blocked = "inference_zdr_fallback_forbidden";
+assert.throws(() => normalizeInferenceRequest({ ...body, providerOptions: options }, { env, provider: "ambient" }), codeIs(blocked));
 await inferenceHttp("vercel", "/chat/completions", {
   env, body: { ...body, providerOptions: options }, signal: new AbortController().signal,
   fetchImpl: async (_url, init) => {
@@ -88,30 +89,29 @@ assertions += 6;
 
 for (const status of [401, 402, 403, 404, 408, 429, 500, 503]) {
   calls = [];
-  const result = await inferenceChatCompletion({ env, body, fetchImpl: async (url, init) => {
+  await assert.rejects(inferenceChatCompletion({ env, body, fetchImpl: async (url) => {
     calls.push(url);
-    if (url.startsWith("https://vercel.invalid")) return failure(status);
-    assert.equal(init.headers.authorization, "Bearer ambient-fixture");
-    assert.equal(JSON.parse(init.body).model, "z-ai/glm-5.2");
-    return answer("z-ai/glm-5.2");
-  } });
-  assert.equal(result.provider, "ambient");
-  assert.equal(result.model, "z-ai/glm-5.2");
-  assert.equal(result.fallbackFrom, "vercel");
-  assert.equal(result.fallbackReason, `inference_http_${status}`);
-  assert.equal(calls.length, 2);
-  assertions += 7;
+    return failure(status);
+  } }), (error) => {
+    assert.equal(error.code, blocked);
+    assert.equal(error.cause.code, `inference_http_${status}`);
+    assert.equal(error.status, status);
+    assert.deepEqual(error.attempts.map(attempt => attempt.provider), ["vercel"]);
+    return true;
+  });
+  assert.deepEqual(calls, ["https://vercel.invalid/v1/chat/completions"]);
+  assertions += 6;
 }
 
 for (const mode of ["network", "headers_timeout", "body_timeout"]) {
-  const result = await inferenceChatCompletion({ env, body, timeoutMs: 15, fetchImpl: async (url) => {
-    if (url.startsWith("https://ambient.invalid")) return answer("z-ai/glm-5.2");
+  calls = [];
+  await assert.rejects(inferenceChatCompletion({ env, body, timeoutMs: 15, fetchImpl: async (url) => {
+    calls.push(url);
     if (mode === "network") throw new TypeError("socket lost");
     if (mode === "headers_timeout") return new Promise(() => {});
     return { ok: true, status: 200, text: () => new Promise(() => {}) };
-  } });
-  assert.equal(result.provider, "ambient");
-  assert.equal(result.attempts.length, 2);
+  } }), codeIs(blocked));
+  assert.deepEqual(calls, ["https://vercel.invalid/v1/chat/completions"]);
   assertions += 2;
 }
 
@@ -119,18 +119,30 @@ calls = [];
 await assert.rejects(inferenceChatCompletion({ env, body, fetchImpl: async (url) => { calls.push(url); return failure(400); } }), codeIs("inference_http_400"));
 assert.equal(calls.length, 1);
 await assert.rejects(inferenceChatCompletion({ env: {}, body }), codeIs("inference_not_configured"));
-// Ambient is deprecated: without the explicit opt-in nothing falls back to it.
-await assert.rejects(inferenceChatCompletion({ env: { ...env, INFERENCE_AMBIENT_BACKUP_ENABLED: "" }, body, fetchImpl: async () => failure(503) }), codeIs("inference_http_503"));
-await assert.rejects(inferenceChatCompletion({ env: { AMBIENT_API_KEY: "backup", AMBIENT_BASE_URL: env.AMBIENT_BASE_URL }, body }), codeIs("inference_not_configured"));
-const backupOnly = await inferenceChatCompletion({ env: { AMBIENT_API_KEY: "backup", AMBIENT_BASE_URL: env.AMBIENT_BASE_URL, INFERENCE_AMBIENT_BACKUP_ENABLED: "true" }, body, fetchImpl: async () => answer("z-ai/glm-5.2") });
-assert.equal(backupOnly.provider, "ambient");
-assert.equal(backupOnly.fallbackReason, "primary_not_configured");
+// Workers implicitly require ZDR, even without providerOptions or a gateway key.
+for (const enabled of ["true", "false"]) {
+  const config = { ...env, INFERENCE_AMBIENT_BACKUP_ENABLED: enabled };
+  const backupOnly = { ...config, VERCEL_AI_GATEWAY_API_KEY: "" };
+  assert.equal(inferenceConfigured(backupOnly), false);
+  assertions++;
+  for (const capability of ["strict_json", "research_text", "verification_vision", "selected_model"]) {
+    calls = [];
+    const request = { capability, body: { ...body, model: capability === "verification_vision" ? INFERENCE_MODELS.vision : current },
+      fetchImpl: async (url) => { calls.push(url); return failure(503); } };
+    await assert.rejects(inferenceChatCompletion({ ...request, env: backupOnly }), codeIs(enabled === "true" ? blocked : "inference_not_configured"));
+    await assert.rejects(inferenceHttp("ambient", "/chat/completions", { ...request, env: config, signal: AbortSignal.timeout(500) }), codeIs(blocked));
+    assert.deepEqual(calls, []);
+    await assert.rejects(inferenceChatCompletion({ ...request, env: config }), codeIs(enabled === "true" ? blocked : "inference_http_503"));
+    assert.deepEqual(calls, ["https://vercel.invalid/v1/chat/completions"]);
+    assertions += 5;
+  }
+}
 const cancelled = new AbortController();
 cancelled.abort();
 calls = [];
 await assert.rejects(inferenceChatCompletion({ env, body, signal: cancelled.signal, fetchImpl: async (url) => { calls.push(url); return answer(); } }), codeIs("inference_aborted"));
 assert.equal(calls.length, 0);
-assertions += 8;
+assertions += 5;
 
 const bytes = new TextEncoder().encode(event(delta("A 🌍")) + event(finish) + event({ choices: [], usage: { prompt_tokens: 21, completion_tokens: 3 } }) + "data: [DONE]\r\n\r\n");
 let visible = "";
@@ -143,13 +155,12 @@ assertions += 4;
 
 calls = [];
 visible = "";
-const fallbackStream = await inferenceChatCompletionStream({ env, body, onDelta: (text) => { visible += text; }, fetchImpl: async (url) => {
+await assert.rejects(inferenceChatCompletionStream({ env, body, onDelta: (text) => { visible += text; }, fetchImpl: async (url) => {
   calls.push(url);
   return calls.length === 1 ? failure(503) : stream([event(delta("Backup answer")), event(finish)]);
-} });
-assert.equal(fallbackStream.provider, "ambient");
-assert.equal(visible, "Backup answer");
-assert.equal(calls.length, 2);
+} }), codeIs(blocked));
+assert.equal(visible, "");
+assert.deepEqual(calls, ["https://vercel.invalid/v1/chat/completions"]);
 calls = [];
 await assert.rejects(inferenceChatCompletionStream({ env, body, onDelta: () => {}, fetchImpl: async (url) => {
   calls.push(url);
@@ -168,7 +179,7 @@ for (const secondStalls of [false, true]) {
     assertions += 1;
     return calls.length === 1 || secondStalls ? stalled(url, init) : stream([event(delta("Recovered")), event(finish)]);
   } });
-  if (secondStalls) await assert.rejects(attempt, codeIs("inference_first_byte_timeout"));
+  if (secondStalls) await assert.rejects(attempt, error => error.code === blocked && error.cause.code === "inference_first_byte_timeout");
   else assert.equal((await attempt).text, "Recovered");
   assert.equal(calls.length, 2, "exactly one retry after a stalled first byte");
   assertions += 2;
@@ -180,33 +191,22 @@ assert.deepEqual(search.tools, [{ type: "vercel:exa_search", config: { query: "s
 assert.equal(search.tool_choice, "required");
 assert.equal(Object.hasOwn(search, "enabled_tools"), false);
 assert.deepEqual(search.providerOptions.gateway.tags.slice(0, 2), [`role:${env.TASKNODE_PROCESS_ROLE || "other"}`, "cap:research_text"]);
-const backupSearch = normalizeInferenceRequest(searchBody, { provider: "ambient", env, capability: "research_text" });
-assert.deepEqual(backupSearch.enabled_tools, ["websearch"]);
-assert.equal(Object.hasOwn(backupSearch, "providerOptions"), false);
-assert.equal(Object.hasOwn(backupSearch, "tools"), false);
+assert.throws(() => normalizeInferenceRequest(searchBody, { provider: "ambient", env, capability: "research_text" }), codeIs(blocked));
 const imageRequest = normalizeInferenceRequest({ ...body, model: INFERENCE_MODELS.fastText, messages: [{ role: "user", content: [{ type: "input_image", url: "https://images.invalid/example.png" }] }] }, { env });
 assert.equal(imageRequest.model, INFERENCE_MODELS.fastText);
 assert.equal(imageRequest.messages[0].content[0].type, "image_url");
 assertions += 7;
 
-let round = 0;
-const toolsResult = await inferenceChatCompletion({ env: { AMBIENT_API_KEY: "backup", AMBIENT_BASE_URL: env.AMBIENT_BASE_URL, INFERENCE_AMBIENT_BACKUP_ENABLED: "true" }, body: searchBody,
-  capability: "research_text", fetchImpl: async (url) => {
-    if (url.endsWith("/tools")) return new Response(JSON.stringify({ tool_calls: [{ id: "search_1", content: { success: true, results: [] } }] }));
-    round += 1;
-    if (round === 1) return new Response(JSON.stringify({ choices: [{ message: { tool_calls: [{ id: "search_1", function: { name: "websearch", arguments: "{}" } }] } }], usage: { prompt_tokens: 5, completion_tokens: 2 } }));
-    return answer("z-ai/glm-5.2");
-  } });
-assert.equal(toolsResult.toolRounds, 1);
-assert.equal(toolsResult.usage.prompt_tokens, 25);
-assertions += 2;
-
-const compat = await inferenceFetchCompatibility(async (url) => url.startsWith("https://vercel.invalid") ? failure(429) : answer("z-ai/glm-5.2"), "", { body: JSON.stringify(body) }, { env });
-assert.equal((await compat.json()).tasknode_inference.provider, "ambient");
-const concurrent = await Promise.all([0, 1].map((n) => inferenceChatCompletion({ env, body, fetchImpl: async (url) => n === 1 && url.startsWith("https://vercel.invalid") ? failure(503) : answer(n === 1 ? "z-ai/glm-5.2" : body.model) })));
-assert.deepEqual(concurrent.map((result) => result.provider), ["vercel", "ambient"]);
+await assert.rejects(inferenceChatCompletion({ env, body: searchBody, capability: "research_text",
+  fetchImpl: async () => Response.json({ choices: [{ message: { tool_calls: [{ id: "unexpected" }] } }] }),
+}), codeIs("inference_unexpected_tool_calls"));
+await assert.rejects(inferenceFetchCompatibility(async () => failure(429), "", { body: JSON.stringify(body) }, { env }), codeIs(blocked));
+const [success, unavailable] = await Promise.allSettled([answer(), failure(503)].map(response =>
+  inferenceChatCompletion({ env, body, fetchImpl: async () => response })));
+assert.equal(success.value.provider, "vercel");
+assert.equal(unavailable.reason.code, blocked);
 const catalogue = await inferenceModels({ env: { ...env, VERCEL_AI_GATEWAY_BASE_URL: "https://catalogue.invalid" }, fetchImpl: async () => new Response(JSON.stringify({ data: [{ id: body.model, pricing: { input: "0.0000014", output: "0.0000044" } }] })) });
 assert.equal(catalogue._meta.provider, "vercel");
 assert.equal(catalogue.data[0].id, body.model);
-assertions += 4;
+assertions += 6;
 console.log(JSON.stringify({ ok: true, assertions, boundaries: ["routing", "zero data retention", "models", "backup", "timeouts", "cancellation", "streaming", "search", "vision", "usage", "compatibility", "concurrency", "catalogue"] }));

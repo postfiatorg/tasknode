@@ -11,8 +11,7 @@ process.env.TASKNODE_DATABASE_DISABLED = "true";
 process.env.TASKNODE_AUTH_SECRET = "expert-badge-smoke-secret";
 process.env.TASKNODE_EMAIL_DEV_DELIVERY = "true";
 process.env.TASKNODE_INITIAL_PROVIDER_CREDIT_USD = "0";
-process.env.AMBIENT_API_KEY = "expert-badge-ambient-test-key";
-process.env.INFERENCE_AMBIENT_BACKUP_ENABLED = "true";
+process.env.VERCEL_AI_GATEWAY_API_KEY = "expert-badge-gateway-test-key";
 
 const {
   evaluateExpertBadge,
@@ -67,7 +66,7 @@ const underGate = await evaluateExpertBadge({
 });
 assert.equal(underGate.ok, false, "under-gate result should not be ok");
 assert.equal(underGate.error, "expert_badge_personal_task_count_required");
-assert.equal(fetchCalls, 0, "under-gate evaluation should not call Ambient");
+assert.equal(fetchCalls, 0, "under-gate evaluation should not call the gateway");
 
 let requestBody = null;
 const passed = await evaluateExpertBadge({
@@ -81,7 +80,7 @@ const passed = await evaluateExpertBadge({
     assert.equal(String(url).endsWith("/chat/completions"), true);
     return new Response(JSON.stringify({
       id: "orchatcmpl_expert_badge_smoke",
-      model: "z-ai/glm-5.2",
+      model: "deepseek/deepseek-v4.1-flash-1214",
       choices: [
         {
           message: {
@@ -113,7 +112,7 @@ const passed = await evaluateExpertBadge({
 assert.equal(passed.ok, true, "passing evaluation should succeed");
 assert.equal(passed.expertAccess.eligible, true, "passing evaluation should mark Expert eligible");
 assert.equal(passed.expertAccess.score, 86);
-assert.equal(requestBody.model, "z-ai/glm-5.2");
+assert.equal(requestBody.model, "deepseek/deepseek-v4.1-flash-1214");
 assert.equal(requestBody.provider, undefined);
 assert.match(JSON.stringify(requestBody.messages), /market structure/);
 assert.match(JSON.stringify(requestBody.messages), /task_personal_20/);

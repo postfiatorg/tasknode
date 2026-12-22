@@ -42,8 +42,8 @@ export function profileNftCompletionTimeoutMs(env = process.env) {
 export function privateProfileNftCompletion({ body, env = process.env, fetchImpl = fetch, signal, reserveModelCall, capability = "strict_json" } = {}) {
   if (!providerApiKey("vercel", env, PROFILE_NFT_SPEC_MODEL)) fail("profile_nft_zdr_not_configured");
   const complete = () => inferenceChatCompletion({
-    env: { ...env, INFERENCE_AMBIENT_BACKUP_ENABLED: "false", INFERENCE_MODEL_STRUCTURED: PROFILE_NFT_SPEC_MODEL, INFERENCE_MODEL_VISION: PROFILE_NFT_SPEC_MODEL },
-    fetchImpl, signal, capability, allowFallback: false, timeoutMs: profileNftCompletionTimeoutMs(env),
+    env: { ...env, INFERENCE_MODEL_STRUCTURED: PROFILE_NFT_SPEC_MODEL, INFERENCE_MODEL_VISION: PROFILE_NFT_SPEC_MODEL },
+    fetchImpl, signal, capability, timeoutMs: profileNftCompletionTimeoutMs(env),
     body: { ...body, model: PROFILE_NFT_SPEC_MODEL, max_tokens: 32768,
       providerOptions: { gateway: { zeroDataRetention: true } } },
   });

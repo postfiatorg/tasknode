@@ -99,4 +99,20 @@ assert.equal(boardMemoIsFresh({ packet: changed, current, now: at(15), minMs }),
 assert.equal(boardMemoIsFresh({ packet: changed, current, now: at(6 * 60 + 1), minMs }), false, "a change regenerates after the interval");
 assert.equal(boardMemoIsFresh({ packet: board, current: null, now: at(15), minMs }), false, "a board with no memo gets one");
 
+// This worker relies on the shared policy and supplies no provider options.
+for (const enabled of ["true", "false"]) {
+  const hosts = [];
+  await assert.rejects(fetchHiveBoardSecretaryMemo({
+    sourcePacket,
+    env: { VERCEL_AI_GATEWAY_API_KEY: "fixture", VERCEL_AI_GATEWAY_BASE_URL: "https://gateway.invalid",
+      AMBIENT_API_KEY: "backup", INFERENCE_AMBIENT_BACKUP_ENABLED: enabled },
+    fetchImpl: async (url, init) => {
+      hosts.push(new URL(url).host);
+      assert.equal(JSON.parse(init.body).providerOptions.gateway.zeroDataRetention, true);
+      return Response.json({}, { status: 503 });
+    },
+  }), { code: enabled === "true" ? "inference_zdr_fallback_forbidden" : "inference_http_503" });
+  assert.deepEqual(hosts, ["gateway.invalid"]);
+}
+
 console.log("hive board secretary smoke ok");

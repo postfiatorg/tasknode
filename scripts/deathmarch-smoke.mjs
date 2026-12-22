@@ -299,15 +299,12 @@ assert.equal(formattedZeroReward.includes("one-drop carrier"), true);
 assert.equal(formattedZeroReward.includes("Reward decision"), false);
 assert.equal((formattedZeroReward.match(/tx:/g) || []).length, 1);
 
+const gatewayEnv = { VERCEL_AI_GATEWAY_API_KEY: "test", VERCEL_AI_GATEWAY_BASE_URL: "https://gateway.invalid" };
 const providerUnavailableFallback = await callDeepSeekSummary({
     event: sensitiveEvent,
     anonymity: 3,
     classification: { level: 1, category: "classification unavailable" },
-    env: {
-      AMBIENT_API_KEY: "test",
-      AMBIENT_BASE_URL: "https://ambient.invalid",
-      INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
-    },
+    env: gatewayEnv,
     fetchImpl: async () => ({
       ok: false,
       status: 503,
@@ -324,9 +321,7 @@ await assert.rejects(
     anonymity: 3,
     classification: { level: 3, category: "public protocol work" },
     env: {
-      AMBIENT_API_KEY: "test",
-      AMBIENT_BASE_URL: "https://ambient.invalid",
-      INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
+      ...gatewayEnv,
       DEATHMARCH_DETERMINISTIC_FALLBACK: "false",
     },
     fetchImpl: async () => ({
@@ -343,11 +338,7 @@ const deterministicFallback = await callDeepSeekSummary({
   event: rewardPaymentEvent,
   anonymity: 3,
   classification: { level: 3, category: "public protocol work" },
-  env: {
-    AMBIENT_API_KEY: "test",
-    AMBIENT_BASE_URL: "https://ambient.invalid",
-    INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
-  },
+  env: gatewayEnv,
   fetchImpl: async (url, options) => {
     deepseekRequestBody = JSON.parse(options.body);
     return {
@@ -375,13 +366,11 @@ const result = await processDeathmarchEvents({
   dryRun: false,
   noState: true,
   env: {
-    AMBIENT_API_KEY: "test",
-    AMBIENT_BASE_URL: "https://ambient.invalid",
-    INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
+    ...gatewayEnv,
     DEATHMARCH_DISCORD_WEBHOOK_URL: "https://discord.invalid/webhook",
   },
   fetchImpl: async (url, options) => {
-    if (String(url).includes("ambient")) {
+    if (String(url).includes("gateway.invalid")) {
       const body = JSON.parse(options.body);
       deepseekBodies.push(body);
       return deepseekBodies.length === 1
@@ -443,13 +432,11 @@ const publicResult = await processDeathmarchEvents({
   dryRun: false,
   noState: true,
   env: {
-    AMBIENT_API_KEY: "test",
-    AMBIENT_BASE_URL: "https://ambient.invalid",
-    INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
+    ...gatewayEnv,
     DEATHMARCH_DISCORD_WEBHOOK_URL: "https://discord.invalid/webhook",
   },
   fetchImpl: async (url, options) => {
-    if (String(url).includes("ambient")) {
+    if (String(url).includes("gateway.invalid")) {
       const body = JSON.parse(options.body);
       publicDeepseekBodies.push(body);
       return publicDeepseekBodies.length === 1
@@ -474,13 +461,11 @@ const failedClassifierResult = await processDeathmarchEvents({
   dryRun: false,
   noState: true,
   env: {
-    AMBIENT_API_KEY: "test",
-    AMBIENT_BASE_URL: "https://ambient.invalid",
-    INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
+    ...gatewayEnv,
     DEATHMARCH_DISCORD_WEBHOOK_URL: "https://discord.invalid/webhook",
   },
   fetchImpl: async (url, options) => {
-    if (String(url).includes("ambient")) {
+    if (String(url).includes("gateway.invalid")) {
       const body = JSON.parse(options.body);
       failedClassifierBodies.push(body);
       return failedClassifierBodies.length === 1
@@ -503,11 +488,7 @@ assert.equal(failedClassifierPosts[0].content.includes("confidential task"), tru
 
 const classifiedDirect = await classifyEventAnonymity({
   event: publicProtocolEvent,
-  env: {
-    AMBIENT_API_KEY: "test",
-    AMBIENT_BASE_URL: "https://ambient.invalid",
-    INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
-  },
+  env: gatewayEnv,
   fetchImpl: async () => deepseekClassifierResponse({ level: 3, category: "public protocol work" }),
 });
 assert.deepEqual(classifiedDirect, {
@@ -519,11 +500,7 @@ assert.deepEqual(classifiedDirect, {
 
 const classifiedNamedEntities = await classifyEventAnonymity({
   event: investorEvent,
-  env: {
-    AMBIENT_API_KEY: "test",
-    AMBIENT_BASE_URL: "https://ambient.invalid",
-    INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
-  },
+  env: gatewayEnv,
   fetchImpl: async () => deepseekClassifierResponse({
     level: 2,
     category: "investor update",
@@ -550,13 +527,11 @@ const continuedAfterEventFailure = await processDeathmarchEvents({
   dryRun: false,
   noState: true,
   env: {
-    AMBIENT_API_KEY: "test",
-    AMBIENT_BASE_URL: "https://ambient.invalid",
-    INFERENCE_AMBIENT_BACKUP_ENABLED: "true",
+    ...gatewayEnv,
     DEATHMARCH_DISCORD_WEBHOOK_URL: "https://discord.invalid/webhook",
   },
   fetchImpl: async (url, options) => {
-    if (String(url).includes("ambient")) {
+    if (String(url).includes("gateway.invalid")) {
       deepseekCalls += 1;
       if (deepseekCalls === 1) return deepseekClassifierResponse({ level: 1, category: "confidential task" });
       if (deepseekCalls === 2) throw new Error("deepseek_api_timeout");
@@ -576,8 +551,8 @@ assert.equal(continuedPosts[0].content.includes("autocorrelation"), false);
 assert.equal(continuedPosts[0].content.includes("ACME"), false);
 assert.equal(continuedPosts[1].content.includes("**Reward outcome**"), true);
 
-const missingAmbientPosts = [];
-const missingAmbientResult = await processDeathmarchEvents({
+const missingGatewayPosts = [];
+const missingGatewayResult = await processDeathmarchEvents({
   events: [sensitiveEvent],
   anonymity: 3,
   dryRun: false,
@@ -586,18 +561,18 @@ const missingAmbientResult = await processDeathmarchEvents({
     DEATHMARCH_DISCORD_WEBHOOK_URL: "https://discord.invalid/webhook",
   },
   fetchImpl: async (url, options) => {
-    assert.equal(String(url).includes("ambient"), false);
-    missingAmbientPosts.push(JSON.parse(options.body));
+    assert.equal(new URL(url).host, "discord.invalid");
+    missingGatewayPosts.push(JSON.parse(options.body));
     return { ok: true, status: 204, text: async () => "" };
   },
 });
-assert.equal(missingAmbientResult.ok, true);
-assert.equal(missingAmbientResult.failed, 0);
-assert.equal(missingAmbientResult.posted, 1);
-assert.equal(missingAmbientPosts.length, 1);
-assert.equal(missingAmbientPosts[0].content.includes("**Task requested**"), true);
-assert.equal(missingAmbientPosts[0].content.includes("autocorrelation"), false);
-assert.equal(missingAmbientPosts[0].content.includes("ACME"), false);
+assert.equal(missingGatewayResult.ok, true);
+assert.equal(missingGatewayResult.failed, 0);
+assert.equal(missingGatewayResult.posted, 1);
+assert.equal(missingGatewayPosts.length, 1);
+assert.equal(missingGatewayPosts[0].content.includes("**Task requested**"), true);
+assert.equal(missingGatewayPosts[0].content.includes("autocorrelation"), false);
+assert.equal(missingGatewayPosts[0].content.includes("ACME"), false);
 
 const marked = await processDeathmarchEvents({
   events: [sensitiveEvent],
@@ -684,7 +659,7 @@ const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "deathmarch-smoke-"));
 const seedFile = path.join(tempDir, "deathmarchseed.txt");
 await fs.writeFile(seedFile, "sTestDeathmarchSeed\n", "utf8");
 const fileSeedEnv = await deathmarchEnvWithSeedFile({
-  env: { AMBIENT_API_KEY: "test" },
+  env: { VERCEL_AI_GATEWAY_API_KEY: "test" },
   seedFile,
   explicitSeedFile: true,
 });

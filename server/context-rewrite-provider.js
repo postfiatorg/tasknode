@@ -1,7 +1,7 @@
 import { inferenceProviderUsage } from "./inference-usage.js";
 import { parseInferenceJson } from "./inference-text.js";
 import { inferenceProviderForResponse } from "./inference.js";
-import { resolveInferenceModel, inferenceChatCompletion, inferenceConfigured } from "./inference.js";
+import { configuredInferenceModel, inferenceChatCompletion, inferenceConfigured } from "./inference.js";
 const defaultTimeoutMs = 20 * 60 * 1000;
 const defaultScoreTimeoutMs = 12 * 60 * 1000;
 const defaultSearchTimeoutMs = 5 * 60 * 1000;
@@ -70,7 +70,7 @@ function annotationsFromOpenRouter(body = {}) {
 
 export function contextRewriteModels() {
   // Use the same model for the request digest and the outbound call.
-  const structured = (model) => resolveInferenceModel({ model, capability: "strict_json" });
+  const structured = (model) => configuredInferenceModel({ model, capability: "strict_json" });
   const glm = structured(process.env.CONTEXT_REWRITE_GLM_MODEL);
   const final = structured(process.env.CONTEXT_REWRITE_FINAL_MODEL || glm);
   return {
@@ -78,7 +78,7 @@ export function contextRewriteModels() {
     deepseek: structured(process.env.CONTEXT_REWRITE_SECONDARY_MODEL),
     final,
     polish: structured(process.env.CONTEXT_REWRITE_POLISH_MODEL || final),
-    research: resolveInferenceModel({ model: process.env.CONTEXT_REWRITE_RESEARCH_MODEL, capability: "research_text" }),
+    research: configuredInferenceModel({ model: process.env.CONTEXT_REWRITE_RESEARCH_MODEL, capability: "research_text" }),
   };
 }
 

@@ -1,4 +1,4 @@
-import { inferenceError, modelForProvider, resolveInferenceModel } from "./inference-policy.js";
+import { inferenceError, requireZeroRetentionProvider, resolveInferenceModel } from "./inference-policy.js";
 
 export function outputTextFromInference(body = {}) {
   const content = body.choices?.[0]?.message?.content;
@@ -40,6 +40,7 @@ export function gatewayProviderOptions(options = {}) {
 }
 
 export function normalizeInferenceRequest(body = {}, { provider = "vercel", capability = "reasoning_text", env = process.env } = {}) {
+  requireZeroRetentionProvider(provider);
   const request = { ...body };
   request.messages = (Array.isArray(body.messages) ? body.messages : []).map((message) => ({
     ...message,
@@ -47,8 +48,7 @@ export function normalizeInferenceRequest(body = {}, { provider = "vercel", capa
     content: Array.isArray(message.content) ? message.content.map(normalizePart) : String(message.content || ""),
   }));
   const hasImages = request.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"));
-  const canonical = resolveInferenceModel({ model: body.model, capability, env, hasImages });
-  request.model = modelForProvider(canonical, provider, env, capability, hasImages);
+  request.model = resolveInferenceModel({ model: body.model, capability, env, hasImages });
   if (request.max_tokens == null && request.max_completion_tokens != null) request.max_tokens = request.max_completion_tokens;
   if (!request.reasoning && request.reasoning_effort) request.reasoning = { effort: request.reasoning_effort, exclude: true };
   if (!request.reasoning && request.thinking) request.reasoning = { effort: request.thinking.type === "disabled" ? "none" : request.thinking.effort || "high", exclude: true };
@@ -59,34 +59,27 @@ export function normalizeInferenceRequest(body = {}, { provider = "vercel", capa
   const tools = Array.isArray(body.tools) ? body.tools : [];
   const search = tools.filter((tool) => ["web_search", "websearch", ...searchTypes.values()].includes(tool?.type));
   const requestedSearch = search.length > 0 || body.enabled_tools?.includes("websearch") || body.plugins?.some((plugin) => (plugin?.id || plugin?.type || plugin) === "web");
-  const functions = tools.filter((tool) => !search.includes(tool));
-  if (provider === "ambient") {
-    if (requestedSearch) request.enabled_tools = ["websearch"];
-    request.tools = functions;
-    delete request.providerOptions;
-  } else {
-    request.tools = [...functions];
-    if (requestedSearch) {
-      const source = search[0] || {};
-      const parameters = source.parameters || {};
-      const type = source.type?.startsWith("vercel:") ? source.type : searchTypes.get(parameters.engine || "exa");
-      if (!type) throw inferenceError("inference_search_engine_unsupported", { status: 400 });
-      const query = source.config?.query || parameters.query || searchQuery(request.messages);
-      const config = source.config || (query ? {
-        [type === "vercel:parallel_search" ? "objective" : "query"]: query,
-        [type === "vercel:exa_search" ? "num_results" : "max_results"]: Math.max(1, Math.min(20, Number(parameters.max_results) || 5)),
-      } : {});
-      request.tools.push({ type, config });
-      if (query && !request.tool_choice) request.tool_choice = "required";
-    }
-    delete request.enabled_tools;
-    // Gateway spend reports group by these tags; untagged calls cannot be attributed.
-    request.providerOptions = gatewayProviderOptions(request.providerOptions);
-    const gateway = request.providerOptions.gateway;
-    const tags = [`role:${env.TASKNODE_PROCESS_ROLE || "other"}`, `cap:${capability}`, `max:${request.max_tokens ?? "none"}`,
-      request.response_format?.json_schema?.name && `schema:${request.response_format.json_schema.name}`].filter(Boolean);
-    gateway.tags = [...(gateway.tags || []), ...tags];
+  request.tools = tools.filter((tool) => !search.includes(tool));
+  if (requestedSearch) {
+    const source = search[0] || {};
+    const parameters = source.parameters || {};
+    const type = source.type?.startsWith("vercel:") ? source.type : searchTypes.get(parameters.engine || "exa");
+    if (!type) throw inferenceError("inference_search_engine_unsupported", { status: 400 });
+    const query = source.config?.query || parameters.query || searchQuery(request.messages);
+    const config = source.config || (query ? {
+      [type === "vercel:parallel_search" ? "objective" : "query"]: query,
+      [type === "vercel:exa_search" ? "num_results" : "max_results"]: Math.max(1, Math.min(20, Number(parameters.max_results) || 5)),
+    } : {});
+    request.tools.push({ type, config });
+    if (query && !request.tool_choice) request.tool_choice = "required";
   }
+  delete request.enabled_tools;
+  // Gateway spend reports group by these tags; untagged calls cannot be attributed.
+  request.providerOptions = gatewayProviderOptions(request.providerOptions);
+  const gateway = request.providerOptions.gateway;
+  const tags = [`role:${env.TASKNODE_PROCESS_ROLE || "other"}`, `cap:${capability}`, `max:${request.max_tokens ?? "none"}`,
+    request.response_format?.json_schema?.name && `schema:${request.response_format.json_schema.name}`].filter(Boolean);
+  gateway.tags = [...(gateway.tags || []), ...tags];
   if (!request.tools.length) delete request.tools;
   for (const field of ["max_completion_tokens", "provider", "plugins", "usage", "transforms", "include_reasoning", "reasoning_effort", "thinking"]) delete request[field];
   return request;
