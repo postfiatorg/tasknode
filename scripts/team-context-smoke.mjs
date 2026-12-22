@@ -123,7 +123,7 @@ try {
   });
   assert.equal(capturedRequest.url, "https://ai-gateway.vercel.sh/v1/chat/completions");
   assert.equal(capturedRequest.headers.authorization, "Bearer vercel-smoke-key");
-  assert.equal(capturedRequest.body.model, "deepseek/deepseek-v4.1-flash-1017");
+  assert.equal(capturedRequest.body.model, "deepseek/deepseek-v4.1-flash-1214");
   assert.equal(capturedRequest.body.max_tokens, 32_000, "the budget must provide ample headroom for GLM hidden reasoning and the JSON report");
   assert.deepEqual(capturedRequest.body.response_format, { type: "json_object" });
   assert.equal(capturedRequest.body.messages[0].content.includes("evidence-grounded operating summary"), true);

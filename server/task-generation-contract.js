@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { Wallet } from "xrpl";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
 import { buildTaskgenReplayKey } from "./repositories/taskgen-replay-cache.js";
+import { canonicalModel } from "./inference-policy.js";
 import { reviewTaskGenerationReadiness } from "./task-generation-readiness.js";
 import { TASK_MIN_STEPS, normalizeTaskSteps } from "../shared/task-steps.js";
 import {
@@ -191,11 +192,9 @@ export function taskgenModelForInput(taskInput = {}, env = process.env) {
   } else {
     requestedModel = safeText(env.TASKNODE_TASKGEN_MODEL || TASKGEN_DEFAULT_MODEL, 160);
   }
-  return resolveInferenceModel({
-    model: requestedModel,
-    capability: "strict_json",
-    env,
-  });
+  // Only task-writing settings select the writer. A shared structured-model
+  // pin for readiness and intent must not also change the replay identity.
+  return canonicalModel(requestedModel);
 }
 
 // Every gateway model one task generation can call: the generator (personal
@@ -711,6 +710,7 @@ async function requestTaskgenCompletion({ fetchImpl, providerTimeoutMs, model, r
   try {
     return await inferenceChatCompletion({
       fetchImpl,
+      env: { ...process.env, INFERENCE_MODEL_STRUCTURED: model },
       capability: "strict_json",
       timeoutMs: providerTimeoutMs,
       totalTimeoutMs: Math.max(1000, Number(process.env.TASKNODE_TASK_GENERATION_TOTAL_TIMEOUT_MS) || providerTimeoutMs + 60_000),

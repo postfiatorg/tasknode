@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 
 if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL is required for Context Rewrite sample smoke.");
@@ -103,7 +102,12 @@ try {
     force: true,
   });
 
-  const sample = await readFile("/home/pfrpc/repos/sample_context.md", "utf8");
+  const sample = [
+    "# Project notes",
+    "Build a dashboard that makes outstanding tasks easy to find.",
+    "Interview contributors, test the layout on phones and measure completion time.",
+    "Ship the task list first. Defer the calendar until we have feedback.",
+  ].join("\n\n");
   const beforeScore = localContextScore(sample);
   await saveContextDocument({
     accountId,
@@ -241,6 +245,7 @@ try {
     jobsRetrieval: resumeSource.jobsRetrieval,
   });
   const models = contextRewriteModels();
+  assert.deepEqual([...new Set(Object.values(models))], ["deepseek/deepseek-v4.1-flash-1214"]);
   const seededScores = [];
   for (const task of [
     { modelFamily: "glm", model: models.glm, runIndex: 1 },

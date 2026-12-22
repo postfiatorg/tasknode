@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { INFERENCE_MODELS } from "../server/inference-policy.js";
 import { closePool } from "../server/db/pool.js";
 import { runPublicProfileSnapshot } from "../server/profile-public-snapshot.js";
 
@@ -17,7 +18,7 @@ function hasFlag(name) {
 }
 
 const accountId = argValue("--account-id", process.env.TASKNODE_PUBLIC_PROFILE_ACCOUNT_ID || "");
-const model = argValue("--model", process.env.TASKNODE_PUBLIC_PROFILE_MODEL || "deepseek/deepseek-v4.1-flash-1017");
+const model = argValue("--model", process.env.TASKNODE_PUBLIC_PROFILE_MODEL || INFERENCE_MODELS.fastText);
 const json = hasFlag("--json");
 
 if (!accountId) {

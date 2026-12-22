@@ -38,7 +38,7 @@ Generation runs on Vercel `moonshotai/kimi-k3.1-pro` (`TASKNODE_TASKGEN_MODEL`,
 `TASKNODE_NETWORK_TASKGEN_MODEL`) at `high` reasoning effort
 (`TASKNODE_TASKGEN_REASONING_EFFORT`, `TASKNODE_NETWORK_TASKGEN_REASONING_EFFORT`)
 through the shared `strict_json` capability; the readiness review stays on
-`deepseek/deepseek-v4.1-flash-1017`. Requested model/configuration
+`deepseek/deepseek-v4.1-flash-1214`. Requested model/configuration
 and actual completion provider/model are separate provenance.
 
 Taskgen projects bounded context, history, memory, task queue and network

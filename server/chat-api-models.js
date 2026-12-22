@@ -6,6 +6,7 @@ const common = {
   capability: "selected_model",
   billingPolicy: "provider_api_cost",
   exactModel: true,
+  zeroDataRetention: true,
   maxOutputTokens: 16384,
   estimatedOutputTokens: 1800,
   reasoningEffort: "high",
@@ -46,7 +47,6 @@ export const apiChatModels = Object.freeze({
     inputCacheHitUsdPerMillion: 0.2,
     inputCacheWriteUsdPerMillion: 5,
     outputUsdPerMillion: 20,
-    zeroDataRetention: true,
   },
   // Vercel routes Gemini 4 Hydrogen to Vertex under ZDR; Google AI Studio does
   // not support it and is skipped. Caching is implicit, with no write charge.
@@ -57,6 +57,5 @@ export const apiChatModels = Object.freeze({
     inputCacheHitUsdPerMillion: 0.075,
     inputCacheWriteUsdPerMillion: 1.5,
     outputUsdPerMillion: 7.5,
-    zeroDataRetention: true,
   },
 });

@@ -1,3 +1,4 @@
+import { resolveModelAlias } from "./inference-policy.js";
 import { parseInferenceJson, redactSecrets } from "./inference-text.js";
 import { inferenceProviderForResponse } from "./inference.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -105,7 +106,7 @@ export function boardManagerSecretarySourceDigest(sourcePacket = {}) {
 }
 
 export function boardManagerSecretaryModel() {
-  return safeText(process.env.TASKNODE_BOARD_MANAGER_SECRETARY_MODEL || INFERENCE_MODELS.structured, 120);
+  return resolveModelAlias(safeText(process.env.TASKNODE_BOARD_MANAGER_SECRETARY_MODEL, 120)) || INFERENCE_MODELS.structured;
 }
 
 function secretaryReasoningEffort() {
@@ -388,6 +389,7 @@ function deepSeekUsage(body = {}) {
   const usage = body.usage || {};
   return {
     inputTokens: Number(usage.prompt_tokens || usage.input_tokens || 0),
+    promptCacheHitTokens: Number(usage.prompt_tokens_details?.cached_tokens || usage.input_tokens_details?.cached_tokens || 0),
     outputTokens: Number(usage.completion_tokens || usage.output_tokens || 0),
     totalTokens: Number(usage.total_tokens || 0),
     reasoningTokens: Number(usage.reasoning_tokens || usage.completion_tokens_details?.reasoning_tokens || 0),
@@ -476,6 +478,7 @@ export async function fetchBoardManagerSecretaryPacket({
     const usage = deepSeekUsage(response.body);
     if (repairAttempted) {
       usage.inputTokens += firstUsage.inputTokens;
+      usage.promptCacheHitTokens += firstUsage.promptCacheHitTokens;
       usage.outputTokens += firstUsage.outputTokens;
       usage.totalTokens += firstUsage.totalTokens;
       usage.reasoningTokens += firstUsage.reasoningTokens;

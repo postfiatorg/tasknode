@@ -107,7 +107,7 @@ Dimensions:
 14. `specificity`
 15. `downstream_task_utility`
 
-Launch scoring uses `CONTEXT_REWRITE_SCORE_RUNS_PER_MODEL`, default `3` and capped at `3`, across two independently labelled scorer lanes. Both lanes default to Vercel `deepseek/deepseek-v4.1-flash-1017` after the provider cutover. `CONTEXT_REWRITE_GLM_MODEL` and `CONTEXT_REWRITE_SECONDARY_MODEL` may select only models supported by the shared inference adapter.
+Launch scoring uses `CONTEXT_REWRITE_SCORE_RUNS_PER_MODEL`, default `3` and capped at `3`, across two independently labelled scorer lanes. Both lanes default to Vercel `deepseek/deepseek-v4.1-flash-1214` after the provider cutover. `CONTEXT_REWRITE_GLM_MODEL` and `CONTEXT_REWRITE_SECONDARY_MODEL` may select only models supported by the shared inference adapter.
 
 The aggregate score is the median per dimension and the average of the 15 medians. It is stored internally on the job. Malformed scorer JSON is treated as a failed scorer packet, not as an all-zero valid score.
 
@@ -124,7 +124,7 @@ Search questions should be complete domain-level questions such as:
 - `What are best practices for goal hierarchy, milestone planning, and implementation intentions in operating plans?`
 - `What are best practices for startup product strategy, focus, tradeoffs, and customer clarity?`
 
-The search calls run concurrently through Vercel `research_text`, defaulting to `deepseek/deepseek-v4.1-flash-1017`, with server-executed Exa search. The request body contains only the selected question. Results are stored in `context_rewrite_search_results` and used as general best-practice context, not as facts about the user. Research is optional after scoring: failed query calls are recorded, but successful query calls still feed the rewrite.
+The search calls run concurrently through Vercel `research_text`, defaulting to `deepseek/deepseek-v4.1-flash-1214`, with server-executed Exa search. The request body contains only the selected question. Results are stored in `context_rewrite_search_results` and used as general best-practice context, not as facts about the user. Research is optional after scoring: failed query calls are recorded, but successful query calls still feed the rewrite.
 
 ## Visible Progress Trace
 

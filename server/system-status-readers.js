@@ -11,6 +11,8 @@ export const BOARD_MANAGER_MODEL_PRICING = Object.freeze({
   "z-ai/glm-5.2": { inputUsdPerMillion: 1.2, outputUsdPerMillion: 4.1 },
   "zai/glm-5.3": { inputUsdPerMillion: 0.7, outputUsdPerMillion: 2.2 },
   "zai/glm-5.3-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.5 },
+  // Estimate missing costs by the recorded edition, never by its routing alias.
+  "deepseek/deepseek-v4.1-flash-1214": { inputUsdPerMillion: 0.25, inputCacheHitUsdPerMillion: 0.005, outputUsdPerMillion: 1 },
   "deepseek/deepseek-v4.1-flash-1017": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2 },
   "qwen/qwen3.7-max": { inputUsdPerMillion: 2.5, outputUsdPerMillion: 7.5 },
   "deepseek-v4-pro": { inputUsdPerMillion: 0.435, outputUsdPerMillion: 0.87 },
@@ -385,8 +387,12 @@ export function boardManagerUsageCostUsd({ usage = {}, model = "" } = {}) {
   if (!pricing) return 0;
   const inputTokens = usageNumber(usage, ["inputTokens", "input_tokens", "prompt_tokens"]);
   const outputTokens = usageNumber(usage, ["outputTokens", "output_tokens", "completion_tokens"]);
+  const cachedTokens = pricing.inputCacheHitUsdPerMillion
+    ? Math.min(inputTokens, usageNumber(usage, ["promptCacheHitTokens", "cachedInputTokens"]))
+    : 0;
   return (
-    (inputTokens / 1_000_000) * pricing.inputUsdPerMillion
+    ((inputTokens - cachedTokens) / 1_000_000) * pricing.inputUsdPerMillion
+    + (cachedTokens / 1_000_000) * (pricing.inputCacheHitUsdPerMillion || 0)
     + (outputTokens / 1_000_000) * pricing.outputUsdPerMillion
   );
 }

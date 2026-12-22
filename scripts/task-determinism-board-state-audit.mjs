@@ -4,7 +4,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadPrompt, promptDigest } from "../server/prompt-registry.js";
 import { validateTaskgenOutput } from "../server/task-generation-worker.js";
-import { INFERENCE_MODELS, inferenceChatCompletion, inferenceConfigured } from "../server/inference.js";
+import { taskgenModelForInput } from "../server/task-generation-contract.js";
+import { inferenceChatCompletion, inferenceConfigured } from "../server/inference.js";
 
 const taskId = "task_724460b146babbd93e71cdce425bd0e6";
 const evidencePath = path.join(
@@ -15,7 +16,7 @@ const evidencePath = path.join(
 );
 const taskgenPromptPath = "task_engine/taskgen_personal_v1.md";
 const taskgenPromptVersion = "taskgen_personal_v1";
-const taskgenModel = process.env.TASKNODE_TASKGEN_MODEL || INFERENCE_MODELS.structured;
+const taskgenModel = taskgenModelForInput();
 
 const responseFormat = {
   type: "json_schema",
@@ -351,7 +352,7 @@ function diffOutputs(a = {}, b = {}) {
 
 async function callTaskgen(taskInput, systemPrompt) {
   const startedAt = Date.now();
-  const result = await inferenceChatCompletion({ capability: "strict_json", body: {
+  const result = await inferenceChatCompletion({ capability: "strict_json", env: { ...process.env, INFERENCE_MODEL_STRUCTURED: taskgenModel }, body: {
       model: taskgenModel,
       messages: [
         { role: "system", content: systemPrompt },

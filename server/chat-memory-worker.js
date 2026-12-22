@@ -1,3 +1,4 @@
+import { resolveModelAlias } from "./inference-policy.js";
 import { redactSecrets, stripBullet, stripMarkdownFence } from "./inference-text.js";
 import { createHash } from "node:crypto";
 import { databaseEnabled } from "./db/pool.js";
@@ -45,7 +46,7 @@ let timer = null;
 let running = false;
 
 function memoryModel() {
-  return process.env.TASKNODE_MEMORY_MODEL || INFERENCE_MODELS.fastText;
+  return resolveModelAlias(process.env.TASKNODE_MEMORY_MODEL) || INFERENCE_MODELS.fastText;
 }
 
 function memoryWorkerEnabled() {

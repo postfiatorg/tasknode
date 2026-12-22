@@ -244,7 +244,7 @@ export function DocsLibraryView({ collaboration = {}, onLogin, onWalletUnlock, s
       documentOwned: document?.owned === true,
       title: String(metadata.title || activeEditor.title || "Untitled document").trim().slice(0, 180),
       identity: docsChatIdentity(data.identity),
-      odv: { enabled: activeEditor.documentType !== "prompt" && collaboration.docsOdvEnabled === true, mention: "@ODV", model: "deepseek/deepseek-v4.1-flash-1017", provider: "vercel" },
+      odv: { enabled: activeEditor.documentType !== "prompt" && collaboration.docsOdvEnabled === true, mention: "@ODV", model: "deepseek/deepseek-v4.1-flash-1214", provider: "vercel" },
       agents: docsAssistantAgents(activeEditor.documentType, collaboration.docsOdvEnabled === true),
     }, new URL(collaboration.pfdocsOrigin).origin);
   }, [collaboration.docsOdvEnabled, collaboration.pfdocsOrigin]);
@@ -369,7 +369,7 @@ export function DocsLibraryView({ collaboration = {}, onLogin, onWalletUnlock, s
             response: result.body?.response || "",
             persona: result.body?.persona || data.persona || "odv",
             label: result.body?.label || docsAssistantLabel(data.persona),
-            model: result.body?.model || "deepseek/deepseek-v4.1-flash-1017",
+            model: result.body?.model || "deepseek/deepseek-v4.1-flash-1214",
             error: result.ok ? "" : errorText(result, "The mentioned document assistant could not answer this request."),
           }, pfdocsOrigin);
         }).catch(() => {
@@ -383,7 +383,7 @@ export function DocsLibraryView({ collaboration = {}, onLogin, onWalletUnlock, s
             response: "",
             persona: data.persona || "odv",
             label: docsAssistantLabel(data.persona),
-            model: "deepseek/deepseek-v4.1-flash-1017",
+            model: "deepseek/deepseek-v4.1-flash-1214",
             error: "The mentioned document assistant could not answer this request.",
           }, pfdocsOrigin);
         });

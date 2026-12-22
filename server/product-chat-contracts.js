@@ -697,7 +697,7 @@ export function chatModes({ signedOut = false } = {}) {
       description: config.exactModel
         ? `API rates · from $${config.inputUsdPerMillion} input / $${config.outputUsdPerMillion} output per 1M tokens`
         : "",
-      privacy: config.zeroDataRetention ? "Vercel AI Gateway · zero data retention" : "Vercel AI Gateway",
+      privacy: status.backupConfigured ? "Vercel AI Gateway · zero data retention · separate Ambient backup" : "Vercel AI Gateway · zero data retention",
       latency: config.reasoningEffort ? "Deep" : "Fast",
     };
   });

@@ -60,8 +60,8 @@ durable.
 
 ### External systems
 
-- Vercel AI Gateway handles all inference; Ambient is deprecated.
-  Thinking/structured work uses DeepSeek V4.1 Flash; Instant uses DeepSeek V4.1 Flash. See
+- Shared inference runs through Vercel AI Gateway with zero data retention. Ambient is deprecated.
+  Instant, Thinking and structured work use DeepSeek V4.1 Flash 1214. Kimi K3.1 Pro writes tasks. See
   [AI providers](ai-providers.md) for workload-specific models and exceptions.
   The Profile NFT renderer retains its isolated OpenAI image-generation path.
 - PFTL endpoints provide balance, transaction, pointer, and replay data; IPFS

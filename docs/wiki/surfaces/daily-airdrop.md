@@ -126,7 +126,7 @@ Runtime call sites:
 
 Provider policy:
 
-- model: Vercel `deepseek/deepseek-v4.1-flash-1017`;
+- model: Vercel `deepseek/deepseek-v4.1-flash-1214`;
 - provider: `vercel` through the shared strict-JSON capability;
 - temperature `0`;
 - structured JSON output;

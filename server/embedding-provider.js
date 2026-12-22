@@ -1,5 +1,6 @@
 import { textTokens, isAsciiDigit, isAsciiLetter } from "./inference-text.js";
 import { createHash } from "node:crypto";
+import { gatewayProviderOptions } from "./inference-protocol.js";
 import { providerApiKey, providerBaseUrl } from "./inference-policy.js";
 
 const defaultEmbeddingModel = "deterministic-bag-of-words-v1";
@@ -84,7 +85,7 @@ async function gatewayEmbeddings(source, { model = "", dimensions, batchSize = 4
     const response = await fetch(`${providerBaseUrl("vercel")}/embeddings`, {
       method: "POST",
       headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: gatewayModelId(model), input: source.slice(start, start + size) }),
+      body: JSON.stringify({ model: gatewayModelId(model), input: source.slice(start, start + size), providerOptions: gatewayProviderOptions() }),
       signal: AbortSignal.timeout(Math.min(Math.max(Number(timeoutMs) || 8000, 250), 30000)),
     });
     if (!response.ok) throw Object.assign(new Error(`embedding_gateway_failed:${response.status}`), { status: 502 });

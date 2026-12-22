@@ -27,6 +27,7 @@ const vector = (seed) => Array.from({ length: 1536 }, (_, index) => (index === s
 try {
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
+    assert.equal(body.providerOptions.gateway.zeroDataRetention, true);
     calls.push({ url: String(url), authorization: init.headers.authorization, body });
     return new Response(JSON.stringify({
       // Returned out of order on purpose: results must follow the input order.

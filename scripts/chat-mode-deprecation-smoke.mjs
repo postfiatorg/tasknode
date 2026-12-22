@@ -17,9 +17,9 @@ const { chatModes } = await import("../server/product-contracts.js");
 assert.deepEqual(Object.keys(chatModePrices), ["Instant", "Thinking", "GPT-6 Astra", "GPT-6.3 Astra", "Kimi K3.1 Pro", "Claude Opus 5.5", "Gemini 4 Hydrogen", "Help"]);
 assert.deepEqual(chatModes().map((mode) => mode.label), ["Instant", "Thinking", "GPT-6 Astra", "GPT-6.3 Astra", "Kimi K3.1 Pro", "Claude Opus 5.5", "Gemini 4 Hydrogen", "Help"]);
 
-assert.equal(modelForMode("Instant"), "deepseek/deepseek-v4.1-flash-1017");
-assert.equal(modelForMode("Thinking"), "deepseek/deepseek-v4.1-flash-1017");
-assert.equal(modelForMode("Help"), "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(modelForMode("Instant"), "deepseek/deepseek-v4.1-flash-1214");
+assert.equal(modelForMode("Thinking"), "deepseek/deepseek-v4.1-flash-1214");
+assert.equal(modelForMode("Help"), "deepseek/deepseek-v4.1-flash-1214");
 assert.equal(chatExecutionStatus("Instant").provider, "vercel");
 assert.equal(chatExecutionStatus("Thinking").provider, "vercel");
 
@@ -41,7 +41,7 @@ const contextEditEstimate = chatEstimate(
   { contextDocument: null, memoryContext: null, taskContext: null, historyMessages: [], activeProposal: null }
 );
 assert.equal(contextEditEstimate.mode, "Thinking");
-assert.equal(contextEditEstimate.model, "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(contextEditEstimate.model, "deepseek/deepseek-v4.1-flash-1214");
 assert.equal(contextEditEstimate.estimatedWebSearchCalls, 0);
 
 console.log("chat mode deprecation smoke ok");

@@ -1,3 +1,4 @@
+import { hiveBoardSecretaryModel } from "./hive-board-secretary-provider.js";
 import { HIVE_BOARD_SECRETARY_SCOPE, hiveBoardSecretaryCadenceSeconds, hiveBoardSecretaryScanStatus } from "./hive-board-secretary-status.js";
 import { contextRewriteWatchdogSnapshot } from "./repositories/context-rewrite.js";
 import { readAllocationHealth } from "./allocation-health.js";
@@ -94,7 +95,7 @@ export async function hiveBoardSecretaryMemoItem(tables, nowMs) {
     },
     lastError: memo?.error || "",
     details: [
-      `model=${process.env.TASKNODE_HIVE_BOARD_SECRETARY_MODEL || "deepseek/deepseek-v4.1-flash-1017"}`,
+      `model=${hiveBoardSecretaryModel()}`,
       memo?.generated_at && `latestMemoGeneratedAt=${iso(memo.generated_at)}`,
       scan && `scanCompleted=${scan.completed} scanFailed=${scan.failed} scanScanned=${scan.scanned}`,
       memo?.id && `latestMemo=${memo.id}`,

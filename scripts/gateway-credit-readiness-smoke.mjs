@@ -42,8 +42,11 @@ const gatewayFetch = async (url, init = {}) => {
 // 1. Task generation's distinct credentials are the dedicated Kimi key and the
 //    shared gateway key; each is checked once.
 const models = taskGenerationInferenceModels();
-assert.deepEqual(models, [...new Set(["moonshotai/kimi-k3.1-pro", INFERENCE_MODELS.instantText, INFERENCE_MODELS.structured])]);
+assert.deepEqual(models, ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"]);
+assert.deepEqual(taskGenerationInferenceModels({ INFERENCE_MODEL_STRUCTURED: "deepseek/deepseek-v4.1-flash-1017" }), models);
 assert.deepEqual(credits.gatewayCredentialsForModels(models).map((item) => item.credential), ["VERCEL_KIMI_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"]);
+const aliasGroup = credits.gatewayCredentialsForModels([...models, "deepseek/deepseek-v4.1-flash-1017", "glm-5.3"]);
+assert.deepEqual(aliasGroup, credits.gatewayCredentialsForModels(models));
 check("task generation credentials resolved per distinct key");
 
 // 2. Balance + low-balance warning, bearer auth per key, no key material out.

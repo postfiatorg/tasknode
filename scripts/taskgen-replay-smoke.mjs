@@ -16,7 +16,7 @@ import {
   taskgenReplayIdentity,
 } from "../server/task-generation-worker.js";
 
-process.env.TASKNODE_TASKGEN_MODEL = "deepseek/deepseek-v4.1-flash-1017";
+delete process.env.TASKNODE_TASKGEN_MODEL;
 
 const taskInput = {
   schema: "pf.taskgen.input.v1",
@@ -80,8 +80,17 @@ const sameIdentity = taskgenReplayIdentity({
 assert.equal(identity.replay_key, sameIdentity.replay_key);
 assert.match(identity.replay_key, /^taskgen_[a-f0-9]{48}$/);
 assert.equal(identity.source_payload_digest, "sha256:source-payload-a");
-assert.equal(identity.model, "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(identity.model, "moonshotai/kimi-k3.1-pro");
 assert.equal(identity.task_class, "network");
+
+// A retired writer override resolves before keying. Never reuse or re-label
+// an output that actually came from the earlier edition.
+process.env.TASKNODE_TASKGEN_MODEL = "deepseek/deepseek-v4.1-flash-1017";
+const upgraded = taskgenReplayIdentity({ taskInput });
+delete process.env.TASKNODE_TASKGEN_MODEL;
+assert.equal(upgraded.model, "deepseek/deepseek-v4.1-flash-1214");
+assert.equal(upgraded.replay_key, buildTaskgenReplayKey(upgraded));
+assert.notEqual(upgraded.replay_key, buildTaskgenReplayKey({ ...upgraded, model: "deepseek/deepseek-v4.1-flash-1017" }));
 
 const changedSourceKey = buildTaskgenReplayKey({
   ...identity,

@@ -11,7 +11,7 @@ import {
   resolveDailyAirdropWalletCloud,
 } from "./repositories/profile-daily-airdrop.js";
 import { canonicalRewardedTaskProjectionSql } from "./repositories/task-projection-integrity.js";
-import { INFERENCE_MODELS, inferenceChatCompletion } from "./inference.js";
+import { INFERENCE_MODELS, inferenceChatCompletion, resolveInferenceModel } from "./inference.js";
 import { dailyAirdropFeedbackErrorCode } from "./profile-daily-airdrop-feedback-notice.js";
 
 const PROMPT_PATH = "profile/daily_airdrop_v1.md";
@@ -462,6 +462,7 @@ export async function runDailyAirdropScore({
     throw error;
   }
   const inputHash = `sha256:${sha256(packet)}`;
+  model = resolveInferenceModel({ model, capability: "strict_json", env });
   const run = await createDailyAirdropRun({
     accountId,
     runDate: dateOnly(now),

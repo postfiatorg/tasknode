@@ -12,7 +12,7 @@ System Status row: `board_manager_secretary_packets`
 
 ## Runtime Boundary
 
-- Provider path: shared `strict_json` capability, primary `deepseek/deepseek-v4.1-flash-1017`.
+- Provider path: shared `strict_json` capability, primary `deepseek/deepseek-v4.1-flash-1214`.
 - Prompt: `prompts/hive/board_manager_secretary_v1.md`.
 - Runtime module: `server/board-manager-secretary-packets.js`.
 - Primary store: `board_manager_secretary_packets`.

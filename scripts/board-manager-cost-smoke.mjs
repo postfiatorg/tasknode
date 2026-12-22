@@ -3,6 +3,16 @@ import assert from "node:assert/strict";
 process.env.TASKNODE_DATABASE_DISABLED = "true";
 process.env.TASKNODE_POSTGRES_DISABLED = "true";
 process.env.DATABASE_URL = "";
+process.env.TASKNODE_SYSTEM_STATUS_LIVE_PRICING_ENABLED = "true";
+
+const { boardManagerUsageCostUsd } = await import("../server/system-status-readers.js");
+
+const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000 };
+assert.equal(boardManagerUsageCostUsd({ model: "deepseek/deepseek-v4.1-flash-1017", usage }), 1.5);
+assert.equal(boardManagerUsageCostUsd({ model: "deepseek/deepseek-v4.1-flash-1214", usage }), 1.25);
+assert.equal(boardManagerUsageCostUsd({ model: "deepseek/deepseek-v4.1-flash-1214", usage: { ...usage, cost: 0.42 } }), 0.42);
+
+assert.equal(boardManagerUsageCostUsd({ model: "deepseek/deepseek-v4.1-flash-1214", usage: { inputTokens: 1_000_000, promptCacheHitTokens: 1_000_000 } }), 0.005);
 
 const {
   boardManagerCostWindowDays,
@@ -12,6 +22,23 @@ const {
 assert.equal(boardManagerCostWindowDays(0), 1);
 assert.equal(boardManagerCostWindowDays(120), 90);
 assert.equal(boardManagerCostWindowDays("bad"), 30);
+
+const { chatPricingStatus } = await import("../server/model-pricing-status.js");
+const pricing = await chatPricingStatus({ fetchImpl: async () => Response.json({ data: [
+  { id: "deepseek/deepseek-v4.1-flash-1017", pricing: { input: "0.0000003" } },
+  { id: "deepseek/deepseek-v4.1-flash-1214", context_window: 1048576, max_tokens: 262144,
+    pricing: { input: "0.00000025", output: "0.000001", input_cache_read: "0.000000005" } },
+] }) });
+for (const label of ["Instant", "Thinking", "Help"]) {
+  const mode = pricing.modes.find(item => item.mode === label);
+  assert.equal(mode.liveModel.id, "deepseek/deepseek-v4.1-flash-1214");
+  assert.equal(mode.liveModel.inputUsdPerMillion, 0.25);
+  assert.equal(mode.liveModel.outputUsdPerMillion, 1);
+  assert.equal(mode.liveModel.cacheReadUsdPerMillion, 0.005);
+  assert.equal(mode.liveModel.contextLength, 1048576);
+  assert.equal(mode.liveModel.maxCompletionTokens, 262144);
+  assert.match(mode.privacyPolicy, /zero data retention/);
+}
 
 const queryCalls = [];
 const dailyCost = await readBoardManagerDailyCost({

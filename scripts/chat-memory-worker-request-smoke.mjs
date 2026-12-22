@@ -11,7 +11,7 @@ const defaultBody = worker.memoryOpenRouterRequestBody({
   maxTokens: worker.turnMemoryMaxTokens(),
 });
 
-assert.equal(defaultBody.model, "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(defaultBody.model, "deepseek/deepseek-v4.1-flash-1214");
 assert.equal(defaultBody.max_tokens, 900);
 assert.deepEqual(defaultBody.reasoning, { effort: "none", exclude: true });
 assert.deepEqual(defaultBody.response_format, { type: "json_object" });
@@ -34,6 +34,8 @@ assert.equal(worker.deepMemoryMaxTokens(), 3500);
 assert.equal(worker.networkTaskProfileMaxTokens(), 900);
 assert.equal(worker.rewardedTaskMemoryMaxTokens(), 1200);
 
+process.env.TASKNODE_MEMORY_MODEL = "deepseek/deepseek-v4.1-flash-1017";
+assert.equal(worker.memoryOpenRouterRequestBody({ messages: [] }).model, defaultBody.model);
 process.env.TASKNODE_MEMORY_MODEL = "custom/memory-model";
 process.env.TASKNODE_MEMORY_MAX_TOKENS = "not-a-number";
 

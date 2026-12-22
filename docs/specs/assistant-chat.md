@@ -25,7 +25,7 @@ Signed-out Chat uses Help mode. A new signed-in chat offers starter prompts
 about building Context, requesting a first task, earning PFT and getting
 started. Selecting a prompt fills the composer for review.
 
-The model picker offers **Thinking** and **Instant** (DeepSeek V4.1 Flash with
+The model picker offers **Thinking** and **Instant** (DeepSeek V4.1 Flash 1214 with
 reasoning on or off) plus available at-cost models such as **GPT-6.3 Astra**.
 [Billing](ai-inference-and-billing.md) owns prices and credit checks. The model
 and the conversation instructions are different choices.

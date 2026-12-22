@@ -1,5 +1,5 @@
 import { inferenceError, providerApiKey, providerBaseUrl } from "./inference-policy.js";
-import { createInferenceSseParser, outputTextFromInference } from "./inference-protocol.js";
+import { createInferenceSseParser, gatewayProviderOptions, outputTextFromInference } from "./inference-protocol.js";
 
 function abortable(promise, signal) {
   if (signal.aborted) return Promise.reject(inferenceError("inference_aborted", { status: 499 }));
@@ -60,6 +60,8 @@ export async function inferenceHttp(provider, path, { body, env = process.env, f
   const apiKey = providerApiKey(provider, env, body?.model);
   const headers = { accept: body?.stream ? "text/event-stream" : "application/json" };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+  // Direct transport callers must meet the same policy as normalized chat.
+  if (body && provider === "vercel") body = { ...body, providerOptions: gatewayProviderOptions(body.providerOptions) };
   if (body) headers["content-type"] = "application/json";
   try {
     return await abortable(fetchImpl(`${providerBaseUrl(provider, env)}${path}`, {

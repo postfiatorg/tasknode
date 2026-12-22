@@ -236,8 +236,8 @@ export function formatModeLabel(label) {
 export function modeDescription(mode = {}) {
   if (mode.description) return mode.description;
   const label = String(mode.label || "");
-  if (label === "Instant") return "DeepSeek V4.1 Flash. Fast.";
-  if (label === "Thinking") return "DeepSeek V4.1 Flash. More reasoning.";
+  if (label === "Instant") return "DeepSeek V4.1 Flash 1214. Fast.";
+  if (label === "Thinking") return "DeepSeek V4.1 Flash 1214. More reasoning.";
   if (label === "Help") return "Plain-English app guide";
   return mode.latency || mode.privacy || "";
 }

@@ -1,6 +1,6 @@
-import { inferenceChatCompletion } from "./inference.js";
+import { INFERENCE_MODELS, inferenceChatCompletion } from "./inference.js";
 export { vercelAiGatewayApiKey, vercelAiGatewayBaseUrl, vercelAiGatewayConfigured } from "./inference-provider-config.js";
-export const TEAM_CONTEXT_VERCEL_MODEL = "deepseek/deepseek-v4.1-flash-1017";
+export const TEAM_CONTEXT_VERCEL_MODEL = INFERENCE_MODELS.instantText;
 
 // Preserve Team Context's JSON contract while sharing the application failover policy.
 export async function vercelChatCompletion({

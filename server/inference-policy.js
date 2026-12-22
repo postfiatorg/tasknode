@@ -1,9 +1,6 @@
-// GLM 5.3 deprecated as the default (founder 2026-11-09): DeepSeek V4.1 Flash, pinned to the
-// 1017 edition on Vercel AI Gateway, now serves instant, reasoning, structured and research.
-// Instant and Thinking differ by reasoning effort, not model. Old GLM ids resolve here via aliases.
-// Help, memory, narration, Hive immediate replies, profile snapshots and connection ranking were
-// left on DeepSeek V4 Flash 0731 by that change. They now run V4.1 Flash; old V4 Flash ids resolve here.
-const DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017";
+// Shared text and image default. Resolve retired IDs only for new requests,
+// leaving the actual model on stored completions and billing records intact.
+const DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1214";
 
 export const INFERENCE_MODELS = Object.freeze({
   instantText: DEEPSEEK_V41_FLASH,
@@ -21,8 +18,6 @@ const models = new Map([
   ["anthropic/claude-opus-5.5", { ambient: "", image: true }],
   ["google/gemini-4-hydrogen", { ambient: "", image: true }],
   [DEEPSEEK_V41_FLASH, { ambient: "z-ai/glm-5.2", image: true }],
-  // Context briefings and Stress Zero only; not a chat picker model.
-  ["deepseek/deepseek-v4.1-flash-1214", { ambient: "", image: false }],
   [INFERENCE_MODELS.vision, { ambient: "google/gemma-4-26b-a4b-it", image: true }],
 ]);
 const aliases = new Map([
@@ -35,6 +30,13 @@ const aliases = new Map([
   ["zai/glm-5.3-flash", INFERENCE_MODELS.instantText],
   ["z-ai/glm-5.3-flash", INFERENCE_MODELS.instantText],
   ["glm-5.3-flash", INFERENCE_MODELS.instantText],
+  ["1017", DEEPSEEK_V41_FLASH],
+  ["v4.1-flash-1017", DEEPSEEK_V41_FLASH],
+  ["v4.1-flash", DEEPSEEK_V41_FLASH],
+  ["v4-flash", DEEPSEEK_V41_FLASH],
+  ["deepseek/deepseek-v4.1-flash-1017", DEEPSEEK_V41_FLASH],
+  ["deepseek-v4.1-flash-1017", DEEPSEEK_V41_FLASH],
+  ["deepseek-v4.1-flash-1214", DEEPSEEK_V41_FLASH],
   ["deepseek/deepseek-v4.1-flash", DEEPSEEK_V41_FLASH],
   ["deepseek-v4.1-flash", DEEPSEEK_V41_FLASH],
   ["deepseek/deepseek-v4-flash-0731", INFERENCE_MODELS.fastText],
@@ -136,9 +138,13 @@ export function inferenceRoutes(env = process.env, model = "") {
     .filter((provider) => inferenceProviderConfigured(provider, env, model));
 }
 
-export function canonicalModel(model) {
+export function resolveModelAlias(model) {
   const value = cleanConfig(model);
-  const resolved = aliases.get(value) || value;
+  return aliases.get(value) || value;
+}
+
+export function canonicalModel(model) {
+  const resolved = resolveModelAlias(model);
   if (!models.has(resolved)) throw inferenceError("inference_model_unsupported", { status: 400 });
   return resolved;
 }

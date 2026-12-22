@@ -5,7 +5,7 @@ import {
 } from "./chat-attachment-utils.js";
 import { actualChatCost } from "./chat-router.js";
 import { loadPrompt, promptDigest, renderPromptTemplate } from "./prompt-registry.js";
-import { INFERENCE_MODELS, inferenceConfigured, inferenceFetchCompatibility } from "./inference.js";
+import { resolveInferenceModel, inferenceConfigured, inferenceFetchCompatibility } from "./inference.js";
 import { getChatMessagesForWrite } from "./repositories/chat-billing.js";
 import { buildBoardManagerSourcePacket } from "./repositories/board-manager.js";
 import { buildHiveSecretarySourcePacket } from "./repositories/hive-context.js";
@@ -26,7 +26,6 @@ import {
   formatHiveAccountLiveStateForPrompt,
 } from "./repositories/hive-account-live-state.js";
 
-const defaultHiveImmediateModel = INFERENCE_MODELS.fastText;
 const defaultTimeoutMs = 45_000;
 const defaultHiveImmediateMaxTokens = 1600;
 const maxHiveImmediateMaxTokens = 4096;
@@ -283,10 +282,7 @@ export function hiveImmediateResponseStatus() {
 }
 
 function hiveImmediateModel() {
-  return safeText(
-    process.env.TASKNODE_HIVE_IMMEDIATE_MODEL || defaultHiveImmediateModel,
-    120
-  );
+  return resolveInferenceModel({ model: process.env.TASKNODE_HIVE_IMMEDIATE_MODEL, capability: "fast_text" });
 }
 
 function hiveImmediateMaxTokens() {

@@ -1,12 +1,15 @@
 # AI Providers
 
-Task Node routes all model inference through **Vercel AI Gateway**. The default
-model is DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash-1017`): Instant runs it
-with reasoning off, Thinking with `xhigh` reasoning, and the former GLM workers use
-it for structured work and research. Task generation uses Kimi K3.1 Pro. GLM 5.3
-was deprecated as the default on 2026-11-09; its model IDs resolve to DeepSeek V4.1
-Flash. The model layer is shared by chat, Docs
-assistants, context, memory, tasks, Hive, profiles, and operator scripts.
+Shared inference uses **Vercel AI Gateway**. DeepSeek V4.1 Flash 1214 handles
+Instant with reasoning off, Thinking with `xhigh` reasoning, structured work
+and research. Kimi K3.1 Pro writes tasks at `high` effort. DeepSeek checks
+readiness and assesses network intent.
+
+Every Vercel inference request sets `providerOptions.gateway.zeroDataRetention`
+to `true`. This applies to streaming, retries, search, exact model selections
+and each Jobs embedding batch. Caller options cannot turn it off. Catalogue
+and credit checks are metadata reads without inference payloads. Separate
+services below have their own retention policies.
 
 Ambient was deprecated on 2026-10-27. Nothing falls back to it; the route remains
 in code only behind `INFERENCE_AMBIENT_BACKUP_ENABLED=true` for an emergency
@@ -16,11 +19,11 @@ re-enable, and historical completions keep their recorded `ambient` provider.
 
 | Workload | Model on Vercel AI Gateway |
 | --- | --- |
-| Instant (reasoning off), Team Context | `deepseek/deepseek-v4.1-flash-1017` |
-| Thinking (`xhigh`), structured work, research, former GLM workers | `deepseek/deepseek-v4.1-flash-1017` |
+| Instant (reasoning off), Team Context | `deepseek/deepseek-v4.1-flash-1214` |
+| Thinking (`xhigh`), structured work, research, former GLM workers | `deepseek/deepseek-v4.1-flash-1214` |
 | Task generation (personal and network) | `moonshotai/kimi-k3.1-pro`, `high` effort |
-| Task readiness review | `deepseek/deepseek-v4.1-flash-1017` |
-| Help, memory, short narration | `deepseek/deepseek-v4.1-flash-1017` |
+| Task readiness review | `deepseek/deepseek-v4.1-flash-1214` |
+| Help, memory, short narration | `deepseek/deepseek-v4.1-flash-1214` |
 | Evidence images | `moonshotai/kimi-k2.7-code` |
 
 DeepSeek V4.1 Flash accepts text and images and produces text. It does not
@@ -31,10 +34,8 @@ page, archive-entry, and expansion limits before inference.
 ## Shared Routing
 
 `server/inference.js` owns dispatch, with policy, protocol, transport, text, and
-usage helpers beside it. Feature modules use this boundary. The legacy
-`ambient-inference.js` exports and Team Context's `vercel-inference.js` wrapper
-also dispatch through it. Old function names are compatibility names, not
-provider selectors.
+usage helpers beside it. Team Context's `vercel-inference.js` wrapper
+also dispatches through it. Several adapters retain legacy provider names.
 
 Each request has a bounded attempt deadline covering headers and body reads.
 A stream that produced no first byte is retried once. Invalid input, rejected
@@ -77,8 +78,13 @@ Fallback providers for task generation are a separate, unshipped proposal:
 - Task generation: `TASKNODE_TASKGEN_MODEL` and `TASKNODE_NETWORK_TASKGEN_MODEL` (default Kimi K3.1 Pro), `TASKNODE_TASKGEN_REASONING_EFFORT` and `TASKNODE_NETWORK_TASKGEN_REASONING_EFFORT`.
 - Deprecated: `AMBIENT_API_KEY`, `AMBIENT_BASE_URL` and `AMBIENT_BACKUP_MODEL_*` take effect only with `INFERENCE_AMBIENT_BACKUP_ENABLED=true`; `AMBIENT_MODEL_*` aliases are no longer read.
 
-Known GLM 5.2 and GLM 5.3 pins resolve to DeepSeek V4.1 Flash. Unknown model IDs are rejected; add a
-reviewed registry entry before introducing a new model.
+For new calls, the 1017 edition, unversioned V4.1 Flash, V4 Flash
+(including 0731) and registered GLM 5.2 and 5.3 aliases resolve to 1214.
+Completed runs keep their original provider, model and cost. Profile snapshot
+lookups and task replay keys use the resolved model for new requests. Changing
+the writer changes the replay key. Changing only the reviewer leaves it intact.
+The shared structured-model override applies to reviews. Writer selection
+uses the task-generation settings above.
 
 ## Search, Usage, And Persistence
 
@@ -86,6 +92,11 @@ Context Rewrite uses Vercel's server-executed search tools. Search counts and pr
 provider metadata when reported; missing wholesale costs remain unknown.
 The [Vercel model catalogue](https://ai-gateway.vercel.sh/v1/models) supplies live
 pricing and capability information with a short cache and last-known-good data.
+The December 22 catalogue lists a 1,048,576-token context and a 262,144-token
+output limit for 1214. Individual features retain smaller output caps. Base
+rates per million tokens are $0.25 input, $0.005 cached input and $1 output.
+Board Manager uses the recorded edition's input and output rates for estimates
+when provider cost is unavailable.
 
 User chat tariffs remain separate from wholesale provider costs. This migration
 does not change user tariffs. Existing provider/model history is retained;
@@ -106,8 +117,9 @@ compliance.
 ## Separate Services
 
 Retrieval retains local `deterministic-bag-of-words-v1` embeddings at 1536
-dimensions; existing vectors remain compatible. Corbanu research and the
-independent Kimi board terminal runtime retain their own service contracts.
+dimensions by default. Optional semantic embeddings use the gateway. External
+research jobs, Campaign Tracker summaries through Corbanu, the board terminal
+and its backup, and pinned DeepInfer governance replay use separate systems.
 
 Profile NFT preparation and image review are pinned to `moonshotai/kimi-k3.1-pro` on Vercel with `providerOptions.gateway.zeroDataRetention=true`, using the account's existing ZDR setup. Ambient fallback is prohibited for this pipeline, even when Vercel is unavailable. Kimi reads bounded canonical task history and produces an independently reviewed anonymous Techno Mordor art spec. Only that anonymous spec reaches the isolated `gpt-image-2.5-sunburst` OpenAI Images renderer; raw history, evidence refs and account identity do not. `PROFILE_NFT_OPENAI_API_KEY` belongs only to the renderer. The separate OpenAI account's retention controls are independent of Vercel ZDR. See [Profile](../surfaces/profile.md#techno-mordor-art-and-privacy).
 

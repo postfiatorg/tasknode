@@ -99,7 +99,7 @@ async function describeScreenshotWithOpenAi({
       description: safeText(result.text, 8000),
       metadata: {
         provider: result.provider,
-        model,
+        model: result.model,
         prompt_path: SCREENSHOT_PROMPT_PATH,
         prompt_digest: promptDigest(prompt),
         latency_ms: Date.now() - startedAt,

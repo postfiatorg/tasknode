@@ -14,7 +14,7 @@ const {
   normalizeBoardManagerSecretaryPacket,
 } = await import("../server/board-manager-secretary-packets.js");
 
-assert.equal(boardManagerSecretaryModel(), "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(boardManagerSecretaryModel(), "deepseek/deepseek-v4.1-flash-1214");
 
 const rawSourcePacket = {
   schema: "pf.hive.board_manager.source.v0",
@@ -410,6 +410,7 @@ const result = await fetchBoardManagerSecretaryPacket({
           ],
           usage: {
             prompt_tokens: 1000,
+            prompt_tokens_details: { cached_tokens: 400 },
             completion_tokens: 500,
             total_tokens: 1500,
           },
@@ -420,7 +421,7 @@ const result = await fetchBoardManagerSecretaryPacket({
 });
 
 assert.match(capturedUrl, /\/chat\/completions$/);
-assert.equal(capturedBody.model, "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(capturedBody.model, "deepseek/deepseek-v4.1-flash-1214");
 assert.deepEqual(capturedBody.reasoning, { effort: "high", exclude: true });
 assert.equal(capturedBody.thinking, undefined);
 assert.equal(capturedBody.reasoning_effort, undefined);
@@ -444,6 +445,7 @@ assert.equal(result.packet.capability_gap_summary.enforcement, "none_context_onl
 assert.equal(result.packet.badge_eligibility.enforcement, "executor_required");
 assert.equal(result.packet.badge_eligibility.candidates[0].verified_badges[0], "qa_worker");
 assert.equal(result.usage.inputTokens, 1000);
+assert.equal(result.usage.promptCacheHitTokens, 400);
 
 function deepSeekResponse({ content, id = "deepseek_secretary_response", inputTokens = 10, outputTokens = 5 } = {}) {
   return {

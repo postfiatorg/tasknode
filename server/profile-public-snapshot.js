@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { loadPrompt, promptDigest } from "./prompt-registry.js";
-import { INFERENCE_MODELS, inferenceChatCompletion } from "./inference.js";
+import { INFERENCE_MODELS, inferenceChatCompletion, resolveInferenceModel } from "./inference.js";
 import {
   buildPublicProfileSnapshotInput,
   completePublicProfileSnapshot,
@@ -162,6 +162,7 @@ export async function runPublicProfileSnapshot({
   const digest = promptDigest(promptText);
   const packet = await buildPublicProfileSnapshotInput({ accountId });
   const inputFingerprint = `sha256:${sha256(fingerprintInput(packet))}`;
+  model = resolveInferenceModel({ model, capability: "strict_json", env });
   const existing = await getCompletedPublicProfileSnapshotByFingerprint({
     accountId,
     inputFingerprint,

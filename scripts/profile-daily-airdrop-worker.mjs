@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { INFERENCE_MODELS } from "../server/inference-policy.js";
 import { closePool } from "../server/db/pool.js";
 import { runDailyAirdropWorkerOnce } from "../server/profile-daily-airdrop-worker.js";
 
@@ -32,7 +33,7 @@ try {
     submittingStaleMinutes: Number(argValue("--submitting-stale-minutes", process.env.TASKNODE_DAILY_AIRDROP_SUBMITTING_STALE_MINUTES || "30")),
     maxIssuanceAttempts: Number(argValue("--max-issuance-attempts", process.env.TASKNODE_DAILY_AIRDROP_MAX_ISSUANCE_ATTEMPTS || "5")),
     maxDailyPft: Number(argValue("--max-daily-pft", process.env.TASKNODE_DAILY_AIRDROP_MAX_PFT || "10000")),
-    model: argValue("--model", process.env.TASKNODE_DAILY_AIRDROP_MODEL || "deepseek/deepseek-v4.1-flash-1017"),
+    model: argValue("--model", process.env.TASKNODE_DAILY_AIRDROP_MODEL || INFERENCE_MODELS.structured),
     runMode: argValue("--run-mode", process.env.TASKNODE_DAILY_AIRDROP_WORKER_RUN_MODE || "production"),
     trigger: argValue("--trigger", "manual_daily_airdrop_worker"),
   });

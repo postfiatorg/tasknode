@@ -261,10 +261,10 @@ Generated offers must match the browser UX. The task-generation prompts in
 `prompts/task_engine/taskgen_network_v1.md`, plus worker validation in
 `server/task-generation-worker.js`, enforce this contract:
 
-Personal, Network, and Alpha task generation all use the shared `strict_json`
-capability, currently `deepseek/deepseek-v4.1-flash-1017`. The same resolved model is written into
-the replay identity and provider metadata so cached generations cannot be
-labeled as a model different from the outbound request.
+Kimi K3.1 Pro (`moonshotai/kimi-k3.1-pro`) writes Personal, Network and Alpha
+tasks at `high` effort. The separate readiness check uses
+`deepseek/deepseek-v4.1-flash-1214`. The replay key includes the resolved
+writer model. Stored completions retain the actual provider and model.
 
 | Contract | Current behavior |
 | --- | --- |
@@ -279,9 +279,7 @@ labeled as a model different from the outbound request.
 
 Taskgen retries are replay-guarded. `server/task-generation-worker.js` builds a replay key from the request bundle CID/digest, source payload digest, taskgen input digest, prompt digest, model, task class, and reward/deadline policy versions. Once a request produces normalized taskgen output, `taskgen_replay_cache` stores that output and task id before the worker publishes the offer. A retry with the same replay key reuses the stored output instead of calling the model again; a retry after a recorded offer reuses the stored offer CID/tx hash instead of publishing another live `pf.task.offer.v1`. A changed source packet, prompt/model, request bundle, or policy version intentionally gets a different replay key.
 
-Gateway task generation has a 240-second per-provider-attempt deadline by default;
-Vercel and Ambient attempts can each consume that allowance without an outer
-caller deadline. Provider
+Gateway task generation has a 600-second attempt deadline by default. Provider
 timeouts, rate limits, HTTP 5xx responses, and recognized transport failures are
 requeued durably with bounded exponential backoff until the configured worker
 attempt limit is reached. Malformed provider JSON and missing required protocol
@@ -290,7 +288,7 @@ not block task creation. The retry timestamp lives on
 the request row, so a worker restart or machine replacement cannot discard the
 delay or the remaining attempt count.
 
-Network Tasks and Alpha Tasks use the separate network taskgen prompt. Kimi K3 selects the board and eligible contributor through `bm task create`, which queues the shared network generation path. The worker prepares the encrypted request bundle and `server/task-generation-worker.js` generates the title, steps, submission requirement, and verification policy. DeepSeek V4.1 Flash remains the downstream task generator.
+Network Tasks and Alpha Tasks use the separate network taskgen prompt. Kimi K3 selects the board and eligible contributor through `bm task create`, which queues the shared network generation path. The worker prepares the encrypted request bundle and `server/task-generation-worker.js` generates the title, steps, submission requirement, and verification policy. Kimi K3.1 Pro writes the task and DeepSeek V4.1 Flash 1214 checks readiness.
 
 The network prompt treats generated tasks as coordination units for contributors
 who may not know each other. A compliant Network Task should advance Post Fiat,

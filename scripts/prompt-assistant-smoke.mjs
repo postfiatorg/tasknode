@@ -50,7 +50,7 @@ for (const [prompt, persona] of [
   assert.equal(calls.infer.length, 1);
   const [{ body, capability, allowFallback, env }] = calls.infer;
   assert.equal(capability, "reasoning_text");
-  assert.equal(body.model, "deepseek/deepseek-v4.1-flash-1017");
+  assert.equal(body.model, "deepseek/deepseek-v4.1-flash-1214");
   assert.equal(body.providerOptions.gateway.zeroDataRetention, true);
   assert.equal(allowFallback, false);
   assert.equal(env.INFERENCE_AMBIENT_BACKUP_ENABLED, "false");
@@ -138,12 +138,12 @@ assert.throws(() => buildDocsAssistantRequest({ persona: "prompt", prompt: "@pro
   const authorize = async () => ({ ok: true, document: { documentType: "prompt" } });
   const ok = await generateDocsAssistantResponse({ ...base, prompt: "@prompt review", persona: "prompt" }, {
     authorize,
-    infer: infer(() => new Response(JSON.stringify({ model: "deepseek/deepseek-v4.1-flash-1017", choices: [{ finish_reason: "stop", message: { content: "Reviewed." } }] }))),
+    infer: infer(() => new Response(JSON.stringify({ model: "deepseek/deepseek-v4.1-flash-1214", choices: [{ finish_reason: "stop", message: { content: "Reviewed." } }] }))),
   });
   assert.equal(ok.response, "Reviewed.");
   assert.equal(ok.provider, "vercel");
   assert.equal(sent[0].providerOptions.gateway.zeroDataRetention, true);
-  assert.equal(sent[0].model, "deepseek/deepseek-v4.1-flash-1017");
+  assert.equal(sent[0].model, "deepseek/deepseek-v4.1-flash-1214");
   hosts.length = 0;
   const failed = await generateDocsAssistantResponse({ ...base, prompt: "@prompt review", persona: "prompt" }, {
     authorize,

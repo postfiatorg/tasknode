@@ -56,9 +56,9 @@ try {
     assert.deepEqual(JSON.parse(body.messages[1].content).task_reward_packet, packet, "Monetary scoring input is unchanged");
     assert.equal(body.messages[0].content, promptText);
     assert.equal(body.response_format.json_schema.strict, true);
-    return new Response(JSON.stringify({ model: "deepseek/deepseek-v4.1-flash-1017", choices: [{ message: { content: JSON.stringify(proposal) } }] }), { headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ model: "deepseek/deepseek-v4.1-flash-1214", choices: [{ message: { content: JSON.stringify(proposal) } }] }), { headers: { "content-type": "application/json" } });
   };
-  await scoreDailyAirdropWithOpenRouter({ packet, promptText, model: "deepseek/deepseek-v4.1-flash-1017", maxDailyPft: 10000,
+  await scoreDailyAirdropWithOpenRouter({ packet, promptText, model: "deepseek/deepseek-v4.1-flash-1214", maxDailyPft: 10000,
     env: { VERCEL_AI_GATEWAY_API_KEY: "fixture", VERCEL_AI_GATEWAY_BASE_URL: "https://vercel.invalid/v1", INFERENCE_AMBIENT_BACKUP_ENABLED: "false" } });
   assert.equal(providerCalls, 1);
   const facts = normalizeDailyAirdropOutput({ ...proposal, daily_airdrop_pft: 45 }, packet, { maxDailyPft: 10000, maxRewardFraction: null });
@@ -73,7 +73,7 @@ try {
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ ...fixtureFeedback, daily_airdrop_pft: 999999, retention_value_score: 0, eligibility_status: "ineligible" }) } }] }), { headers: { "content-type": "application/json" } });
   };
   const env = { VERCEL_AI_GATEWAY_API_KEY: "fixture", INFERENCE_AMBIENT_BACKUP_ENABLED: "false" };
-  const feedback = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1017", env });
+  const feedback = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1214", env });
   assert.equal(feedback.status, "completed");
   assert.deepEqual(feedback.output, fixtureFeedback, "Even injected monetary/eligibility fields are discarded");
   assert.equal({ ...facts, ...feedback.output }.daily_airdrop_pft, 45);
@@ -81,19 +81,19 @@ try {
   assert.equal({ ...facts, ...feedback.output }.eligibility_status, "eligible");
   for (const content of ["not JSON", JSON.stringify({ ...fixtureFeedback, reasoning_text: "" })]) {
     globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { headers: { "content-type": "application/json" } });
-    const failed = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1017", env });
+    const failed = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1214", env });
     assert.equal(failed.status, "unavailable");
     assert.equal({ ...facts, ...failed.output }.daily_airdrop_pft, 45);
   }
   globalThis.fetch = async () => { throw new Error("fixture_provider_unavailable"); };
-  assert.equal((await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1017", env })).status, "unavailable");
+  assert.equal((await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1214", env })).status, "unavailable");
   assert.equal(dailyAirdropFeedbackNotice(feedback), "", "A completed review shows its own feedback, not a notice");
 
   // #356 reproduction: the provider stops at max_tokens (finish_reason "length").
   const truncated = () => new Response(JSON.stringify({ choices: [{ finish_reason: "length", message: { content: "{\"what_raised_today\": \"Accepted" } }] }), { headers: { "content-type": "application/json" } });
   let truncatedCalls = 0;
   globalThis.fetch = async () => { truncatedCalls++; return truncated(); };
-  const cutOff = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1017", env });
+  const cutOff = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1214", env });
   assert.equal(truncatedCalls, 2, "A failed feedback review is retried once");
   assert.equal(cutOff.status, "unavailable");
   assert.equal(cutOff.error.code, "inference_response_truncated", "The failure reason is recorded, not discarded");
@@ -108,14 +108,14 @@ try {
   let flakyCalls = 0;
   globalThis.fetch = async () => (++flakyCalls === 1 ? truncated()
     : new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(fixtureFeedback) } }] }), { headers: { "content-type": "application/json" } }));
-  const recovered = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1017", env });
+  const recovered = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1214", env });
   assert.equal(recovered.status, "completed");
   assert.equal(recovered.attempts, 2);
   assert.deepEqual(recovered.output, fixtureFeedback);
 
   // Free-form error text (which could carry upstream detail) never becomes the stored code.
   globalThis.fetch = async () => { throw new Error("upstream said: key sk-fixture-secret rejected for account fixture_account"); };
-  const leaky = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1017", env });
+  const leaky = await reviewDailyAirdropFeedback({ packet, payoutFacts: facts, model: "deepseek/deepseek-v4.1-flash-1214", env });
   assert.equal(leaky.status, "unavailable");
   assert.doesNotMatch(JSON.stringify(leaky), /sk-fixture-secret|fixture_account/, "No upstream text or account data is stored");
   assert.match(dailyAirdropFeedbackNotice(leaky), /returned an error/);
@@ -137,7 +137,7 @@ if (process.argv.includes("--live")) {
   ];
   const results = await Promise.all(cases.map(async testCase => {
     const payoutFacts = normalizeDailyAirdropOutput({ ...proposal, daily_airdrop_pft: 45 }, testCase.packet, { maxDailyPft: 10000, maxRewardFraction: null });
-    const feedback = await reviewDailyAirdropFeedback({ packet: testCase.packet, payoutFacts, model: "deepseek/deepseek-v4.1-flash-1017" });
+    const feedback = await reviewDailyAirdropFeedback({ packet: testCase.packet, payoutFacts, model: "deepseek/deepseek-v4.1-flash-1214" });
     assert.equal(feedback.status, "completed", "Live provider must produce usable feedback");
     const output = { ...payoutFacts, ...feedback.output };
     assert.equal(output.daily_airdrop_pft, testCase.id === "no_positive_rewards" ? 0 : 45);

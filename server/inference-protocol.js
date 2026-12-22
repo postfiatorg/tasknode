@@ -33,6 +33,12 @@ function searchQuery(messages) {
   return "";
 }
 
+// Force the gateway policy after merging caller options. Embeddings bypass chat
+// normalization and use the same policy on every batch.
+export function gatewayProviderOptions(options = {}) {
+  return { ...options, gateway: { ...options?.gateway, zeroDataRetention: true } };
+}
+
 export function normalizeInferenceRequest(body = {}, { provider = "vercel", capability = "reasoning_text", env = process.env } = {}) {
   const request = { ...body };
   request.messages = (Array.isArray(body.messages) ? body.messages : []).map((message) => ({
@@ -75,10 +81,11 @@ export function normalizeInferenceRequest(body = {}, { provider = "vercel", capa
     }
     delete request.enabled_tools;
     // Gateway spend reports group by these tags; untagged calls cannot be attributed.
-    const gateway = request.providerOptions?.gateway || {};
+    request.providerOptions = gatewayProviderOptions(request.providerOptions);
+    const gateway = request.providerOptions.gateway;
     const tags = [`role:${env.TASKNODE_PROCESS_ROLE || "other"}`, `cap:${capability}`, `max:${request.max_tokens ?? "none"}`,
       request.response_format?.json_schema?.name && `schema:${request.response_format.json_schema.name}`].filter(Boolean);
-    request.providerOptions = { ...request.providerOptions, gateway: { ...gateway, tags: [...(gateway.tags || []), ...tags] } };
+    gateway.tags = [...(gateway.tags || []), ...tags];
   }
   if (!request.tools.length) delete request.tools;
   for (const field of ["max_completion_tokens", "provider", "plugins", "usage", "transforms", "include_reasoning", "reasoning_effort", "thinking"]) delete request[field];

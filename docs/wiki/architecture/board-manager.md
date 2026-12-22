@@ -19,7 +19,7 @@ harvester were also removed.
 | Component | Runtime | Role |
 | --- | --- | --- |
 | Kimi board manager | Operator-host Corbanu TUI; `kimi-code` / `kimi-k3` | Inspect boards, select work, and execute authorized `bm` commands |
-| Network/task generation | Fly `worker-taskgen`; DeepSeek V4.1 Flash | Prepare the request and generate the concrete task |
+| Network/task generation | Fly `worker-taskgen` with Kimi K3.1 Pro | Prepare the request and generate the concrete task |
 | Task review publication | Fly `worker-task-review` | Consume Kimi decisions and publish verification/reward transitions |
 | Hive support | Fly `worker-hive` | Hive context secretary, board secretary memos, reports, and Kimi activity narrator |
 
@@ -195,9 +195,9 @@ The scoped CLI provides local `help`/`--help` without loading a credential, and
 names `round-status <round-id>` and `duty-result`. The round ID comes from the
 supervisor work order; no work order is expected while current duties are empty.
 
-The `kimi-code` credential remains in the Corbanu vault. Shared Vercel DeepSeek V4.1 Flash
-models handle downstream task generation and applicable review operations;
-Kimi retains board selection and board review decisions. No retired selector is
+The `kimi-code` credential remains in the Corbanu vault. Kimi K3.1 Pro writes
+tasks through Vercel. DeepSeek V4.1 Flash 1214 checks readiness. The board
+manager retains board selection and board review decisions. No retired selector is
 reintroduced. Operator fallback to another Kimi provider remains explicit.
 
 ## Scoped API and deployment

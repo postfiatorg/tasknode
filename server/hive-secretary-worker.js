@@ -1,3 +1,4 @@
+import { resolveModelAlias } from "./inference-policy.js";
 import { redactSecrets, stripMarkdownFence } from "./inference-text.js";
 import { createHash } from "node:crypto";
 import { databaseEnabled } from "./db/pool.js";
@@ -32,7 +33,7 @@ export function normalizeHiveSecretaryProvider(value = "vercel") {
 export function normalizeHiveSecretaryModel(value = INFERENCE_MODELS.structured) {
   const rawModel = String(value || "").trim();
   const model = safeConfig(rawModel, 160) || INFERENCE_MODELS.structured;
-  return model;
+  return resolveModelAlias(model);
 }
 
 export function hiveSecretaryProvider(env = process.env) {

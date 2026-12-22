@@ -149,7 +149,7 @@ const staleReport = {
   prompt_version: TEAM_CONTEXT_PROMPT_VERSION,
   generated_at: generatedAt,
   provider: "vercel",
-  model: "deepseek/deepseek-v4.1-flash-1017",
+  model: "deepseek/deepseek-v4.1-flash-1214",
   report_json: {
     overview: "Existing and revoked members shipped useful work.",
     members: [

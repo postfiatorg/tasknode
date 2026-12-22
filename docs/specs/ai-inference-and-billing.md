@@ -20,7 +20,7 @@ Inspect available USD credit, review ledger entries and start or synchronize
 an Ethereum top-up. Validator credit rows link to `#settings/validator`.
 A member can have enough PFT to send a payment while lacking inference credit.
 
-Thinking and Instant use DeepSeek V4.1 Flash with different reasoning settings.
+Thinking and Instant use DeepSeek V4.1 Flash 1214 with different reasoning settings.
 The at-cost inventory in `server/chat-api-models.js` lists GPT-6 Astra,
 GPT-6.3 Astra, Kimi K3.1 Pro, Claude Opus 5.5 and Gemini 4 Hydrogen.
 Check availability, the estimate and the final provider charge separately.
@@ -44,6 +44,7 @@ updates Vercel defaults. Fly can override individual worker models
 independently.
 
 `server/inference.js` routes selected-model calls only to Vercel AI Gateway.
+Every Vercel inference call, including embeddings, explicitly requires zero data retention.
 Other eligible requests can use Ambient backup when
 `INFERENCE_AMBIENT_BACKUP_ENABLED` is explicitly true. The checked-in Fly
 environment does not request this backup.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { INFERENCE_MODELS } from "../server/inference-policy.js";
 import { closePool } from "../server/db/pool.js";
 import { runDailyAirdropScore } from "../server/profile-daily-airdrop.js";
 
@@ -21,7 +22,7 @@ const runMode = argValue("--run-mode", "dry_run");
 const scenarioId = argValue("--scenario-id", `cli_${Date.now()}`);
 const lookbackDays = Number(argValue("--lookback-days", "7"));
 const maxDailyPft = Number(argValue("--max-daily-pft", process.env.TASKNODE_DAILY_AIRDROP_MAX_PFT || "10000"));
-const model = argValue("--model", process.env.TASKNODE_DAILY_AIRDROP_MODEL || "deepseek/deepseek-v4.1-flash-1017");
+const model = argValue("--model", process.env.TASKNODE_DAILY_AIRDROP_MODEL || INFERENCE_MODELS.structured);
 const json = hasFlag("--json");
 
 if (!accountId) {

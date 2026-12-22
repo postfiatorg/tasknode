@@ -1,3 +1,4 @@
+import { resolveModelAlias } from "./inference-policy.js";
 import { redactSecrets } from "./inference-text.js";
 // Hive Brain narrator worker.
 //
@@ -26,7 +27,7 @@ function narratorEnabled(env = process.env) {
 }
 
 function narratorModel(env = process.env) {
-  return safeText(env.TASKNODE_BM_NARRATOR_MODEL || defaultModel, 160);
+  return resolveModelAlias(safeText(env.TASKNODE_BM_NARRATOR_MODEL, 160)) || defaultModel;
 }
 
 function apiKey(env = process.env) {

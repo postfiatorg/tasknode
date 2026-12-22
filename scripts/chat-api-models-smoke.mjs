@@ -8,7 +8,7 @@ process.env.TASKNODE_STORE_PATH = join(directory, "runtime.json");
 process.env.TASKNODE_DATABASE_ENABLED = "false";
 process.env.VERCEL_AI_GATEWAY_API_KEY = "fixture-key";
 process.env.AMBIENT_API_KEY = "fixture-backup";
-process.env.INFERENCE_MODEL_REASONING = "deepseek/deepseek-v4.1-flash-1017";
+process.env.INFERENCE_MODEL_REASONING = "deepseek/deepseek-v4.1-flash-1214";
 process.env.INFERENCE_MODEL_VISION = "moonshotai/kimi-k2.7-code";
 const { apiChatModels } = await import("../server/chat-api-models.js");
 const { modelForMode, chatExecutionStatus, actualChatCost, chatProviderTimeoutMs } = await import("../server/chat-mode-runtime.js");
@@ -64,11 +64,11 @@ try {
     await appendChatTurn({ accountId: "api_model_fixture", conversationId: "api-model-" + index, mode, provider: "vercel", model: config.defaultModel, userMessage: "Reply with ready.", assistantMessage: "ready", usage });
   }
   assert.ok(!chatModes().some(mode => mode.label.includes("Fable")));
-  // Opus 5.5 and Gemini 4 Hydrogen are routed only to zero-data-retention providers; the others are not.
+  // All selected models use the same gateway retention policy.
   const { ambientChatRequest } = await import("../server/chat-router.js");
   for (const mode of Object.keys(apiChatModels)) {
     const request = normalizeInferenceRequest(ambientChatRequest({ mode, model: apiChatModels[mode].defaultModel, message: "ready", conversationId: "zdr" }), { capability: "selected_model" });
-    assert.equal(request.providerOptions.gateway.zeroDataRetention === true, ["Claude Opus 5.5", "Gemini 4 Hydrogen"].includes(mode), mode);
+    assert.equal(request.providerOptions.gateway.zeroDataRetention, true, mode);
   }
   const dedicated = { VERCEL_ASTRA_API_KEY: "astra-only", VERCEL_KIMI_API_KEY: "kimi-only", INFERENCE_AMBIENT_BACKUP_ENABLED: "false" };
   const expectedKeys = { "GPT-6 Astra": "astra-only", "GPT-6.3 Astra": "astra-only", "Kimi K3.1 Pro": "kimi-only", "Claude Opus 5.5": "generic", "Gemini 4 Hydrogen": "generic" };

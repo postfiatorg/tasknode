@@ -189,7 +189,7 @@ for (const modality of CHAT_MODALITIES) {
 
 const modalityRequest = ambientChatRequest({
   mode: "Thinking",
-  model: "deepseek/deepseek-v4.1-flash-1017",
+  model: "deepseek/deepseek-v4.1-flash-1214",
   message: "Current modality question",
   conversationId: "conversation-modality-smoke",
   historyMessages: [
@@ -201,7 +201,7 @@ const modalityRequest = ambientChatRequest({
   taskContext,
   persona: "five-mirrors",
 });
-assert.equal(modalityRequest.model, "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(modalityRequest.model, "deepseek/deepseek-v4.1-flash-1214");
 assert.ok(modalityRequest.messages.some((message) => message.content === "PRIOR_USER_TURN_SENTINEL"));
 assert.ok(modalityRequest.messages.some((message) => message.content === "PRIOR_ASSISTANT_TURN_SENTINEL"));
 

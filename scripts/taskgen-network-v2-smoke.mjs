@@ -101,7 +101,7 @@ assert.deepEqual(taskgenApiConfig(taskInput, {
   TASKNODE_TASKGEN_MODEL: "deepseek/deepseek-v4.1-flash-1017",
 }), {
   provider: "vercel",
-  model: "deepseek/deepseek-v4.1-flash-1017",
+  model: "deepseek/deepseek-v4.1-flash-1214",
   reasoningEffort: "high",
 });
 

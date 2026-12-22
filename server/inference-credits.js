@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cleanConfig, providerBaseUrl, vercelCredentialName } from "./inference-policy.js";
+import { cleanConfig, providerBaseUrl, resolveModelAlias, vercelCredentialName } from "./inference-policy.js";
 
 // 2026-11-06 incident: the Vercel AI Gateway team ran out of credits and every
 // task request failed with inference_http_402 for ~6.5 hours while readiness
@@ -67,7 +67,8 @@ function digest(value = "") {
 // Distinct credentials (by env var name) behind a set of gateway models.
 export function gatewayCredentialsForModels(models = [], env = process.env) {
   const byName = new Map();
-  for (const model of models) {
+  for (const requested of models) {
+    const model = resolveModelAlias(requested);
     const credential = vercelCredentialName(env, model);
     if (!credential) continue;
     if (!byName.has(credential)) byName.set(credential, { credential, models: [] });

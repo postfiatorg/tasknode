@@ -193,6 +193,19 @@ function samplePdf() {
   assert.ok(requested >= reasoningTokens + 300, `screenshot read asked for only ${requested} output tokens`);
   assert.equal(result.processing.status, "described");
   assert.match(result.description, /wallet linked to the validator/);
+
+  const upgraded = await processEvidenceFileForSubmission({
+    file: { dataUrl: dataUrl(png, "image/png"), name: "fixture.png", size: png.length, type: "image/png" },
+    method: "screenshot",
+    env: { VERCEL_AI_GATEWAY_API_KEY: "fixture", TASKNODE_EVIDENCE_VISION_MODEL: "deepseek/deepseek-v4.1-flash-1017" },
+    fetchImpl: async (_url, init) => {
+      const request = JSON.parse(init.body);
+      assert.equal(request.model, "deepseek/deepseek-v4.1-flash-1214");
+      assert.equal(request.providerOptions.gateway.zeroDataRetention, true);
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: "Evidence received." } }] });
+    },
+  });
+  assert.equal(upgraded.processing.model, "deepseek/deepseek-v4.1-flash-1214");
 }
 
 console.log("task evidence file processing smoke ok");

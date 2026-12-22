@@ -18,7 +18,7 @@ Memory is lightweight compression of user interactions and rewarded work. It hel
 
 The memory UI is `src/features/memory/MemoryView.jsx`. Backend memory logic is in `server/chat-memory-worker.js`, `server/chat-memory-context.js`, `server/repositories/chat-memory.js`, `server/repositories/task-reward-memory.js`, and `server/repositories/network-task-profile.js`. Rewarded-task memory is added by `server/db/migrations/108_rewarded_task_memory.sql`.
 
-Memory jobs use Ambient's pinned `fast_text` capability, `deepseek/deepseek-v4.1-flash-1017`, with JSON mode and reasoning disabled. The rewarded-task prompt is `prompts/memory/rewarded_task_memory_v1.md`. Rewarded-task jobs disable the normal fast-text capacity fallback: if DeepSeek Flash is unavailable, the durable job retries instead of silently using GLM. Memory writes are not billed to the user right now. Ordinary chat model tokens remain billable.
+Memory jobs use Vercel's shared `fast_text` capability, `deepseek/deepseek-v4.1-flash-1214`, with JSON mode and reasoning disabled. The rewarded-task prompt is `prompts/memory/rewarded_task_memory_v1.md`. Rewarded-task jobs disable the normal fast-text capacity fallback: if DeepSeek Flash is unavailable, the durable job retries instead of silently using GLM. Memory writes are not billed to the user right now. Ordinary chat model tokens remain billable.
 
 Deep-memory jobs are stable snapshots. `chat_deep_memory_jobs.source_entry_ids` stores the exact 36 `chat_memory_entries.id` values selected when the block is queued. The worker reads those IDs directly instead of recalculating the block later from timestamps, so backfills, imports, or corrected timestamps cannot change what a queued deep-memory job summarizes. `chat_memory_entries` also enforces one `deep_memory` row per account and block index, so retrying or recreating a deep-memory job updates the existing block summary rather than creating duplicates. The enqueue path repairs any completed or failed deep-memory job whose visible `deep_memory` row is missing; it reuses the stored source snapshot and sends that block back to the worker.
 
@@ -31,7 +31,7 @@ The repair contract is now:
 - missing deep-memory rows requeue the corresponding completed or failed jobs;
 - if the stored 36-row source snapshot is stale and no deep-memory output row exists, repair refreshes the snapshot from the current 36-row block before requeueing.
 
-Network Task Profile jobs use the same Ambient DeepSeek Flash memory worker. The prompt is `prompts/memory/network_task_profile_v2.md`. The API route is `GET /api/memory/network-task-profile`; `POST /api/memory/network-task-profile` requests an explicit rebuild from the Memory page. Generation is automatic: the memory worker sweeps active linked-wallet accounts that lack a completed profile, and eligibility reads self-heal a missing profile by queueing it server-side. Recent failures are retried after a cooldown. Opening Memory is not required. Rewarded task projections can still trigger refreshes when routing context changes. There is no request, application, or approval flow for the report, and chat surfaces must not tell users to ask for one; the Hive and Help prompts state this same path. The generated profile is not required for the page to render. Network Context Inputs are built from profile data and routable `task_projections` on every route read and are returned even while a profile job is pending.
+Network Task Profile jobs use the same Vercel DeepSeek Flash memory worker. The prompt is `prompts/memory/network_task_profile_v2.md`. The API route is `GET /api/memory/network-task-profile`; `POST /api/memory/network-task-profile` requests an explicit rebuild from the Memory page. Generation is automatic: the memory worker sweeps active linked-wallet accounts that lack a completed profile, and eligibility reads self-heal a missing profile by queueing it server-side. Recent failures are retried after a cooldown. Opening Memory is not required. Rewarded task projections can still trigger refreshes when routing context changes. There is no request, application, or approval flow for the report, and chat surfaces must not tell users to ask for one; the Hive and Help prompts state this same path. The generated profile is not required for the page to render. Network Context Inputs are built from profile data and routable `task_projections` on every route read and are returned even while a profile job is pending.
 
 This page is the current product contract for Memory and Network Diagnostic
 Report behavior. Historical Network Task Profile planning has been folded into
@@ -73,7 +73,7 @@ The top-level UI has two tabs:
 - `Memory`: the generated Network Diagnostic Report and collapsible Network Context Inputs.
 - `Deep Memory`: deep memory summaries and recent turn-memory summaries from past conversations.
 
-The Memory tab intentionally hides provider plumbing from the primary user view. It does not show prompt version names such as `network_task_profile_v2`, packet digest chips, or provider model IDs such as `deepseek/deepseek-v4-flash-*`. Those values remain stored in Postgres and visible to operators through database/status tooling.
+The Memory tab intentionally hides provider plumbing from the primary user view. It does not show prompt version names such as `network_task_profile_v2`, packet digest chips, or provider model IDs such as `deepseek/deepseek-v4.1-flash-1214`. Those values remain stored in Postgres and visible to operators through database/status tooling.
 
 The `Memory` tab contains `Network Diagnostic Report`:
 
@@ -132,7 +132,7 @@ The UI labels `domain_expertise` as `Companies this User Would Move the Needle A
 sequenceDiagram
   participant Chat as Chat Response
   participant Worker as Memory Worker
-  participant OR as Ambient DeepSeek Flash
+  participant OR as Vercel DeepSeek Flash
   participant DB as Postgres
   Chat-->>Worker: enqueue user plus assistant turn
   Worker->>OR: summarize
@@ -147,7 +147,7 @@ sequenceDiagram
   participant API as Memory API
   participant DB as Postgres
   participant Worker as Memory Worker
-  participant OR as Ambient DeepSeek Flash
+  participant OR as Vercel DeepSeek Flash
   UI->>API: GET /api/memory/network-task-profile
   API->>DB: read profile facts and task_projections for Network Context Inputs
   API->>DB: read latest generated profile

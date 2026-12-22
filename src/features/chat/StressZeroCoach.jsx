@@ -36,7 +36,7 @@ export function CoachPicker({ modes, mode, onMode, busy }) {
     {open && !busy && <div className="model-menu" role="group" aria-label="Stress Zero models">
       {modes.filter(option => option.label !== "Help").map(option => {
         const free = option.label === "Instant" || option.label === "Thinking";
-        const description = free ? "Free · DeepSeek Flash" + (option.label === "Thinking" ? " · More reasoning" : "") : option.description;
+        const description = free ? "Free · DeepSeek V4.1 Flash 1214" + (option.label === "Thinking" ? " · More reasoning" : "") : option.description;
         return <ModelOption key={option.label} mode={{ ...option, description }} disabled={!option.enabled}
           selected={option.label === mode} onClick={() => {
             onMode(option);

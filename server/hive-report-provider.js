@@ -1,11 +1,8 @@
 import { renderTextTemplate, limitNewlines, extractHttpLinks } from "./inference-text.js";
-import { inferenceProviderForResponse } from "./inference.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { hiveReportTypes } from "./repositories/hive-reports.js";
-import { inferenceConfigured, inferenceFetchCompatibility } from "./inference.js";
-
-const defaultReportModel = "deepseek/deepseek-v4.1-flash-1017";
+import { inferenceConfigured, inferenceFetchCompatibility, inferenceProviderForResponse, resolveInferenceModel } from "./inference.js";
 
 const reportPromptFiles = Object.freeze({
   system: "prompts/hive/reports/hive_report_writer_system_v1.md",
@@ -42,7 +39,8 @@ function safeArray(value) {
 }
 
 export function hiveReportModel() {
-  return safeText(process.env.TASKNODE_HIVE_REPORT_MODEL || process.env.TASKNODE_BOARD_MANAGER_MODEL || defaultReportModel, 160);
+  const model = process.env.TASKNODE_HIVE_REPORT_MODEL || process.env.TASKNODE_BOARD_MANAGER_MODEL;
+  return resolveInferenceModel({ model, capability: "strict_json" });
 }
 
 function hiveReportReasoningEffort(type = "") {

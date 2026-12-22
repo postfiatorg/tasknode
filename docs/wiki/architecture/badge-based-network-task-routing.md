@@ -184,7 +184,7 @@ Badge-specific identity approval requirements:
   completed Task Node Personal work. The private Profile card asks the user for
   the topic they are expert in or want Expert rewards for. The server then sends
   the latest 20 completed Personal task packets to the shared `strict_json`
-  model (`deepseek/deepseek-v4.1-flash-1017` on Vercel) with a harsh grading prompt and structured JSON output. The model returns a
+  model (`deepseek/deepseek-v4.1-flash-1214` on Vercel) with a harsh grading prompt and structured JSON output. The model returns a
   0-100 score, label, strengths, weaknesses, and disqualifying concerns. The
   server, not the model alone, grants the badge only when the account has 20 or
   more completed Personal tasks, the review covers the current latest-20 task

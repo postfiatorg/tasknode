@@ -21,6 +21,8 @@ Object.assign(process.env, {
   VERCEL_KIMI_API_KEY: "vck_fixture_kimi",
   VERCEL_AI_GATEWAY_API_KEY: "vck_fixture_gateway",
   VERCEL_AI_GATEWAY_BASE_URL: "https://gateway.invalid/v1",
+  // A retired shared review pin cannot take over task writing.
+  INFERENCE_MODEL_STRUCTURED: "deepseek/deepseek-v4.1-flash-1017",
   // Re-check the balance on every tick so the trace stays short.
   TASKNODE_TASKGEN_CREDIT_RECHECK_MS: "0",
   TASKNODE_TASKGEN_CREDIT_SWEEP_INTERVAL_MS: "0",
@@ -73,6 +75,9 @@ globalThis.fetch = async (input, init = {}) => {
     }
     const body = JSON.parse(init.body);
     const schema = body.response_format?.json_schema?.name;
+    assert.equal(body.providerOptions.gateway.zeroDataRetention, true);
+    assert.equal(body.model, schema === "taskgen_output" ? "moonshotai/kimi-k3.1-pro" : "deepseek/deepseek-v4.1-flash-1214");
+    if (schema === "taskgen_output") assert.equal(body.reasoning.effort, "high");
     if (schema === "taskgen_readiness") {
       const steps = JSON.parse(body.messages[1].content).steps;
       return completion({ actionable_task: true, actionable_submission: true, consistent_scope: true,
@@ -211,7 +216,7 @@ try {
   assert.ok(taskgen.every((row) => Number(row.provider_cost_usd) === COST_PER_CALL_USD && row.cost_source === "gateway_reported" && row.provider === "vercel"));
   assert.ok(taskgen.every((row) => row.input_tokens === 1000 && row.output_tokens === 250 && row.total_tokens === 1250));
   assert.deepEqual(taskgen.map((row) => row.source), ["task_generation", "task_generation", "network_task_generation", "task_generation", "task_generation"]);
-  assert.deepEqual(taskgen.map((row) => row.model), ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1017", "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017"]);
+  assert.deepEqual(taskgen.map((row) => row.model), ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214", "deepseek/deepseek-v4.1-flash-1214", "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"]);
   const account = (await query("SELECT current_spend_usd,current_credit_usd,ledger_entry_count FROM billing_accounts WHERE account_id=$1", [accountId])).rows[0];
   assert.equal(Number(account.current_spend_usd), 0, "user balance is not debited");
   assert.equal(Number(account.ledger_entry_count), taskgen.length);

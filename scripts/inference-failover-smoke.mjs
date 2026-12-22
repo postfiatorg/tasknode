@@ -1,6 +1,7 @@
 import { inferenceCallGraph } from "./inference-call-graph.mjs";
 import assert from "node:assert/strict";
 import { inferenceChatCompletion, inferenceChatCompletionStream, inferenceFetchCompatibility, inferenceModels, resolveInferenceModel, INFERENCE_MODELS } from "../server/inference.js";
+import { inferenceHttp } from "../server/inference-transport.js";
 import { normalizeInferenceRequest } from "../server/inference-protocol.js";
 
 const graph = inferenceCallGraph(["server/inference.js", "server/hive-group-provider.js", "server/hive-group-worker.js"]);
@@ -24,21 +25,59 @@ const finish = { choices: [{ delta: {}, finish_reason: "stop" }] };
 const codeIs = (code) => (error) => error.code === code;
 let assertions = 0;
 
-assert.equal(resolveInferenceModel({ model: "z-ai/glm-5.2", env: {} }), "deepseek/deepseek-v4.1-flash-1017");
-assert.equal(resolveInferenceModel({ capability: "instant_text", env: {} }), "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(resolveInferenceModel({ model: "z-ai/glm-5.2", env: {} }), "deepseek/deepseek-v4.1-flash-1214");
+assert.equal(resolveInferenceModel({ capability: "instant_text", env: {} }), "deepseek/deepseek-v4.1-flash-1214");
 assert.equal(resolveInferenceModel({ capability: "fast_text", env: {} }), INFERENCE_MODELS.fastText);
 // DeepSeek V4.1 Flash reads images itself, so Help and memory keep it for image input too.
 assert.equal(resolveInferenceModel({ model: INFERENCE_MODELS.fastText, hasImages: true, env: {} }), INFERENCE_MODELS.fastText);
-assert.equal(resolveInferenceModel({ model: "deepseek/deepseek-v4-flash-0731", env: {} }), "deepseek/deepseek-v4.1-flash-1017");
+assert.equal(resolveInferenceModel({ model: "deepseek/deepseek-v4-flash-0731", env: {} }), "deepseek/deepseek-v4.1-flash-1214");
 assert.equal(resolveInferenceModel({ model: INFERENCE_MODELS.instantText, hasImages: true, env: {} }), INFERENCE_MODELS.instantText);
 assert.throws(() => resolveInferenceModel({ model: "invented/model", env: {} }), codeIs("inference_model_unsupported"));
 assertions += 7;
+
+const current = "deepseek/deepseek-v4.1-flash-1214";
+for (const model of [
+  "1017", "v4.1-flash-1017", "v4.1-flash", "v4-flash",
+  "deepseek/deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1017",
+  "deepseek/deepseek-v4.1-flash", "deepseek-v4.1-flash",
+  "deepseek/deepseek-v4-flash", "deepseek-v4-flash",
+  "deepseek/deepseek-v4-flash-0731", "deepseek-v4-flash-0731",
+  "glm-5.2", "z-ai/glm-5.2", "zai/glm-5.2", "glm-5.3", "z-ai/glm-5.3", "zai/glm-5.3",
+  "glm-5.3-flash", "z-ai/glm-5.3-flash", "zai/glm-5.3-flash",
+]) {
+  assert.equal(resolveInferenceModel({ model, capability: "selected_model", hasImages: true }), current);
+  assert.equal(resolveInferenceModel({ env: { INFERENCE_MODEL_REASONING: model } }), current);
+  assertions += 2;
+}
+const options = { gateway: { zeroDataRetention: false, tags: ["fixture"], order: ["test"] }, extra: { enabled: true } };
+for (const capability of ["instant_text", "fast_text", "reasoning_text", "strict_json", "research_text", "selected_model", "vision_text", "verification_vision"]) {
+  const request = normalizeInferenceRequest({ ...body, providerOptions: options }, { env, capability });
+  assert.equal(request.providerOptions.gateway.zeroDataRetention, true);
+  assert.deepEqual(request.providerOptions.gateway.order, ["test"]);
+  assert.equal(request.providerOptions.gateway.tags[0], "fixture");
+  assert.ok(request.providerOptions.gateway.tags.includes("cap:" + capability));
+  assert.deepEqual(request.providerOptions.extra, options.extra);
+  assertions += 5;
+}
+assert.equal(options.gateway.zeroDataRetention, false);
+assert.deepEqual(options.gateway.tags, ["fixture"]);
+assert.equal(normalizeInferenceRequest({ ...body, providerOptions: options }, { env, provider: "ambient" }).providerOptions, undefined);
+await inferenceHttp("vercel", "/chat/completions", {
+  env, body: { ...body, providerOptions: options }, signal: new AbortController().signal,
+  fetchImpl: async (_url, init) => {
+    assert.equal(JSON.parse(init.body).providerOptions.gateway.zeroDataRetention, true);
+    return answer();
+  },
+});
+assertions += 4;
 
 let calls = [];
 const primary = await inferenceChatCompletion({ env, body, fetchImpl: async (url, init) => {
   calls.push(url);
   assert.equal(init.headers.authorization, "Bearer vercel-fixture");
-  assert.equal(JSON.parse(init.body).model, "deepseek/deepseek-v4.1-flash-1017");
+  assert.equal(JSON.parse(init.body).model, current);
+  assert.equal(JSON.parse(init.body).providerOptions.gateway.zeroDataRetention, true);
+  assertions += 1;
   return answer();
 } });
 assert.equal(primary.provider, "vercel");
@@ -125,6 +164,8 @@ for (const secondStalls of [false, true]) {
   const stalled = (url, init) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
   const attempt = inferenceChatCompletionStream({ env, body: { ...body, model: "moonshotai/kimi-k3" }, capability: "selected_model", firstByteTimeoutMs: 20, onDelta: () => {}, fetchImpl: async (url, init) => {
     calls.push(url);
+    assert.equal(JSON.parse(init.body).providerOptions.gateway.zeroDataRetention, true);
+    assertions += 1;
     return calls.length === 1 || secondStalls ? stalled(url, init) : stream([event(delta("Recovered")), event(finish)]);
   } });
   if (secondStalls) await assert.rejects(attempt, codeIs("inference_first_byte_timeout"));
@@ -168,4 +209,4 @@ const catalogue = await inferenceModels({ env: { ...env, VERCEL_AI_GATEWAY_BASE_
 assert.equal(catalogue._meta.provider, "vercel");
 assert.equal(catalogue.data[0].id, body.model);
 assertions += 4;
-console.log(JSON.stringify({ ok: true, assertions, boundaries: ["routing", "models", "backup", "timeouts", "cancellation", "streaming", "search", "vision", "usage", "compatibility", "concurrency", "catalogue"] }));
+console.log(JSON.stringify({ ok: true, assertions, boundaries: ["routing", "zero data retention", "models", "backup", "timeouts", "cancellation", "streaming", "search", "vision", "usage", "compatibility", "concurrency", "catalogue"] }));
