@@ -57,6 +57,19 @@ export function walletEndpoint(env, proxyToken, proxyOrigin) {
   return { base: url.origin, token: proxyToken, origin };
 }
 
+// Keep fixed public payout messages only. Relay diagnostics can share a public prefix.
+const payoutFailures = new Set([
+  'refused: destination not a wallet',
+  'refused: destination not a wallet (token account)',
+  'refused: destination not a wallet (key is not an Ed25519 wallet key)',
+  'refused: destination not a wallet (account belongs to a program)',
+  'refused: the validator set changed in the block before the burn',
+  'cancelled: refund on Post Fiat',
+  'cancelled: refund on Post Fiat once the second release is active',
+  'Node reply too large 6 times.',
+  'Withdrawal processing failed.',
+]);
+
 export async function walletWithdrawal({ env, proxyToken, proxyOrigin, path, body }) {
   const { base, token, origin } = walletEndpoint(env, proxyToken, proxyOrigin);
   const ready = path === '/withdrawals/readiness';
@@ -77,5 +90,7 @@ export async function walletWithdrawal({ env, proxyToken, proxyOrigin, path, bod
   if (!response.ok) return { status: response.status, payload: { ok: false, code: 'solana_job_unavailable' } };
   if (job.burn_tx_id !== burn) throw Error('Mismatched burn');
   return { status: response.status, payload: { ok: true, burn_tx_id: burn, stage: job.stage, ...(job.reconciling === true && { reconciling: true }), solana_tx: job.solana_tx,
-    recipient: job.recipient, amount_atoms: job.amount_atoms } };
+    recipient: job.recipient, amount_atoms: job.amount_atoms,
+    ...(job.stage === 'failed' && payoutFailures.has(job.error) && { error: job.error }),
+    ...(job.stage === 'failed' && payoutFailures.has(job.detail) && { detail: job.detail }) } };
 }

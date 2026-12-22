@@ -339,6 +339,34 @@ test('a reconciliation hold survives the wallet proxy without exposing incident 
   assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, enabled: true, ready: false });
 });
 
+test('failed Solana payouts reach the wallet with only public reasons', async t => {
+  const { walletWithdrawal } = await import('./solana-proxy.js');
+  const { payoutJob } = await import('../../src/features/wallet/l1/bridge/solana-withdrawal.js');
+  const origin = 'https://wallet.test';
+  const refused = 'refused: destination not a wallet (token account)';
+  const cancelled = 'cancelled: refund on Post Fiat once the second release is active';
+  const fallback = 'The payout service stopped.';
+  let fields;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url instanceof URL) return Response.json({ burn_tx_id: burn, stage: 'failed', ...fields });
+    const { payload } = await walletWithdrawal({ env: { L1_BRIDGE_PROXY_URL: origin }, proxyToken: 'fixture-only',
+      proxyOrigin: origin, path: url.replace('/api/l1/bridge/solana', '') });
+    return Response.json(payload);
+  });
+  for (const [input, expected] of [
+    [{ error: refused, detail: 'internal' }, { error: refused }],
+    [{ error: 'internal', detail: cancelled }, { detail: cancelled }],
+    [{ error: refused + ': internal', detail: 'worker exception' }, {}],
+    [{ error: [refused], detail: 42 }, {}],
+  ]) {
+    fields = input;
+    const job = await payoutJob(burn);
+    assert.equal(job.error || job.detail || fallback, expected.error || expected.detail || fallback);
+    assert.equal(job.error, expected.error);
+    assert.equal(job.detail, expected.detail);
+  }
+});
+
 test('wallet status forwards only an explicit reconciliation flag and public payout fields', async t => {
   const { walletWithdrawal } = await import('./solana-proxy.js');
   const burn = 'ab'.repeat(48);

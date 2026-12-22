@@ -92,7 +92,9 @@ worker and the on-chain marker. Never clear claims to retry a payment.
 With `L1_SOLANA_WALLET_PROXY=true`, configure `L1_BRIDGE_PROXY_URL` as an
 HTTP(S) origin, a wallet proxy credential and an explicit bridge or wallet
 Origin. The proxy receives the burn ID as the idempotency key. It derives
-payment details from the accepted burn.
+payment details from the accepted burn. For a failed payout, Task Node forwards
+only recognized public reasons from `error` and `detail`. The wallet shows the
+error first, then the detail, or a generic message if neither is recognized.
 
 The application may display a recent ready response during refresh. Chain
 reserve checks, a working prover, the vault program-derived address and payout
