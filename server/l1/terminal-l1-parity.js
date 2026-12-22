@@ -2,7 +2,7 @@ import { CHAIN_ID as L1_CHAIN_ID } from "../../shared/l1-domain.js";
 import { clearAgentAccountIdentityCache } from "../agent-connect.js";
 import { getLinkedL1Wallet, getLinkedWallet } from "../repositories/account-wallets.js";
 import {
-  DEFAULT_L1_EXPLORER_URL,
+  runtimeL1ExplorerBase,
   l1FastPayOrderExplorerUrl,
   l1TxExplorerUrl,
   transactionExplorerHref,
@@ -166,7 +166,7 @@ export function decorateTerminalReward(reward = {}, { active = {}, env = process
   }
 
   const chainId = safeText(meta.chainId || active.chainId || active.l1ChainId || L1_CHAIN_ID, 80);
-  const l1ExplorerBase = safeText(env?.VITE_L1_EXPLORER_URL || env?.L1_EXPLORER_URL || DEFAULT_L1_EXPLORER_URL, 500);
+  const l1ExplorerBase = runtimeL1ExplorerBase(env);
   const inferredFastPay = rawLane === "fastpay" || Boolean(rawOrderHash) || isLowerHexLength(txHash, 96);
   const lane = rawLane || (inferredFastPay ? "fastpay" : "consensus_pft");
   const orderHash = lane === "fastpay"

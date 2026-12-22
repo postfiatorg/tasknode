@@ -861,7 +861,7 @@ test("Full postfiat-testnet-1 CLI & MCP lifecycle with zero XRPL wallet and stri
     assert.equal(rewardsBody.rewards[0].txHash, fastpayOrderHash);
     assert.equal(
       rewardsBody.rewards[0].explorerUrl,
-      `https://explorer.postfiat.org/l1/postfiat-testnet-1/fastpay/orders/${fastpayOrderHash}`
+      `https://postfiat.org/explorer/#/fastpay/${fastpayOrderHash}`
     );
 
     // 11. Legacy account isolation: stays 100% on r... / postfiatd

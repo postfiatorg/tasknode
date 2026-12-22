@@ -1,7 +1,7 @@
 import { CHAIN_ID as L1_CHAIN_ID } from "../../shared/l1-domain.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
-import { transactionExplorerHref } from "../pftl-explorer.js";
+import { l1TxExplorerUrl } from "../pftl-explorer.js";
 import "./history-port-modal.css";
 
 async function apiJson(path, { method = "GET", body = null } = {}) {
@@ -196,8 +196,7 @@ export default function HistoryPortModal({
   const isAnchored = checkpoint?.status === "anchored";
   const isUnpinned = checkpoint?.status === "unpinned";
   const anchorExplorerHref = checkpoint?.anchorTxHash
-    ? transactionExplorerHref(checkpoint.anchorTxHash, l1ExplorerUrl || "", {
-        networkMode: "l1_testnet_1",
+    ? l1TxExplorerUrl(checkpoint.anchorTxHash, l1ExplorerUrl || "", {
         chainId: resolvedChain,
       })
     : "";

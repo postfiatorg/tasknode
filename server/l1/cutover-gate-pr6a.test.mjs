@@ -253,7 +253,7 @@ test("src/pftl-explorer.js routes Option D postfiat-testnet-1 links and preserve
   // Option D tx_id (96-hex and 64-hex)
   assert.equal(
     l1TxExplorerUrl(TX_ID_96),
-    `${DEFAULT_L1_EXPLORER_URL}/l1/postfiat-testnet-1/tx/${TX_ID_96}`
+    `${DEFAULT_L1_EXPLORER_URL}/#/tx/${TX_ID_96}`
   );
   assert.equal(
     l1TxExplorerUrl(TX_ID_64, "https://explorer.dev.postfiat.org/"),
@@ -268,7 +268,7 @@ test("src/pftl-explorer.js routes Option D postfiat-testnet-1 links and preserve
   // Option D pf<64-hex> and legacy pf<40-hex> addresses
   assert.equal(
     l1AddressExplorerUrl(OPTION_D_ADDR_UPPER),
-    `${DEFAULT_L1_EXPLORER_URL}/l1/postfiat-testnet-1/accounts/${OPTION_D_ADDR}`
+    `${DEFAULT_L1_EXPLORER_URL}/#/account/${OPTION_D_ADDR}`
   );
   assert.equal(
     l1AddressExplorerUrl(LEGACY_L1_ADDR, "https://explorer.dev.postfiat.org"),
@@ -283,7 +283,7 @@ test("src/pftl-explorer.js routes Option D postfiat-testnet-1 links and preserve
   // FastPay order_hash
   assert.equal(
     l1FastPayOrderExplorerUrl(ORDER_HASH_96),
-    `${DEFAULT_L1_EXPLORER_URL}/l1/postfiat-testnet-1/fastpay/orders/${ORDER_HASH_96}`
+    `${DEFAULT_L1_EXPLORER_URL}/#/fastpay/${ORDER_HASH_96}`
   );
   assert.equal(
     l1FastPayOrderExplorerUrl(ORDER_HASH_96, "https://scan.example/orders/{order_hash}"),

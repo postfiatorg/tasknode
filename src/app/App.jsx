@@ -1,3 +1,4 @@
+import { explorerBaseForNetworkMode } from "../pftl-explorer.js";
 import { CHAIN_ID as L1_CHAIN_ID } from "../../shared/l1-domain.js";
 import { ValidatorAvatar, ValidatorMenuLink } from "../features/research/ValidatorStatus.jsx";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -195,7 +196,7 @@ export function App() {
   const profileSubtext = appStateLoading ? "Loading account" : profileSessionText(session);
   const walletAccountId = signedIn ? session?.accountId || "" : "";
   const networkMode = useAccountNetworkMode({ accountId: walletAccountId, available: signedIn && runtimeConfig?.l1Wallet?.enabled === true, l1ChainId: runtimeConfig?.l1ChainId || L1_CHAIN_ID, bootstrap: appState?.networkMode || null, onChanged: refreshAppState });
-  const activeExplorerUrl = networkMode.isL1 ? `${(runtimeConfig?.l1ExplorerUrl || "https://explorer.postfiat.org").replace(/\/+$/, "")}/l1/${encodeURIComponent(networkMode.l1ChainId)}` : (runtimeConfig?.pftlExplorerUrl || "");
+  const activeExplorerUrl = explorerBaseForNetworkMode({ ...runtimeConfig, networkMode: networkMode.mode, chainId: networkMode.l1ChainId });
   const linkedWallet = signedIn && appState?.wallet?.pftWallet?.status === "linked" ? appState.wallet.pftWallet : null;
   const linkedWalletAddress = linkedWallet?.address || "";
   // Task state follows the account network. The legacy wallet remains independent.

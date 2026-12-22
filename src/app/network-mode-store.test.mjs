@@ -118,17 +118,17 @@ test("explorer routing switches cleanly between postfiatd and postfiat-testnet-1
     l1ExplorerUrl: "https://explorer.postfiat.org",
     chainId: "postfiat-testnet-1",
   });
-  assert.equal(l1Base, "https://explorer.postfiat.org/l1/postfiat-testnet-1");
+  assert.equal(l1Base, "https://postfiat.org/explorer/#");
 
   const tx64 = "a".repeat(64);
   const fastpay96 = "b".repeat(96);
   assert.equal(
     transactionExplorerHref(tx64, l1Base),
-    `https://explorer.postfiat.org/l1/postfiat-testnet-1/tx/${tx64}`
+    `https://postfiat.org/explorer/#/tx/${tx64}`
   );
   assert.equal(
     transactionExplorerHref(fastpay96, l1Base),
-    `https://explorer.postfiat.org/l1/postfiat-testnet-1/fastpay/orders/${fastpay96}`
+    `https://postfiat.org/explorer/#/fastpay/${fastpay96}`
   );
   assert.equal(transactionExplorerHref("offchain:req_1", l1Base), "");
 });
