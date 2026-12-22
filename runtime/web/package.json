@@ -32,6 +32,9 @@
     "xrpl": "^4.6.0"
   },
   "overrides": {
+    "iztro": {
+      "i18next": "26.3.4"
+    },
     "ws": "$ws"
   }
 }
