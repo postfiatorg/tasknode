@@ -1,6 +1,7 @@
 import { configuredL1ChainId } from '../../shared/l1-domain.js';
 import { checkRelayDirectory, claimRelayBurn, withdrawalStore } from './withdrawal-store.js';
-import { walletEndpoint, walletWithdrawal } from './solana-proxy.js';
+import { parseProvingWindow } from './proving-window.js';
+import { walletEndpoint, walletWithdrawal, withdrawalJob, withdrawalReadiness } from './solana-proxy.js';
 import { isOffCurveAddress } from '@solana/addresses';
 import bs58 from 'bs58';
 import { recipientKind } from '../../src/features/wallet/l1/bridge/solana-recipient.js';
@@ -68,9 +69,7 @@ export async function solanaReadiness(url, { load = loadSolanaReadiness, now = D
 }
 async function loadSolanaReadiness(url) {
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(45000), headers: { Accept: "application/json" } });
-  const payload = await response.json();
-  if (!response.ok || !payload || typeof payload !== "object" || Array.isArray(payload) || payload.ok !== true || typeof payload.ready !== "boolean") return null;
-  return payload;
+  return withdrawalReadiness(await response.json(), response);
 }
 
 export async function handleWithdrawal({ req, res, json, readJson, fail, suffix, session, bridgeProxyUrl, bridgePathPrefix, proxyToken, proxyOrigin, withdrawViaRelay, solana, solanaOrigin, trustedRelay = false, getWithdrawalStore = withdrawalStore, env = process.env }) {
@@ -87,7 +86,7 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
   // enabled:false only when this host's switch is off; an unreachable service leaves it unknown.
   const unavailable = enabled => {
     if (!wReady) return fail(503, "solana_withdrawals_unavailable", UNAVAILABLE);
-    json(res, 200, { ok: true, ready: false, ...(enabled === false && { enabled }), message: UNAVAILABLE });
+    json(res, 200, { ok: true, ready: false, ...(enabled === false && { enabled }) });
     return true;
   };
   const viaWallet = solana && !withdrawViaRelay && env.L1_SOLANA_WALLET_PROXY === 'true' && env.L1_SOLANA_WITHDRAWALS_ENABLED === 'true';
@@ -185,8 +184,16 @@ export async function handleWithdrawal({ req, res, json, readJson, fail, suffix,
     const payload = await response.json();
     if (withdrawViaRelay && proxyToken && JSON.stringify(payload).includes(proxyToken)) throw new Error("Unsafe withdrawal response");
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Invalid withdrawal response");
-    if (solana && wReady && (!response.ok || payload.ok !== true || typeof payload.ready !== "boolean")) return unavailable();
-    json(res, response.status, solana && wReady && !withdrawViaRelay ? { ...payload, enabled: true } : payload);
+    if (solana && wReady) {
+      const answer = withdrawalReadiness(payload, response);
+      if (!answer) return unavailable();
+      const hours = payload.proving_window;
+      const window = hours && parseProvingWindow(`${hours.opens_utc}-${hours.closes_utc}`);
+      if (window && Number.isSafeInteger(hours.now_unix_ms)) answer.proving_window = { ...window, now_unix_ms: hours.now_unix_ms };
+      json(res, 200, answer);
+    } else if (solana && (wCreate || wJob)) {
+      json(res, response.status, withdrawalJob(payload, body?.burn_tx_id ?? path.split('/').at(-1), response.ok));
+    } else json(res, response.status, payload);
     return true;
   } catch {
     if (solana && wReady) return unavailable();

@@ -7,7 +7,7 @@ import { getProgramDerivedAddress } from "@solana/addresses";
 import * as wasm from "../wasm/postfiat_wallet_wasm.js";
 import { TxBuilder } from "../lib/tx-builder.js";
 import { CHAIN_ID, GENESIS_HASH } from "../lib/utils.js";
-import { normalAmount, withdrawalAtoms as atomsFor, changeSlot, checkRecipient, destinationRef, LATE_MS, matchedBalance, payoutJob, payoutPace, phantomRecipient, solanaOffered, submitBurn, trackingKey, walletBurns, withdrawalAtoms, withdrawalIntent } from "./solana-withdrawal.js";
+import { normalAmount, withdrawalAtoms as atomsFor, changeSlot, checkRecipient, destinationRef, BACKOFF_MS, matchedBalance, payoutJob, payoutDelay, payoutTiming, savedEstimate, updateEstimate, withdrawalSnapshot, phantomRecipient, solanaOffered, submitBurn, trackingKey, walletBurns, withdrawalAtoms, withdrawalIntent } from "./solana-withdrawal.js";
 import { recipientKind } from "./solana-recipient.js";
 
 // A real Ed25519 wallet key, with leading zero bytes so base58 keeps its leading "1"s.
@@ -184,13 +184,42 @@ test("the Solana option is offered only when the relay says the switch is on", a
   stubFetch(t, () => { const next = replies.shift(); if (next === "throw") throw TypeError("offline"); return next; });
   for (const expected of [false, false, false, false, true, true]) assert.equal(await solanaOffered(), expected);
 });
-test("a payout still open after the stated time is late and is checked at a slower pace", () => {
-  assert.equal(LATE_MS, 30 * 60 * 1000);
-  const since = 1_000_000;
-  assert.deepEqual(payoutPace(since, since + LATE_MS - 1, "proving"), { late: false, delay: 8000 });
-  assert.deepEqual(payoutPace(since, since + LATE_MS, "paying"), { late: true, delay: 60000 });
-  assert.deepEqual(payoutPace(since, since + LATE_MS * 4, "queued"), { late: true, delay: 60000 });
-  for (const stage of ["paid", "failed"]) assert.equal(payoutPace(since, since + LATE_MS * 4, stage).late, false);
+test("withdrawal pauses use local instructions, even on 503, and ignore unknown codes", async t => {
+  const messages = {
+    payout_reconciling: /track that burn/, payout_stopped: /operator review/, settlement_pending: /confirming a previous payout/,
+    payout_processing: /Another withdrawal/, checkpoint: /checkpoint is updating/, reserve: /available reserves/,
+    prover_offline: /offline/, closing: /enough time/, stopped: /paused/, expired: /has ended/, unavailable: /can’t verify/,
+  };
+  let body, status;
+  stubFetch(t, () => answer(status, body));
+  for (status of [200, 503]) {
+    for (const code of [...Object.keys(messages), "new_reason", "constructor", ["stopped"]]) {
+      body = { ok: status === 200, ready: false, code, message: "private" };
+      let seen;
+      assert.equal(await withdrawalSnapshot({}, value => { seen = value; }), null);
+      assert.equal(seen.open, false);
+      if (typeof code === "string" && Object.hasOwn(messages, code)) assert.match(seen.pause, messages[code]);
+      else assert.equal(seen.pause, undefined);
+    }
+  }
+});
+
+test("only a missed estimate is late, independently of polling backoff", t => {
+  const real = globalThis.localStorage, store = new Map();
+  globalThis.localStorage = { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value) };
+  t.after(() => { globalThis.localStorage = real; });
+  const since = 1000, minute = 60000;
+  assert.equal(payoutDelay(since, since + BACKOFF_MS - 1), 8000);
+  assert.equal(payoutDelay(since, since + BACKOFF_MS), 60000);
+  assert.equal(payoutTiming(null, since + BACKOFF_MS * 2), "");
+  const quote = updateEstimate("a", null, 45, since);
+  assert.equal(payoutTiming(quote, since + BACKOFF_MS), "About 15 minutes remaining.");
+  assert.equal(savedEstimate("b"), null);
+  const updated = updateEstimate("a", quote, 12, since + minute);
+  assert.deepEqual(updateEstimate("a", savedEstimate("a"), 12, since + 6 * minute), updated);
+  assert.equal(payoutTiming(updated, since + 12 * minute), "About 1 minute remaining.");
+  assert.equal(payoutTiming(updated, since + 13 * minute), "Due now.");
+  assert.match(payoutTiming(updated, since + 13 * minute + 1), /later than expected/);
 });
 
 test('amounts typed without a leading or trailing digit are accepted', () => {

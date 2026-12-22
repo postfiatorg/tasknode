@@ -4,7 +4,7 @@ import { bridgeWallet, watchWallet } from "./wallet-refresh.js";
 import SolanaPayout from "./SolanaPayout.jsx";
 import { answerExpiry, clocks, EXPIRED, expired as hasExpired, monotonicNow, readinessOrder, received, windowTextAt } from "./proving-window.js";
 import { useProvingWindowClock } from "./use-proving-window.js";
-import { changeSlot, checkRecipient, destinationRef, isBurnId, phantomAddress, savedBurn, submitBurn, UNAVAILABLE, walletBurns, withdrawalAtoms, withdrawalIntent, withdrawalSnapshot } from "./solana-withdrawal.js";
+import { aboutMinutes, changeSlot, checkRecipient, destinationRef, isBurnId, phantomAddress, savedBurn, submitBurn, UNAVAILABLE, updateEstimate, walletBurns, withdrawalAtoms, withdrawalIntent, withdrawalSnapshot } from "./solana-withdrawal.js";
 
 // Burns read from this wallet's chain history, so a withdrawal made in another browser can be tracked here.
 function WalletBurns({ client, onTrack }) {
@@ -38,6 +38,7 @@ export default function SolanaWithdraw({ client, storageKey, visible }) {
   const [review, setReview] = useState(null), [busy, setBusy] = useState(false);
   const [burn, setBurn] = useState(() => savedBurn(storageKey)), [create, setCreate] = useState(false);
   const [recovery, setRecovery] = useState(""), [provingWindow, setProvingWindow] = useState(undefined);
+  const [receipt, setReceipt] = useState(null);
   const submitting = useRef(false);
   // Every readiness request, from refresh, Review and Confirm, is numbered when it is made, and every
   // write of its completion (the window, the snapshot after the balance reads, the error) goes
@@ -126,7 +127,7 @@ export default function SolanaWithdraw({ client, storageKey, visible }) {
       const intent = withdrawalIntent(client, fresh, amount, recipient);
       const quote = await client.quote(intent);
       if (!still()) throw OBSOLETE;
-      setReview({ intent, quote, made: op.n, carries: op.carries() });
+      setReview({ intent, quote, minutes: fresh.minutes, made: op.n, carries: op.carries() });
     } catch (failure) { if (failure !== OBSOLETE && still()) setError(`${failure.message} No funds moved.`); } finally { setBusy(false); }
   }
 
@@ -178,6 +179,9 @@ export default function SolanaWithdraw({ client, storageKey, visible }) {
       sent = !guard;
       const result = await submitBurn(client, signed, storageKey, { mine: () => mine, onSaved: id => { mine = id; }, guard });
       if (!isBurnId(result.txId)) throw Error("Missing burn ID.");
+      // Only an accepted receipt or a verified job establishes a recorded withdrawal.
+      const estimate = updateEstimate(result.txId, undefined, fresh.minutes ?? review.minutes);
+      setReceipt({ id: result.txId, estimate });
       await keep(result.txId, mine);
     } catch (failure) {
       if (sent && failure.code !== "l1_execution_rejected") {
@@ -199,7 +203,7 @@ export default function SolanaWithdraw({ client, storageKey, visible }) {
     try { current = await changeSlot(storageKey, current => (current && current !== burn ? undefined : null), { manual: true }); }
     catch { setError("Your browser could not clear the saved withdrawal. No new funds moved."); return; }
     if (current && current !== burn) { setCreate(false); setBurn(current); return; }
-    setBurn(""); setCreate(false); setAmount(""); setRecovery(""); setError(""); setSnapshot(undefined);
+    setBurn(""); setReceipt(null); setCreate(false); setAmount(""); setRecovery(""); setError(""); setSnapshot(undefined);
   }
   const tick = useProvingWindowClock(provingWindow?.window, provingWindow?.received_at, burn ? undefined : refresh, provingWindow?.open === true, provingWindow);
   const hours = windowTextAt(provingWindow?.window, { kind: "withdrawal", open: provingWindow?.open === true, unknown: provingWindow?.unknown, receivedAt: provingWindow?.received_at, at: tick });
@@ -207,7 +211,8 @@ export default function SolanaWithdraw({ client, storageKey, visible }) {
   const offered = review && order.current.current(review.made, review.carries) ? review : null;
   return <section aria-label="Solana USDC withdrawal" className="l1-view l1-split is-ticket"><Card className="l1-ticket">
     <CardHead eyebrow="Withdraw to Solana" title="PFUSDC to USDC" />
-    {isBurnId(burn) ? <SolanaPayout key={burn} burn={burn} owner={client.address} client={bridgeWallet(client) ? client : undefined} visible={visible} create={create} onDone={reset} /> : burn ? <div className="l1-stack">
+    {isBurnId(burn) ? <SolanaPayout key={burn} burn={burn} owner={client.address} client={bridgeWallet(client) ? client : undefined} visible={visible} create={create}
+      initialEstimate={receipt?.id === burn ? receipt.estimate : undefined} onDone={reset} /> : burn ? <div className="l1-stack">
       <Notice tone="warning" title="Check your burn in Post Fiat Activity">A submission is pending or its receipt was lost. Your PFUSDC may have been burned. Enter the accepted burn ID to track the payout.</Notice>
       <label className="l1-field">Post Fiat burn ID<input value={recovery} onChange={event => setRecovery(event.target.value.trim())} /></label>
       <button type="button" className="l1-btn" disabled={!isBurnId(recovery)} onClick={() => { setError(""); track(recovery, false); }}>Track this burn</button>
@@ -221,6 +226,7 @@ export default function SolanaWithdraw({ client, storageKey, visible }) {
         {Array.isArray(snapshot.ready.buckets)
           ? <p className="l1-muted">Every Solana deposit can be withdrawn to Solana.{snapshot.minimum > 1n && <> The smallest withdrawal is <Amount atoms={snapshot.minimum} unit="USDC" />.</>} PFUSDC from Ethereum deposits is withdrawn under Ethereum.</p>
           : <p className="l1-muted">Only PFUSDC from the Solana deposit series that is open for payouts counts here. PFUSDC from later Solana deposits is not withdrawable to Solana yet, and PFUSDC from Ethereum deposits is withdrawn under Ethereum.</p>}
+        {!offered && snapshot.minutes && <p className="l1-muted">{aboutMinutes(snapshot.minutes)} to receive USDC.</p>}
         {!offered && <form className="l1-stack" onSubmit={prepare}>
           <label className="l1-field">PFUSDC amount<input inputMode="decimal" placeholder="0.00" value={amount} disabled={busy} onChange={event => setAmount(event.target.value.trim())} /></label>
           {amountError && <span className="is-danger">{amountError}</span>}
@@ -235,6 +241,7 @@ export default function SolanaWithdraw({ client, storageKey, visible }) {
             ["You burn", <Amount atoms={offered.intent.operation.amount_atoms} unit="PFUSDC" />],
             ["You receive on Solana", <Amount atoms={offered.intent.operation.amount_atoms} unit="USDC" />],
             ["Recipient", <span className="l1-mono" style={{ overflowWrap: "anywhere" }}>{recipient}</span>],
+            ...(offered.minutes ? [["Estimated payout", aboutMinutes(offered.minutes)]] : []),
             ["Network fee", <Amount atoms={offered.quote.minimum_fee} unit="PFT" />],
           ]} />
           <p>Your L1 wallet signs one burn. The bridge sends USDC to this address on Solana mainnet.</p>

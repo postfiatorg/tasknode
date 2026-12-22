@@ -1,3 +1,5 @@
+import "../../../../styles-theme.css";
+import "../../../../app/l1-interface.css";
 import { createRoot } from 'react-dom/client';
 import WalletHome from '../WalletHome.jsx';
 import Activity from '../Activity.jsx';

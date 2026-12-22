@@ -5,6 +5,7 @@ import { claimRelayBurn } from './withdrawal-store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import { once } from 'node:events';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import bs58 from 'bs58';
@@ -88,7 +89,7 @@ test('Solana withdrawal setting defaults closed and requires a loopback HTTP ori
 });
 test('disabled relay returns unavailable without contacting the payout service', async t => {
   const { get, post, seen } = await stack(t);
-  assert.deepEqual(await (await get('/readiness')).json(), { ok: true, ready: false, enabled: false, message: 'Solana withdrawals are not available yet' });
+  assert.deepEqual(await (await get('/readiness')).json(), { ok: true, ready: false, enabled: false });
   assert.equal((await post(JSON.stringify({ burn_tx_id: burn }))).status, 503);
   assert.equal((await get('/' + burn)).status, 503);
   assert.equal((await get('/recipient/' + wallet())).status, 503);
@@ -131,7 +132,7 @@ test('both authenticated hops validate writes and expose readiness and idempoten
   assert.equal((await get('/invalid')).status, 400);
   assert.deepEqual(seen, []);
   const paused = await (await get('/readiness')).json();
-  assert.equal(paused.message, 'vault paused'); assert.equal(paused.enabled, true);
+  assert.equal(paused.message, undefined); assert.equal(paused.enabled, true);
   assert.equal((await post(body)).status, 202);
   assert.equal((await (await get('/' + burn)).json()).burn_tx_id, burn);
   assert.deepEqual(seen.map(row => row.url), ['/solana/withdrawals/readiness', '/solana/withdrawals', '/solana/withdrawals/' + burn]);
@@ -224,15 +225,29 @@ test('wallet proxy offers only the governed testnet series and forwards only the
   data.vault_bridge_route.profile_hash = route.exitProfile;
   data.vault_bridge_route.burns_open = false;
   await assert.rejects(offer(), /Inactive/);
+  data.vault_bridge_route.burns_open = true;
+  const chain = createTcpServer(socket => socket.once('data', chunk => {
+    const { method } = JSON.parse(String(chunk));
+    socket.end(JSON.stringify({ ok: true, result: data[method] }) + '\n');
+  }));
+  const rpc = (await listen(chain)).replace('http:', 'tcp:');
+  t.after(() => close(chain));
   const tx = 'aa'.repeat(48);
+  const hints = { phase: 'checkpoint', eta_minutes: 24 };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.pathname.endsWith('/readiness')) return Response.json({ ready: true, ...hints, message: 'private', epoch: 999 });
     assert.equal(url.pathname, '/api/bridge/withdrawals');
     assert.deepEqual(JSON.parse(options.body), { route_id: 'solana-mainnet-usdc-v1', burn_tx_id: tx, idempotency_key: tx });
-    return Response.json({ burn_tx_id: tx, stage: 'queued' }, { status: 202 });
+    return Response.json({ burn_tx_id: tx, stage: 'queued', ...hints, message: 'private' }, { status: 202 });
   });
-  const result = await walletWithdrawal({ env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test' }, proxyToken: 'fixture-only', proxyOrigin: 'https://wallet.test',
-    path: '/withdrawals', body: { burn_tx_id: tx } });
+  const options = { env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test', L1_HISTORY_RPC_URL: rpc },
+    proxyToken: 'fixture-only', proxyOrigin: 'https://wallet.test' };
+  const open = await walletWithdrawal({ ...options, path: '/withdrawals/readiness' });
+  assert.deepEqual(open.payload, { ...await offer(), ...hints });
+  const result = await walletWithdrawal({ ...options, path: '/withdrawals', body: { burn_tx_id: tx } });
   assert.equal(result.payload.stage, 'queued');
+  assert.equal(result.payload.eta_minutes, 24);
+  assert.equal(result.payload.message, undefined);
 });
 
 test('a public accepted burn cannot be claimed or read with a spoofed owner or an unlinked session', async t => {
@@ -328,15 +343,53 @@ test('wallet proxy rejects unsafe origins, credentials, malformed replies and to
   for (const call of timeout.mock.calls) assert.equal(call.arguments[0], 45000);
 });
 
-test('a reconciliation hold survives the wallet proxy without exposing incident data', async t => {
+test('wallet proxy allowlists reasons and estimates on both readiness and individual withdrawals', async t => {
   const { walletWithdrawal } = await import('./solana-proxy.js');
   const options = { env: { L1_BRIDGE_PROXY_URL: 'https://wallet.test' }, proxyToken: 'fixture-only',
     proxyOrigin: 'https://wallet.test', path: '/withdrawals/readiness' };
-  let code = 'payout_reconciling';
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ ready: false, code, message: 'private diagnostic' }, { status: 503 }));
-  assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, enabled: true, ready: false, code });
-  code = 'unexpected';
-  assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, enabled: true, ready: false });
+  const privateFields = { message: 'diagnostic', error: 'internal', detail: 'private' };
+  let hints;
+  const job = { burn_tx_id: burn, stage: 'queued', amount_atoms: '20000', recipient: undefined, solana_tx: undefined };
+  t.mock.method(globalThis, 'fetch', async url => url.pathname.endsWith('readiness')
+    ? Response.json({ ready: false, ...hints, ...privateFields }, { status: 503 })
+    : Response.json({ ...job, ...hints, ...privateFields }));
+  const check = async expected => {
+    assert.deepEqual((await walletWithdrawal(options)).payload, { ok: true, enabled: true, ready: false, ...expected });
+    assert.deepEqual((await walletWithdrawal({ ...options, path: '/withdrawals/' + burn })).payload, { ok: true, ...job, ...expected });
+  };
+  for (const code of ['payout_reconciling', 'payout_stopped', 'settlement_pending', 'payout_processing',
+    'checkpoint', 'prover_offline', 'closing', 'stopped', 'expired', 'reserve', 'unavailable']) {
+    hints = { code };
+    await check(hints);
+  }
+  for (const phase of ['idle', 'checkpoint', 'confirming']) {
+    hints = { phase, eta_minutes: 27 };
+    await check(hints);
+  }
+  for (const eta_minutes of [null, 0, -1, 1.5, '12', true, 1441, 1e50]) {
+    hints = { eta_minutes, code: 'unexpected', phase: ['idle'] };
+    await check({});
+  }
+});
+
+test('the direct service and relay carry safe hints on 503, registration and status', async t => {
+  const { get, post, payout } = await stack(t, 'true');
+  const hints = { phase: 'checkpoint', eta_minutes: 24 };
+  const privateFields = { message: 'diagnostic', error: 'internal', detail: 'private' };
+  let closed = true;
+  payout.removeAllListeners('request');
+  payout.on('request', (req, res) => {
+    if (req.url.endsWith('/readiness')) return closed
+      ? json(res, 503, { ok: false, ready: false, code: 'closing', ...privateFields })
+      : json(res, 200, { ok: true, ready: true, ...hints, ...privateFields });
+    json(res, 200, { burn_tx_id: burn, stage: 'queued', ...privateFields, ...hints });
+  });
+  assert.deepEqual(await (await get('/readiness')).json(), { ok: true, ready: false, enabled: true, code: 'closing' });
+  closed = false;
+  assert.deepEqual(await (await get('/readiness')).json(), { ok: true, ready: true, enabled: true, ...hints });
+  const expected = { ok: true, burn_tx_id: burn, stage: 'queued', ...hints };
+  assert.deepEqual(await (await post(JSON.stringify({ burn_tx_id: burn }))).json(), expected);
+  assert.deepEqual(await (await get('/' + burn)).json(), expected);
 });
 
 test('wallet status forwards only an explicit reconciliation flag and public payout fields', async t => {

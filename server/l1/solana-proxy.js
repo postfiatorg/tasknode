@@ -1,5 +1,6 @@
 import { SOLANA_TESTNET as route } from '../../shared/solana-testnet.js';
 import { PFUSDC_ASSET_ID } from '../../shared/l1-domain.js';
+import { withdrawalStatus } from '../../shared/solana-withdrawal-status.js';
 import { localRpc } from './read-rpc.js';
 
 const id = 'solana-mainnet-usdc-v1';
@@ -71,11 +72,54 @@ export async function walletWithdrawal({ env, proxyToken, proxyOrigin, path, bod
     ...(body && { body: JSON.stringify({ route_id: id, burn_tx_id: burn, idempotency_key: burn }) }) });
   const job = await response.json();
   if (!job || typeof job !== 'object' || Array.isArray(job) || JSON.stringify(job).includes(token)) throw Error('Unsafe response');
-  if (ready) return { status: 200, payload: response.ok && job.ok !== false && job.ready === true
-    ? await withdrawalOffer(localRpc(env)) : { ok: true, enabled: true, ready: false,
-      ...(['payout_reconciling', 'payout_stopped', 'settlement_pending', 'payout_processing', 'checkpoint', 'reserve'].includes(job.code) && { code: job.code }) } };
-  if (!response.ok) return { status: response.status, payload: { ok: false, code: 'solana_job_unavailable' } };
-  if (job.burn_tx_id !== burn) throw Error('Mismatched burn');
-  return { status: response.status, payload: { ok: true, burn_tx_id: burn, stage: job.stage, ...(job.reconciling === true && { reconciling: true }), solana_tx: job.solana_tx,
-    recipient: job.recipient, amount_atoms: job.amount_atoms } };
+  if (ready) {
+    const offer = response.ok && job.ok !== false && job.ready === true
+      ? await withdrawalOffer(localRpc(env)) : { ok: true, enabled: true, ready: false };
+    return { status: 200, payload: { ...offer, ...withdrawalStatus(job) } };
+  }
+  return { status: response.status, payload: withdrawalJob(job, burn, response.ok) };
+}
+
+const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
+const id96 = /^[a-f0-9]{96}$/;
+const amount = /^\d+$/;
+
+// Project both the direct service and relayed responses. Never forward diagnostic text.
+export function withdrawalJob(job, burn, ok) {
+  const hints = withdrawalStatus(job);
+  if (!ok || job.ok === false) return { ok: false, code: 'solana_job_unavailable', ...hints };
+  if (job.burn_tx_id !== burn || !['queued', 'reading', 'proving', 'paying', 'paid', 'failed'].includes(job.stage)
+      || (job.amount_atoms != null && !matches(job.amount_atoms, amount))
+      || (job.recipient != null && !matches(job.recipient, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/))
+      || (job.solana_tx != null && !matches(job.solana_tx, /^[1-9A-HJ-NP-Za-km-z]{64,88}$/))) throw Error('Invalid payout job');
+  return { ok: true, burn_tx_id: burn, stage: job.stage, ...(job.reconciling === true && { reconciling: true }),
+    solana_tx: job.solana_tx, recipient: job.recipient, amount_atoms: job.amount_atoms, ...hints };
+}
+
+function bucket(row) {
+  if (!matches(row?.bucket_id, id96) || !matches(row.series_asset_id, id96) || !matches(row.outstanding_atoms, amount)) {
+    throw Error('Invalid withdrawal bucket');
+  }
+  return { bucket_id: row.bucket_id, series_asset_id: row.series_asset_id, outstanding_atoms: row.outstanding_atoms };
+}
+
+export function withdrawalReadiness(payload, response) {
+  if (!payload || typeof payload.ready !== 'boolean') return null;
+  const ready = response.ok && payload.ok === true && payload.ready;
+  if (!ready && !(payload.ready === false && (response.ok || response.status === 503))) return null;
+  const result = { ok: true, ready, ...withdrawalStatus(payload) };
+  if (typeof payload.enabled === 'boolean') result.enabled = payload.enabled;
+  if (!ready) return result;
+  for (const field of ['asset_id', 'series_asset_id', 'bucket_id', 'reserve_packet_hash']) {
+    if (matches(payload[field], id96)) result[field] = payload[field];
+  }
+  for (const field of ['bucket_outstanding_atoms', 'min_withdrawal_atoms']) {
+    if (payload[field] != null && !matches(payload[field], amount)) throw Error('Invalid withdrawal amount');
+    if (payload[field] != null) result[field] = payload[field];
+  }
+  if (Number.isSafeInteger(payload.epoch)) result.epoch = payload.epoch;
+  if (matches(payload.issuer, /^pf(?:[a-f0-9]{40}|[a-f0-9]{64})$/)) result.issuer = payload.issuer;
+  if (matches(payload.destination_prefix, /^solana-spl:[a-f0-9]{64}:$/)) result.destination_prefix = payload.destination_prefix;
+  if (payload.buckets != null) result.buckets = payload.buckets.map(bucket);
+  return result;
 }

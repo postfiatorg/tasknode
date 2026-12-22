@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { transformWithOxc } from 'vite';
 import { fakeTime, REACT, RUNTIME } from './react-harness.mjs';
 import { burn, signature } from './withdraw-fixtures.mjs';
-import { LATE_MS } from './solana-withdrawal.js';
+import { BACKOFF_MS } from './solana-withdrawal.js';
 
 const client = { unlocked: true, chainId: 'postfiat-testnet-1', accountId: 'fixture', address: 'pf' + 'a'.repeat(64) };
 const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
@@ -95,7 +95,7 @@ test('settlement backs off, pauses in hidden tabs and panels, stops on time and 
   await time.advance(0);
   assert.equal(methods.length, 3);
   render(false);
-  await time.advance(start + LATE_MS - time.now);
+  await time.advance(start + BACKOFF_MS - time.now);
   assert.equal(methods.length, 3);
   render();
   await time.advance(0);
@@ -111,7 +111,7 @@ test('settlement backs off, pauses in hidden tabs and panels, stops on time and 
   assert.equal(time.listeners.size, 0);
   const count = methods.length;
   render(false); render(); time.visible();
-  await time.advance(LATE_MS);
+  await time.advance(BACKOFF_MS);
   assert.equal(methods.length, count);
   error = false;
   recheck(stopped).props.onClick(); render();
@@ -194,4 +194,27 @@ test('Activity keeps one channel, interval and visibility listener through repea
   assert.equal(channels[0].closed, true);
   assert.equal(time.active, 0);
   assert.equal(time.listeners.size, 0);
+});
+
+test('payout polls keep a stable deadline and suppress timing while offline or paid', async t => {
+  const { time } = setup(t);
+  let job = { stage: 'queued', eta_minutes: 1 };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ burn_tx_id: burn, message: 'private', ...job }));
+  const render = () => text(react.render(Payout, { owner: client.address, burn }));
+  render();
+  await time.advance(0);
+  await time.advance(56000);
+  assert.match(render(), /About 1 minute remaining/);
+  await time.advance(8000);
+  assert.match(render(), /later than expected/);
+  job = { stage: 'proving', code: 'prover_offline' };
+  await time.advance(8000);
+  assert.match(render(), /stays queued.*Your withdrawal is recorded. Do not burn again/);
+  assert.doesNotMatch(render(), /private|later than expected|remaining/);
+  job = { stage: 'proving', eta_minutes: 12 };
+  await time.advance(8000);
+  assert.match(render(), /Building the payout proof.*About 12 minutes remaining/);
+  job = { stage: 'paid', amount_atoms: '20000', solana_tx: signature };
+  await time.advance(8000);
+  assert.doesNotMatch(render(), /later than expected|remaining/);
 });

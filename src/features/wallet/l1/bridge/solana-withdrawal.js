@@ -1,5 +1,6 @@
 import { isOffCurveAddress } from "@solana/addresses";
 import bs58 from "bs58";
+import { withdrawalStatus } from "../../../../../shared/solana-withdrawal-status.js";
 import { PFUSDC_ASSET_ID } from "../lib/utils.js";
 import { rpcResult } from "../lib/rpc-client.js";
 import { atoms, integer } from "../market/amounts.js";
@@ -9,23 +10,52 @@ import { recipientRefusal, UNCHECKED, WALLET_NEEDED } from "./solana-recipient.j
 const MAINNET_PREFIX = "solana-spl:45296998a6f8e2a784db5d9f95e18fc23f70441a1039446801089879b08c7ef0:";
 const ROOT = "/solana/withdrawals";
 const ID = /^[0-9a-f]{96}$/;
-export const UNAVAILABLE = "Solana withdrawals are not available yet";
+export const UNAVAILABLE = "We can’t check Solana withdrawals. Try again later";
 const PAUSES = {
-  payout_reconciling: "We’re checking a Solana payout. If you already burned PFUSDC, track that burn below. Do not burn again.",
-  payout_stopped: "A Solana payout needs operator review. Keep your burn ID and do not burn again.",
-  settlement_pending: "USDC was paid on Solana. New withdrawals will resume after Post Fiat confirms settlement and updates reserves.",
+  payout_reconciling: "We’re checking a Solana payout. Check back later or track that burn below. Do not burn again.",
+  payout_stopped: "A Solana payout needs operator review. Check back later. If you already withdrew, keep your burn ID and do not burn again.",
+  settlement_pending: "Post Fiat is confirming a previous payout. Check back in a few minutes.",
   payout_processing: "Another withdrawal is processing. Check back in a few minutes.",
   checkpoint: "The Solana checkpoint is updating. Check back in a few minutes.",
-  reserve: "Waiting for an updated reserve reading before accepting another withdrawal.",
+  reserve: "We’re checking the available reserves. Try again in a few minutes.",
+  prover_offline: "The withdrawal service is offline. Try again when it’s back online.",
+  closing: "There isn’t enough time to finish a new withdrawal. Try again in the next withdrawal window.",
+  stopped: "Solana withdrawals are paused. Check back later.",
+  expired: "The withdrawal window has ended. Try again when it reopens.",
+  unavailable: "We can’t verify that withdrawals are available. Try again later.",
 };
-export const STAGES = { queued: "Waiting to start", reading: "Reading your burn", proving: "Building the payout proof",
+export const STAGES = { queued: "Withdrawal queued", reading: "Reading your burn", proving: "Building the payout proof",
   paying: "Sending USDC on Solana", paid: "USDC paid on Solana", failed: "Payout stopped" };
 export { savedBurn, solanaOffered, trackingKey } from "./solana-offer.js";
-// A payout still open after this long is shown as late and checked once a minute.
-export const LATE_MS = 30 * 60 * 1000;
-export function payoutPace(since, now, stage) {
-  const late = !["paid", "failed"].includes(stage) && now - since >= LATE_MS;
-  return { late, delay: late ? 60000 : 8000 };
+// Polling backs off independently of the payout estimate, including during settlement.
+export const BACKOFF_MS = 30 * 60 * 1000;
+export function payoutDelay(since, now) {
+  return now - since >= BACKOFF_MS ? 60000 : 8000;
+}
+export function aboutMinutes(minutes) {
+  return `About ${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
+// Anchor each distinct estimate once. Repeated polls and reloads must not move the deadline.
+const estimateKey = burn => "l1-withdrawal:solana:estimate:" + burn;
+export function savedEstimate(burn) {
+  try {
+    const value = JSON.parse(localStorage.getItem(estimateKey(burn)));
+    if (Number.isSafeInteger(value?.at) && value.at >= 0 && value.at <= Date.now() && withdrawalStatus(value).eta_minutes) return value;
+  } catch { /* Tracking still works without storage. */ }
+  return null;
+}
+export function updateEstimate(burn, previous, minutes, now = Date.now()) {
+  if (!withdrawalStatus({ eta_minutes: minutes }).eta_minutes || previous?.eta_minutes === minutes) return previous;
+  const value = { eta_minutes: minutes, at: now };
+  try { localStorage.setItem(estimateKey(burn), JSON.stringify(value)); } catch { /* Keep it in this tab. */ }
+  return value;
+}
+export function payoutTiming(estimate, now) {
+  if (!estimate) return "";
+  const left = estimate.at + estimate.eta_minutes * 60000 - now;
+  if (left < 0) return "This payout is later than expected. We’re still checking.";
+  return left ? aboutMinutes(Math.ceil(left / 60000)) + " remaining." : "Due now.";
 }
 export function trackedSince(burn) {
   const key = "l1-withdrawal:solana:since:" + burn;
@@ -134,12 +164,15 @@ function coveredSeries(ready) {
 // before any other check, so a wallet without a withdrawable balance still sees the right hours.
 export async function withdrawalSnapshot(client, onWindow) {
   const ready = await bridgeJson(ROOT + "/readiness", { signal: AbortSignal.timeout(45000) }).catch(failure => {
-    onWindow?.({ window: failure?.payload?.proving_window, open: false, answered: Boolean(failure?.payload) });
+    const { code } = withdrawalStatus(failure?.payload || {});
+    onWindow?.({ window: failure?.payload?.proving_window, open: false, answered: Boolean(failure?.payload), ...(code && { pause: PAUSES[code] }) });
     return null;
   });
-  if (ready) onWindow?.({ window: ready.proving_window, open: ready.ready === true,
-    ...(ready.ready === false && Object.hasOwn(PAUSES, ready.code) && { pause: PAUSES[ready.code] }) });
-  if (ready?.ready !== true || ![ready.asset_id, ready.reserve_packet_hash].every(isBurnId)
+  if (!ready) return null;
+  const { code, eta_minutes: minutes } = withdrawalStatus(ready);
+  onWindow?.({ window: ready.proving_window, open: ready.ready === true,
+    ...(ready.ready === false && code && { pause: PAUSES[code] }) });
+  if (ready.ready !== true || ![ready.asset_id, ready.reserve_packet_hash].every(isBurnId)
       || !/^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(ready.issuer) || !Number.isSafeInteger(ready.epoch) || ready.epoch < 0
       || ready.destination_prefix !== MAINNET_PREFIX) return null;
   const covered = coveredSeries(ready);
@@ -158,7 +191,7 @@ export async function withdrawalSnapshot(client, onWindow) {
   if (!options.length) throw Error("Your wallet does not hold PFUSDC from the Solana series that can be paid now.");
   options.sort((x, y) => (x.held === y.held ? 0 : x.held < y.held ? 1 : -1));
   const total = options.reduce((sum, option) => sum + option.held, 0n);
-  return { ready, held: options[0].held, series: options[0].series, outstanding: options[0].outstanding, options, total, minimum };
+  return { ready, minutes, held: options[0].held, series: options[0].series, outstanding: options[0].outstanding, options, total, minimum };
 }
 
 // The smallest batch that covers the amount, so larger batches stay whole for larger withdrawals.
@@ -233,15 +266,15 @@ export async function payoutJob(burn, create = false, owner = "") {
   const job = await bridgeRequest(create ? ROOT : ROOT + "/" + burn, create ? {
     method: "POST", headers: { "Content-Type": "application/json", "X-L1-Owner": owner }, body: JSON.stringify({ burn_tx_id: burn }), signal,
   } : { headers: { "X-L1-Owner": owner }, signal });
-  if (job?.burn_tx_id !== burn || !Object.hasOwn(STAGES, job.stage)
+  if (job?.burn_tx_id !== burn || typeof job.stage !== "string" || !Object.hasOwn(STAGES, job.stage)
       || (job.reconciling != null && (typeof job.reconciling !== "boolean" || (job.reconciling && job.stage !== "paying")))
       || (job.amount_atoms != null && (typeof job.amount_atoms !== "string" || !/^[0-9]+$/.test(job.amount_atoms)))
       || (job.recipient != null && !decode(job.recipient, 32))
-      || [job.error, job.detail].some(value => value != null && typeof value !== "string")
       || (job.stage === "paid" && (!decode(job.solana_tx, 64) || !/^[1-9][0-9]*$/.test(job.amount_atoms)))) {
     throw Error("The payout service returned an invalid tracking record.");
   }
-  return job;
+  const { burn_tx_id, stage, amount_atoms, solana_tx, recipient, reconciling } = job;
+  return { burn_tx_id, stage, amount_atoms, solana_tx, ...(recipient && { recipient }), ...(reconciling && { reconciling }), ...withdrawalStatus(job) };
 }
 
 // The payout receipt proves payment on Solana. Only the redemption for this burn

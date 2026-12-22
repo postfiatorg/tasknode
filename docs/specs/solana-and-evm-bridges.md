@@ -82,6 +82,12 @@ The holder signs the burn. Registration checks accepted burn evidence against
 the wallet at the session boundary. The payout job has its own status. An
 accepted burn alone cannot establish a Solana transfer.
 
+Readiness and single-burn responses can carry a known `phase`, a reason
+`code` and `eta_minutes` from 1 to 1,440 whole minutes. The wallet supplies
+the wording. It saves the latest estimate and its timestamp locally by burn
+ID so polling and reopening the wallet preserve the countdown. A queued
+withdrawal can wait through an outage. Track the existing burn.
+
 Migration 188 stores rolling account limits and a permanent claim per Solana
 burn. The authenticated relay requires a private, writable, persistent
 `L1_SOLANA_CLAIM_DIR` shared by its processes across releases. Each hop claims
