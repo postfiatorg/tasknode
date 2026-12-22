@@ -1,7 +1,10 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-const defaultStorePath = path.join("/tmp", "tasknodeofficial-runtime-store.json");
+// Node runs test files in parallel processes. Each gets its own store.
+const defaultStorePath = path.join("/tmp", process.env.NODE_TEST_CONTEXT
+  ? `tasknode-test-store-${process.pid}.json`
+  : "tasknodeofficial-runtime-store.json");
 export const storePath = process.env.TASKNODE_STORE_PATH || defaultStorePath;
 
 const defaultState = {
