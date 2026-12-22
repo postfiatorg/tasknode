@@ -45,6 +45,7 @@ paths = [
   "scripts/inference-call-graph.mjs",
   "scripts/inference-failover-smoke.mjs",
   "scripts/inference-feature-smoke.mjs",
+  "scripts/inference-flash-rollback-smoke.mjs",
   "scripts/inference-no-regex-check.mjs",
   "scripts/inference-persistence-smoke.mjs",
   "scripts/jobs-embedding-provider-smoke.mjs",
