@@ -58,6 +58,7 @@ paths = [
   "server/repositories/ethereum-deposit-accounts.js",
   "server/runtime-store-ethereum-deposits.js",
   "shared/solana-testnet.js",
+  "shared/solana-withdrawal-status.js",
   "src/features/wallet/l1/bridge",
 ]
 
