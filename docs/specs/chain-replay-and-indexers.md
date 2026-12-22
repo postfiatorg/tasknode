@@ -10,7 +10,7 @@ a dedicated migration dialog.
 | Linked Post Fiat L1 banner → Port history | Modal on the active route | `src/app/NetworkModeUi.jsx` and `HistoryPortModal.jsx` |
 | Wallet → Activity | `#wallet` in L1 mode or `#l1-wallet` | `L1WalletView` and `Activity` |
 | Tasks or Hive → transaction evidence | `#tasks` / `#hive` | `TaskDetailModal` and `HiveView` |
-| Network explorer | L1 fallback `https://explorer.postfiat.org/l1/<chainId>`, Legacy Fly setting [PFTL explorer](https://explorer.testnet.postfiat.org) | `App.jsx` selects the base |
+| Network explorer | L1 fallback `https://postfiat.org/explorer/#/`, Legacy Fly setting [PFTL explorer](https://explorer.testnet.postfiat.org) | `App.jsx` selects the base |
 
 [HYBRID · Task Node v2 · `582d97cd`](../../superstructure/chain-replay-and-indexers/component.toml)
 

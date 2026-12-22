@@ -1,6 +1,6 @@
 import { CHAIN_ID as L1_OPTION_D_CHAIN_ID } from "../shared/l1-domain.js";
 export { L1_OPTION_D_CHAIN_ID };
-export const DEFAULT_L1_EXPLORER_URL = "https://explorer.postfiat.org";
+export const DEFAULT_L1_EXPLORER_URL = "https://postfiat.org/explorer";
 
 function trimTrailingSlashes(value = "") {
   let out = String(value || "").trim();
@@ -30,13 +30,14 @@ function isL1AccountAddress(value = "") {
 }
 
 function resolveL1ExplorerBase(explorerBase = "") {
-  const explicit = trimTrailingSlashes(explorerBase);
-  if (explicit) return explicit;
-  const viteBase =
-    typeof import.meta !== "undefined" && import.meta?.env?.VITE_L1_EXPLORER_URL
-      ? trimTrailingSlashes(import.meta.env.VITE_L1_EXPLORER_URL)
-      : "";
-  return viteBase || DEFAULT_L1_EXPLORER_URL;
+  const base = trimTrailingSlashes(explorerBase) || trimTrailingSlashes(import.meta.env?.VITE_L1_EXPLORER_URL);
+  // Older runtime settings can include the retired host and its chain prefix.
+  if (!base || /^https?:\/\/explorer\.postfiat\.org(?:\/|$)/i.test(base)) return DEFAULT_L1_EXPLORER_URL;
+  return base === `${DEFAULT_L1_EXPLORER_URL}/#` ? DEFAULT_L1_EXPLORER_URL : base;
+}
+
+export function runtimeL1ExplorerBase(env = {}) {
+  return resolveL1ExplorerBase(env.VITE_L1_EXPLORER_URL || env.L1_EXPLORER_URL);
 }
 
 function applyTemplate(template = "", replacements = {}) {
@@ -60,8 +61,8 @@ export function l1TxExplorerUrl(
   if (!isL1HexDigest(cleanTx)) return "";
   const cleanChain = String(chainId || L1_OPTION_D_CHAIN_ID).trim() || L1_OPTION_D_CHAIN_ID;
   const base = resolveL1ExplorerBase(explorerBase);
-  if (!base) return "";
   const encodedTx = encodeURIComponent(cleanTx);
+  if (base === DEFAULT_L1_EXPLORER_URL) return `${base}/#/tx/${encodedTx}`;
   const encodedChain = encodeURIComponent(cleanChain);
   const templated = applyTemplate(base, {
     "{chainId}": encodedChain,
@@ -84,8 +85,8 @@ export function l1AddressExplorerUrl(
   if (!isL1AccountAddress(cleanAddress)) return "";
   const cleanChain = String(chainId || L1_OPTION_D_CHAIN_ID).trim() || L1_OPTION_D_CHAIN_ID;
   const base = resolveL1ExplorerBase(explorerBase);
-  if (!base) return "";
   const encodedAddress = encodeURIComponent(cleanAddress);
+  if (base === DEFAULT_L1_EXPLORER_URL) return `${base}/#/account/${encodedAddress}`;
   const encodedChain = encodeURIComponent(cleanChain);
   const templated = applyTemplate(base, {
     "{chainId}": encodedChain,
@@ -102,11 +103,11 @@ export function l1FastPayOrderExplorerUrl(
   { chainId = L1_OPTION_D_CHAIN_ID } = {}
 ) {
   const cleanOrderHash = String(orderHash || "").trim().toLowerCase();
-  if (!isL1HexDigest(cleanOrderHash)) return "";
+  if (cleanOrderHash.length !== 96 || !isLowerHex(cleanOrderHash)) return "";
   const cleanChain = String(chainId || L1_OPTION_D_CHAIN_ID).trim() || L1_OPTION_D_CHAIN_ID;
   const base = resolveL1ExplorerBase(explorerBase);
-  if (!base) return "";
   const encodedHash = encodeURIComponent(cleanOrderHash);
+  if (base === DEFAULT_L1_EXPLORER_URL) return `${base}/#/fastpay/${encodedHash}`;
   const encodedChain = encodeURIComponent(cleanChain);
   const templated = applyTemplate(base, {
     "{chainId}": encodedChain,
@@ -127,7 +128,7 @@ export function explorerBaseForNetworkMode({
   if (String(networkMode || "").trim().toLowerCase() === "l1_testnet_1") {
     const cleanChain = String(chainId || L1_OPTION_D_CHAIN_ID).trim() || L1_OPTION_D_CHAIN_ID;
     const base = resolveL1ExplorerBase(l1ExplorerUrl);
-    if (!base) return "";
+    if (base === DEFAULT_L1_EXPLORER_URL) return `${base}/#`;
     if (base.includes("/l1/") || base.includes("{")) return base;
     return `${base}/l1/${encodeURIComponent(cleanChain)}`;
   }
@@ -141,24 +142,24 @@ function parseL1BaseAndChain(explorerBase = "", fallbackChainId = L1_OPTION_D_CH
   return { rootBase: clean, chainId: fallbackChainId };
 }
 
-// Routes Option D postfiat-testnet-1 links when in l1_testnet_1 mode (or given an
-// /l1/ explorer base) while preserving legacy XRPL / postfiatd links untouched.
+// Components that only receive a base recognize the public hash router or a
+// custom /l1/ path. Legacy hashes and templates retain their original case.
 export function transactionExplorerHref(txHash = "", explorerBase = "", options = {}) {
   const hash = String(txHash || "").trim();
   const base = String(explorerBase || "").trim();
   if (!hash) return "";
   const isL1Mode =
     String(options?.networkMode || "").trim().toLowerCase() === "l1_testnet_1" ||
-    base.includes("/l1/");
+    base === `${DEFAULT_L1_EXPLORER_URL}/#` || base.includes("/l1/");
   if (isL1Mode) {
     const clean = hash.toLowerCase();
     if (!isL1HexDigest(clean)) return "";
     const { rootBase, chainId } = parseL1BaseAndChain(
-      options?.l1ExplorerBase || base || DEFAULT_L1_EXPLORER_URL,
+      options?.l1ExplorerBase || base,
       options?.chainId || L1_OPTION_D_CHAIN_ID
     );
-    const kind = clean.length === 96 ? "fastpay/orders" : "tx";
-    return `${rootBase}/l1/${encodeURIComponent(chainId)}/${kind}/${clean}`;
+    const build = clean.length === 96 ? l1FastPayOrderExplorerUrl : l1TxExplorerUrl;
+    return build(clean, rootBase, { chainId });
   }
   if (!base) return "";
   const encoded = encodeURIComponent(hash);
@@ -166,4 +167,14 @@ export function transactionExplorerHref(txHash = "", explorerBase = "", options 
   if (base.includes("{tx}")) return base.replace("{tx}", encoded);
   if (base.includes("{hash}")) return base.replace("{hash}", encoded);
   return `${trimTrailingSlashes(base)}/transactions/${encoded}`;
+}
+
+export function walletExplorerHref(walletAddress = "", explorerBase = "") {
+  const address = String(walletAddress || "").trim();
+  const base = String(explorerBase || "").trim();
+  if (!address || !base) return "";
+  if (base === `${DEFAULT_L1_EXPLORER_URL}/#`) return l1AddressExplorerUrl(address, base);
+  if (base.includes("{address}")) return base.replace("{address}", encodeURIComponent(address));
+  // The PFTL explorer routes accounts at /accounts/<address>; a bare address 404s.
+  return `${base.replace(/\/+$/, "")}/accounts/${encodeURIComponent(address)}`;
 }

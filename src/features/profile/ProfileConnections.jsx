@@ -1,3 +1,4 @@
+import { walletExplorerHref } from "../../pftl-explorer.js";
 import { useEffect, useState } from "react";
 import { requestJson } from "../../api";
 import { ProfilePortrait } from "./ProfilePortrait.jsx";
@@ -9,17 +10,10 @@ import {
   shortHash,
 } from "./profile-view-shared.jsx";
 
+export { walletExplorerHref };
+
 export function ConnectionAvatar({ connection = {}, size = 48 } = {}) {
   return <ProfilePortrait nft={connection.heroNft} seed={connection.accountId || connection.handle || connectionLabel(connection)} label={`${connectionLabel(connection)} profile picture`} size={size} />;
-}
-
-export function walletExplorerHref(walletAddress = "", explorerBase = "") {
-  const address = String(walletAddress || "").trim();
-  const base = String(explorerBase || "").trim();
-  if (!address || !base) return "";
-  if (base.includes("{address}")) return base.replace("{address}", encodeURIComponent(address));
-  // The PFTL explorer routes accounts at /accounts/<address>; a bare address 404s.
-  return `${base.replace(/\/+$/, "")}/accounts/${encodeURIComponent(address)}`;
 }
 
 export function ProfilePreviewPanel({ connection = null, error = "", loading = false, onClose, onCopyWallet, pftlExplorerUrl = "", profile = null } = {}) {

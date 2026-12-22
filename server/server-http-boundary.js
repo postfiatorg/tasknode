@@ -1,3 +1,4 @@
+import { runtimeL1ExplorerBase } from "../src/pftl-explorer.js";
 import { CHAIN_ID as L1_CHAIN_ID } from "../shared/l1-domain.js";
 import { DEFAULT_NOSTR_RELAYS, hiveRelayLists, ownedWriteTransport } from "./hive-relay-config.js";
 import { createReadStream, existsSync } from "node:fs";
@@ -111,7 +112,7 @@ export function runtimeConfig() {
     environment,
     siteOrigin: process.env.VITE_SITE_ORIGIN || process.env.TASKNODE_PUBLIC_URL || "",
     pftlExplorerUrl: process.env.VITE_PFTL_EXPLORER_URL || process.env.PFTL_EXPLORER_URL || "",
-    l1ExplorerUrl: process.env.VITE_L1_EXPLORER_URL || process.env.L1_EXPLORER_URL || "",
+    l1ExplorerUrl: runtimeL1ExplorerBase(process.env),
     l1ChainId: L1_CHAIN_ID,
     pftlWssUrl: process.env.VITE_PFTL_WSS_URL || "",
     analyticsEnabled: process.env.VITE_ANALYTICS_ENABLED !== "false",
