@@ -29,7 +29,9 @@ export async function claimBrief() {
   return (
     await query(`UPDATE personal_briefs SET lease_until=date_trunc('milliseconds',now())+interval '5 minutes',
     generation=generation+1, turns=0, due_at='infinity'
-    WHERE account_id=(SELECT account_id FROM personal_briefs WHERE (due_at<=now() OR lease_until<now())
+    WHERE account_id=(SELECT account_id FROM personal_briefs WHERE (due_at<=now() OR lease_until<now() OR
+      (made_at<now()-interval '6 hours' AND due_at='infinity' AND lease_until IS NULL AND EXISTS
+        (SELECT 1 FROM task_projections p WHERE p.account_id=personal_briefs.account_id AND p.last_event_at>personal_briefs.made_at)))
       AND (lease_until IS NULL OR lease_until<now()) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED)
     RETURNING account_id,generation,corrections,allow_deep,lease_until`)
   ).rows[0];

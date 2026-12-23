@@ -1,3 +1,4 @@
+import { liveWork, workSources } from "../server/repositories/workstreams.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { query } from "../server/db/pool.js";
@@ -26,6 +27,16 @@ const insert = async (n) =>
   );
 try {
   await insert(10);
+  await query(
+    `INSERT INTO task_projections(task_id,account_id,title,status,last_event_at)
+    SELECT $1||i,$1,CASE WHEN i=1 THEN 'rareflower' ELSE 'daily' END,'rewarded',now()-i*interval '1 day'
+    FROM generate_series(1,16) i`,
+    [id],
+  );
+  assert.equal((await workSources(id)).length, 16);
+  assert.equal((await workSources("other")).length, 0);
+  assert.equal((await liveWork(id, ["rareflower"]))[0].score, "1");
+  assert.equal((await liveWork("other", ["rareflower"])).length, 0);
   const job = await claimBrief();
   assert.equal(await claimBrief(), undefined);
   assert.equal((await briefSources(job)).length, 10);
@@ -65,7 +76,7 @@ try {
   assert.equal((await getBrief(id)).pending, true);
   console.log("personal brief postgres smoke ok");
 } finally {
-  for (const table of ["context_documents", "chat_memory_entries", "app_accounts"])
+  for (const table of ["task_projections", "context_documents", "chat_memory_entries", "app_accounts"])
     await query("DELETE FROM " + table + " WHERE account_id=$1", [id]);
 }
 process.exit();

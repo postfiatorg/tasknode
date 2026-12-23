@@ -417,3 +417,9 @@ recent count and historical match count. A summarized document is marked
 `summarized` and is omitted as a separate prompt block, including generated
 team text. The brief uses the owner's own records. These diagnostics describe
 prompt assembly and cannot guarantee that the model used a particular fact.
+
+Chat supplements the workstream summaries with up to five recent tasks in
+reflective conversations or eight in work-focused chats, including recent
+rewards. Older keyword matches and other open work can fill the remaining
+space. A separate count describes team activity authorized for the current
+session. Teammates' task descriptions are excluded from the owner's brief.

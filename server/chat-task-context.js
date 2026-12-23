@@ -184,6 +184,7 @@ export function formatCompactChatTaskContext(taskContext = null) {
 }
 
 export function formatChatTaskContext(taskContext = null, { compact = false } = {}) {
+  if (taskContext?.workText) return taskContext.workText;
   if (!taskContext) return "";
   if (compact) return formatCompactChatTaskContext(taskContext);
   const activity = formatChatTaskActivity(taskContext.activity);

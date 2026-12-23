@@ -56,6 +56,7 @@ paths = [
   "server/personal-brief.test.mjs",
   "server/personal-chat.js",
   "server/repositories/personal-brief.js",
+  "server/repositories/workstreams.js",
   "scripts/chat-memory-worker-request-smoke.mjs",
   "scripts/jobs-corpus-ingest.mjs",
   "scripts/jobs-corpus-pgvector-smoke.mjs",

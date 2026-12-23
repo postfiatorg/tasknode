@@ -193,3 +193,10 @@ summaries and up to six older matches. A follow-up question can retrieve earlier
 discussions using words in your last two messages. Matching is literal and
 bounded, so a paraphrase or a detail omitted by an earlier summary may be missed.
 Live task details use less space in reflective chats such as I Ching.
+
+### Workstreams
+
+Expand **Workstreams** in your brief to review project progress, open decisions
+and blockers drawn from your own open tasks and the past 30 days of activity.
+Each summary cites one representative record. Work Counts shows the status totals calculated directly from the selected records. Check Tasks for authoritative status.
+The brief can lag recent changes by up to six hours plus processing time.

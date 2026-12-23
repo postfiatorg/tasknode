@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { CHAT_PERSONAS, CHAT_MODALITIES } from "../shared/chat-personas.js";
 import { taskNodeInstructions } from "./chat-memory-context.js";
 import { briefRequest, parseBrief, sections } from "./personal-brief-worker.js";
-import { personalChat } from "./personal-chat.js";
+import { personalChat, personalTasks } from "./personal-chat.js";
 import { loadChatExecutionContext } from "./chat-context-load.js";
 
 test("all personalized modes render ordinary and executive memory exactly once", () => {
@@ -59,4 +59,52 @@ test("non-enrolled accounts keep the normal context", async () => {
     withBriefing: async () => ({ memories: [{}] }),
   });
   assert.equal(context.memoryContext.memories.length, 1);
+});
+
+test("work context separates teammates, includes rewards and retrieves relevant history once", () => {
+  const work = Array.from({ length: 30 }, (_, i) => ({
+    title: "record-" + i,
+    task_id: "id-" + i,
+    pos: i + 1,
+    status: i % 3 ? "accepted" : "rewarded",
+    score: i === 29 ? 4 : 0,
+    active: i % 3 !== 0,
+    description: "x".repeat(300),
+  }));
+  for (const [persona, budget] of [
+    ["stress-zero", 6000],
+    ["i-ching", 8000],
+    ["jobs", 14000],
+    ["sprint-planner", 24000],
+  ]) {
+    const result = personalTasks(
+      { activity: { members: [{ self: false, tasks: [{ title: "PRIVATE_TEAM_WORK" }] }] } },
+      {
+        persona,
+        work,
+        reflective: budget <= 8000,
+        madeAt: new Date(),
+        workstreams: [{ fact: "example workstream" }],
+      },
+    );
+    assert.ok(result.workText.length <= budget);
+    assert.match(result.workText, /example workstream/);
+    assert.doesNotMatch(result.workText, /PRIVATE_TEAM_WORK/);
+    assert.equal(result.workText.split("record-29").length, 2);
+    assert.ok(result.rewarded.length >= 2);
+    assert.equal(result.workCounts.recent, budget <= 8000 ? 5 : 8);
+  }
+});
+
+test("task totals use projection statuses even if model returns different counts", () => {
+  const example = Object.fromEntries(sections.map((key) => [key, []]));
+  example.workstreams = [{ fact: "Harvest is in progress", source: 0, inferred: false }];
+  example.work_counts = [{ fact: "105 rewarded" }];
+  const records = Array.from({ length: 150 }, (_, i) => ({
+    kind: "owned_task",
+    status: i < 100 ? "rewarded" : "accepted",
+    id: String(i),
+  }));
+  const brief = parseBrief(JSON.stringify(example), records);
+  assert.match(brief.work_counts[0].fact, /rewarded 100, accepted 50/);
 });

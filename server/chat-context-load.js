@@ -94,6 +94,7 @@ export async function loadChatExecutionContext(
       ? buildTaskContextStatus({ context: taskContext, state: taskContext ? "included" : "empty" })
       : taskStatus,
   });
+  if (taskContext?.workCounts) contextStatus.tasks.work = taskContext.workCounts;
   contextStatus.teamContext = {
     state: teamLoad.state?.includeInPersonalContext === true ? teamLoad.state?.status || "pending" : "disabled",
     included: Boolean(contextDocument && teamLoad.text),

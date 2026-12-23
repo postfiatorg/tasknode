@@ -99,8 +99,14 @@ Source references establish traceability, not factual accuracy.
 Chat allows 450 ms for the cache and keyword lookup across up to 3,000 chat
 records, then falls back to the ordinary memory loader. No summary generation
 is awaited. The digest allows 15,300 fact characters before JSON formatting.
-Reflective modes normally show one outstanding task and one awaiting verification.
-Work questions allow six outstanding, four awaiting verification and three rewards.
+The workstream pass shares the same background request. It reads up to 300
+owner task projections, prioritizing open work and then events from the last
+30 days. New task events also qualify a six-hour-old summary for refresh.
+Team content stays outside the cached brief. Live work retrieval searches
+titles and description excerpts from up to 1,200 owner tasks and deduplicates
+recent, related and other open items by task ID. The work block is capped at
+6,000 characters for Stress Zero, 8,000 for I Ching, 24,000 for Sprint Planner
+and 14,000 otherwise. These are character limits, not exact token counts.
 
 Inspect pending work, failures, source_count, cost_usd and made_at without
 logging private text. To verify locally run `node --test server/personal-brief.test.mjs`
