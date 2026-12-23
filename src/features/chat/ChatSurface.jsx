@@ -2,7 +2,7 @@ import { ChatStarters } from "./ChatStarters.jsx";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, Check, ChevronDown, ChevronRight, Drama, FileText, Lightbulb, ListPlus, MoreHorizontal, Network, Paperclip, Plus, Search, Sparkles, Wand2, X } from "lucide-react";
 import { requestEventStream, requestJson } from "../../api";
-import { byteSize, createPastedTextAttachment, formatFileSize, mimeTypeFromFilename, promptForAttachments, readFileAsDataUrl, textFromAttachment } from "../../chat-attachments";
+import { byteSize, composerSubmission, createPastedTextAttachment, formatFileSize, mimeTypeFromFilename, promptForAttachments, readFileAsDataUrl, textFromAttachment } from "../../chat-attachments";
 import { AgentMessage, AssistantMessage, AttachmentTray, UserMessage } from "./ChatMessages.jsx";
 import { IChingSetupDialog } from "./IChingSetupDialog.jsx";
 import { StressZeroFocusChip, StressZeroFocusDialog, StressZeroPractice, useStressZeroFocus } from "./stress-zero-hooks.js";
@@ -396,14 +396,14 @@ export function ChatSurface({
       setStatusTone("muted");
       return;
     }
-    const message = input.trim();
-    if (!message && attachments.length === 0) return;
-    if (activeModality?.requiresQuestion && !message) {
+    if (!submission && !attachments.length) return;
+    if (!submission) {
       setSendMessage("Ask a specific question before casting the I Ching.");
       setStatusTone("error");
       window.setTimeout(() => inputRef.current?.focus(), 0);
       return;
     }
+    const { message, attachments: submittedAttachments } = submission;
     clearedChatRef.current = false;
     const startedAt = Date.now();
     const requestedConversationId = activeChat?.conversationId || activeChat?.id || draftConversationId;
@@ -429,7 +429,6 @@ export function ChatSurface({
     const chatUserMessageId = chatRequestId ? `msg_${chatRequestId}_user`.slice(0, 180) : "";
     const chatAssistantMessageId = chatRequestId ? `msg_${chatRequestId}_assistant`.slice(0, 180) : "";
     const pendingId = taskRequestAssistantId || deepResearchAssistantId || hiveContextAssistantId || chatAssistantMessageId || `assistant-pending-${startedAt}`;
-    const submittedAttachments = attachments;
     const fallbackPrompt = promptForAttachments(submittedAttachments);
     const submittedText = message || fallbackPrompt;
     const taskRequestMetadata = isTaskRequest
@@ -988,9 +987,10 @@ export function ChatSurface({
   const activePersona = chatPersonaDefinition(selectedPersona);
   const activeModality = chatPersonaIsModality(selectedPersona) ? activePersona : null;
   const historicalReadOnly = Boolean(activeChat?.readOnly);
-  const hasPromptInput = activeModality?.requiresQuestion
-    ? input.trim().length > 0
-    : input.trim().length > 0 || attachments.length > 0;
+  const submission = useMemo(
+    () => composerSubmission(input, attachments, activeModality?.requiresQuestion),
+    [input, attachments, activeModality?.requiresQuestion]
+  );
   const composerExpanded = input.length > 0;
   const composerPlaceholder = historicalReadOnly
     ? "Historical conversation is read-only"
@@ -1343,7 +1343,7 @@ export function ChatSurface({
               )}
             </div>
             )}
-            <ComposerSendButton disabled={historicalReadOnly || !hasPromptInput || sending} />
+            <ComposerSendButton disabled={historicalReadOnly || !submission || sending} />
           </div>
         </div>
       </form>

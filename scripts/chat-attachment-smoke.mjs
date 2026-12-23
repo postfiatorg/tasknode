@@ -220,4 +220,19 @@ assert.equal(
   "Text attachments should be included in chat input estimates"
 );
 
+
+// I Ching uses the same submission for the Send button and the Enter handler.
+const { composerSubmission, createPastedTextAttachment } = await import("../src/chat-attachments.js");
+const dictation = "一緒に考えてください。 ".repeat(30) + "Should I move?";
+const paste = createPastedTextAttachment(dictation);
+const upload = { ...paste, source: "upload" };
+assert.equal(composerSubmission("", [], true), null);
+assert.equal(composerSubmission(" ", [upload], true), null);
+assert.equal(composerSubmission("", [createPastedTextAttachment("   ")], true), null);
+assert.deepEqual(composerSubmission(" ", [paste, upload], true), { message: dictation, attachments: [upload] });
+assert.deepEqual(composerSubmission("", [paste, paste], true), { message: dictation + "\n\n" + dictation, attachments: [] });
+assert.deepEqual(composerSubmission(" My question ", [paste], true), { message: "My question", attachments: [paste] });
+assert.deepEqual(composerSubmission("", [paste]), { message: "", attachments: [paste] });
+const oversizedPaste = createPastedTextAttachment("a".repeat(200001));
+assert.deepEqual(composerSubmission("", [oversizedPaste], true).attachments, [oversizedPaste]);
 console.log("chat attachment smoke ok");

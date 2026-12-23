@@ -65,3 +65,20 @@ export function mimeTypeFromFilename(name = "") {
   if (filename.endsWith(".gif")) return "image/gif";
   return "text/plain";
 }
+
+// A long paste is composer input even when the UI has moved it into the tray.
+// Use the actual question for casting and recall, without sending its text twice.
+export function composerSubmission(input, attachments, requiresQuestion = false) {
+  const message = input.trim();
+  if (message || !requiresQuestion) {
+    return message || attachments.length ? { message, attachments } : null;
+  }
+  const pasted = attachments.filter(item => item.source === "paste");
+  const question = pasted.map(textFromAttachment).join("\n\n").trim();
+  if (!question) return null;
+  // Keep oversized transcripts in the attachment channel under the chat message limit.
+  if (question.length > 200_000) {
+    return { message: "Please answer my I Ching question in the attached text.", attachments };
+  }
+  return { message: question, attachments: attachments.filter(item => item.source !== "paste") };
+}
