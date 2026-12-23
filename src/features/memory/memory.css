@@ -667,3 +667,23 @@
     opacity: 1;
   }
 }
+
+.personal-brief {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 14px;
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.personal-brief summary { cursor: pointer; font-weight: 600; }
+.personal-brief details { padding: 7px 0; }
+.personal-brief details summary { text-transform: capitalize; }
+.personal-brief small { display: block; opacity: .7; }
+.personal-brief label { display: block; margin-top: 16px; }
+.personal-brief textarea {
+  width: 100%; background: transparent; color: inherit; font: inherit;
+  padding: 10px; border: 1px solid currentColor; border-radius: 8px; resize: vertical;
+}
+.personal-brief button { margin: 6px 8px 0 0; cursor: pointer; }
+.personal-brief button:disabled { opacity: .5; cursor: default; }

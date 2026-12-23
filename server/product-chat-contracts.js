@@ -339,11 +339,12 @@ async function chatExecutionPreflight(payload, method, action = "chat_send", opt
       };
     }
 
-    const [executionContext, historyMessages, activeProposal] = await Promise.all([
-      loadChatExecutionContext(chat.accountId),
-      chat.accountId && chat.conversationId
+    const history = chat.accountId && chat.conversationId
         ? getChatMessages({ accountId: chat.accountId, conversationId: chat.conversationId, limit: 12 }).catch(() => [])
-        : [],
+        : [];
+    const [executionContext, historyMessages, activeProposal] = await Promise.all([
+      loadChatExecutionContext(chat.accountId, { chat, history }),
+      history,
       chat.accountId && chat.conversationId && chat.contextMode === contextEditMode
         ? getActiveContextEditProposal({ accountId: chat.accountId, conversationId: chat.conversationId }).catch(() => null)
         : null,
@@ -420,11 +421,12 @@ async function chatExecutionPreflight(payload, method, action = "chat_send", opt
     };
   }
 
-  const executionContext = await loadChatExecutionContext(chat.accountId);
-  const [historyMessages, activeProposal] = await Promise.all([
-    chat.accountId && chat.conversationId
+  const history = chat.accountId && chat.conversationId
       ? getChatMessages({ accountId: chat.accountId, conversationId: chat.conversationId, limit: 12 }).catch(() => [])
-      : [],
+      : [];
+  const [executionContext, historyMessages, activeProposal] = await Promise.all([
+    loadChatExecutionContext(chat.accountId, { chat, history }),
+    history,
     chat.accountId && chat.conversationId && chat.contextMode === contextEditMode
       ? getActiveContextEditProposal({ accountId: chat.accountId, conversationId: chat.conversationId }).catch(() => null)
       : null,

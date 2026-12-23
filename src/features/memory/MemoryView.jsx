@@ -195,12 +195,13 @@ export function MemoryView({ session }) {
           <h1>Memory</h1>
           <p>What the system remembers about you.</p>
         </div>
-        <button className="memory-refresh" onClick={activeTab === "stress" ? () => setJournalRefresh(n => n + 1) : loadAll} type="button">
+        <button className="memory-refresh" onClick={activeTab === "stress" ? () => setJournalRefresh(n => n + 1) : () => { loadAll(); setJournalRefresh(n => n + 1); }} type="button">
           <RefreshCw size={14} strokeWidth={1.8} />
           Refresh
         </button>
       </header>
 
+      {signedIn && <PersonalBrief key={session.accountId} refresh={journalRefresh} />}
       <div className="memory-tabs" role="tablist" aria-label="Memory views">
         <TabButton active={activeTab === "memory"} onClick={() => setActiveTab("memory")}>
           Memory
@@ -669,4 +670,71 @@ function deleteCopy(intent = {}) {
     body: "This memory will be permanently removed. This action cannot be undone.",
     action: "Delete",
   };
+}
+
+function PersonalBrief({ refresh }) {
+  const [data, setData] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [message, setMessage] = useState("");
+  const [reload, setReload] = useState(0);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let timer;
+    async function load() {
+      try {
+        const result = await requestJson("/api/memory/brief");
+        if (!active || !result.ok) return;
+        setData(result.body.data);
+        if (result.body.data?.pending) timer = setTimeout(load, 10000);
+      } catch {
+        if (active) setMessage("Unable to refresh the brief.");
+      }
+    }
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [reload, refresh]);
+
+  if (!data) return null;
+  async function submit(corrections) {
+    setSaving(true);
+    try {
+      const result = await requestJson("/api/memory/brief", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ generation: data.generation, corrections }),
+      });
+      if (result.ok) {
+        setDraft(null);
+        setMessage("");
+      } else setMessage("Refresh unavailable. Review the latest brief and try again in a minute.");
+      setReload(n => n + 1);
+    } catch { setMessage("Could not save. Please try again."); }
+    finally { setSaving(false); }
+  }
+
+  return <details className="personal-brief">
+    <summary>What Task Node knows about me</summary>
+    <p>{data.pending ? "Updating in the background…" : data.failures ? "Refresh failed. A retry is scheduled." :
+      data.brief ? `Updated ${formatMemoryDate(data.made_at)} from ${data.source_count} records` : "Preparing your brief…"}</p>
+    <p>This summary can make mistakes. Dates refer to the source records.</p>
+    {Object.entries(data.brief || {}).map(([section, items]) => items.length > 0 &&
+      <details key={section}>
+        <summary>{section.replaceAll("_", " ")} · {items.length}</summary>
+        {items.map((item, i) => <p key={i}>{item.fact}
+          <small>{item.inferred && "Inferred · "}{item.date?.slice(0,10)} · {item.source}</small>
+          <button type="button" onClick={() => {
+            setDraft(current => [current ?? data.corrections, `Correction for “${item.fact}” — `].filter(Boolean).join("\n"));
+            document.getElementById("brief-corrections")?.focus();
+          }}>Correct this</button>
+        </p>)}
+      </details>)}
+    <label htmlFor="brief-corrections">Your corrections take priority in chat and future briefs.</label>
+    <textarea id="brief-corrections" rows={4} maxLength={3000} value={draft ?? data.corrections}
+      onChange={event => setDraft(event.target.value)} />
+    <button className="memory-refresh" type="button" disabled={saving || draft === null || draft.length > 3000}
+      onClick={() => submit(draft)}>Save corrections</button>
+    <button className="memory-refresh" type="button" disabled={saving || data.pending}
+      onClick={() => submit()}>Regenerate brief</button>
+    <span role="status">{message}</span>
+  </details>;
 }

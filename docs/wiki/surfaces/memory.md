@@ -168,3 +168,28 @@ sequenceDiagram
 - A stale `source_entry_ids` snapshot may be refreshed only when the deep-memory output row is missing. Existing deep-memory rows preserve the original snapshot contract.
 - User-derived memory should be presented as memory context, not as app policy.
 - Users should be able to inspect memory entries for trust.
+
+## What Task Node knows about me
+
+On accounts enrolled in personal briefing, open **Memory → What Task Node knows about me**.
+Expand a topic to inspect each statement, the date of its source and its source ID.
+An inferred statement is a model interpretation. A record date can differ from the
+date of the event. The brief is selective and can be wrong.
+
+Use **Correct this** to start a correction. Complete the sentence, then choose
+**Save corrections**. The entire corrections field is editable. Saved corrections
+take priority in personalized chat and future briefs. Saving replaces the previous
+corrections and invalidates the old brief. **Regenerate brief** requests a fresh
+summary in the background. You can keep chatting during generation.
+
+Corrections do not edit or delete the original memories. Use Deep Memory to
+search and delete individual records. Review related summaries and the Context
+document separately if they also mention the same information. Clearing a
+memory collection does not clear your separately saved corrections.
+
+The brief combines the Context document with separate allowances for conversations,
+Deep Memory and rewards. Personalized chat adds the three newest conversation
+summaries and up to six older matches. A follow-up question can retrieve earlier
+discussions using words in your last two messages. Matching is literal and
+bounded, so a paraphrase or a detail omitted by an earlier summary may be missed.
+Live task details use less space in reflective chats such as I Ching.

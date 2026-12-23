@@ -156,6 +156,7 @@ resource membership, or other context beyond a generic identity class.
 | `stress_zero_briefing` | `/api/stress-zero/briefing` | `POST` | `session` | strict JSON ≤ 1024 bytes | 20 / 600s |
 | `stress_zero_guide` | `/api/stress-zero/guide` | `POST` | `session` | strict JSON ≤ 524288 bytes | 200 / 600s |
 | `chat_search` | `/api/chat/search` | `GET` | `session` | — | 30 / 60s |
+| `personal_brief` | `/api/memory/brief` | `GET` `POST` | `session` | strict JSON ≤ 16384 bytes | 100 / 600s |
 | `memory` | `/api/memory` | `GET` `DELETE` | `session` | strict JSON ≤ 8192 bytes | — |
 | `collaboration_challenge` | `/api/collaboration/challenge` | `POST` | `session` | strict JSON ≤ 524288 bytes | 30 / 600s |
 | `collaboration_resolve` | `/api/collaboration/resolve`<br>`/api/collaboration/encryption-identity`<br>`/api/collaboration/suggestions` | `GET` | `session` | — | 60 / 600s |
@@ -263,4 +264,4 @@ resource membership, or other context beyond a generic identity class.
 | `usage_admin_credit` | `/api/usage/credit/admin` | `POST` | `admin_bearer` | strict JSON ≤ 4096 bytes | 20 / 600s |
 | `usage_ledger` | `/api/usage/ledger` | `GET` | `session` | — | — |
 
-Total: **237 route policies** and **8 authentication modes**.
+Total: **238 route policies** and **8 authentication modes**.

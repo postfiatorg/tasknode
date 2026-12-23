@@ -1,3 +1,4 @@
+import { processBrief } from "./personal-brief-worker.js";
 import { resolveModelAlias } from "./inference-policy.js";
 import { redactSecrets, stripBullet, stripMarkdownFence } from "./inference-text.js";
 import { createHash } from "node:crypto";
@@ -537,6 +538,7 @@ export function startMemoryWorker() {
   }
   const intervalMs = Math.max(5000, Number(process.env.TASKNODE_MEMORY_INTERVAL_MS || 15000));
   const tick = () => {
+    processBrief().catch(() => console.warn("personal brief queue unavailable"));
     processMemoryQueueOnce({ limit: Number(process.env.TASKNODE_MEMORY_BATCH_SIZE || 3) })
       .catch((error) => console.warn(`chat memory worker failed: ${error?.message || error}`));
   };

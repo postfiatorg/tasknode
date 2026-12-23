@@ -334,6 +334,9 @@ export const stressZeroBriefingBody = strictBody(KiB, { action: text(10, 1, { en
 export const stressZeroGuideBody = strictBody(512 * KiB, {
   kind: text(20, 1, { enum: ["intent", "grat", "thought", "talk", "close"] }), state: stressZeroState, mode: text(80),
 }, { required: ["kind", "state"] });
+export const personalBriefBody = strictBody(16 * KiB, {
+  generation: text(20, 1), corrections: text(3000, 0),
+}, { required: ["generation"] });
 export const memoryDeleteBody = strictBody(8192, {
   action: text(40, 1, { enum: ["delete_entry", "clear_deep_memory", "clear_turn_memory", "reset_network_profile"] }),
   id: text(180), entryId: text(180),

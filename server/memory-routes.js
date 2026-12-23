@@ -1,3 +1,4 @@
+import { getBrief, requestBrief } from "./repositories/personal-brief.js";
 import {
   clearChatMemoryEntriesByKind,
   deleteChatMemoryEntry,
@@ -10,7 +11,7 @@ import {
 import { deleteContextBriefings } from "./repositories/stress-zero.js";
 
 export async function handleMemoryRoute({ json, readJson, req, res, session, url }) {
-  if (!["/api/memory", "/api/memory/network-task-profile"].includes(url.pathname)) {
+  if (!["/api/memory/brief", "/api/memory", "/api/memory/network-task-profile"].includes(url.pathname)) {
     return false;
   }
 
@@ -20,6 +21,22 @@ export async function handleMemoryRoute({ json, readJson, req, res, session, url
       error: "memory_login_required",
       message: "Sign in before reading memory.",
     });
+    return true;
+  }
+
+  if (url.pathname === "/api/memory/brief") {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (req.method === "GET") {
+      json(res, 200, { ok: true, data: await getBrief(session.accountId) || null });
+    } else if (req.method === "POST") {
+      const body = await readJson(req, 16384);
+      if (!/^\d{1,18}$/.test(body.generation)) {
+        json(res, 400, { ok: false });
+      } else {
+        const ok = Boolean(await requestBrief(session.accountId, body.corrections ?? null, body.generation));
+        json(res, ok ? 202 : 409, { ok });
+      }
+    } else json(res, 405, { ok: false });
     return true;
   }
 

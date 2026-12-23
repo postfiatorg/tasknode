@@ -1,6 +1,5 @@
 import { bodyPolicy } from "./request-validation.js";
 import * as requestBodies from "./request-body-contracts.js";
-
 const tenMinutes = 10 * 60_000;
 const shortText = { type: "string", minLength: 1, maxLength: 500 };
 const confirmation = { type: "boolean" };
@@ -437,6 +436,7 @@ export const apiRoutePolicies = [
     auth: "session",
     rateLimit: { limit: 30, windowMs: 60_000 },
   },
+  { id: "personal_brief", path: "/api/memory/brief", methods: ["GET", "POST"], auth: "session", rateLimit: { limit: 100, windowMs: tenMinutes }, body: requestBodies.personalBriefBody },
   { id: "memory", path: "/api/memory", methods: ["GET", "DELETE"], auth: "session", body: requestBodies.memoryDeleteBody },
   {
     id: "collaboration_challenge",

@@ -395,3 +395,25 @@ writing/reviewing the research, and finalizing it. A provider capacity rejection
 shows “Waiting for model capacity”; completed work stays saved while the research
 client waits for the provider's cooldown. The same model and output allowance are
 retained. Accepted or interrupted calls are not automatically submitted again.
+
+## Personalization and historical recall
+
+Every personalized chat template receives a memory block when available.
+The final prompt builder appends it once if the template lacks a memory slot.
+The history pointer refers to earlier messages in the current conversation.
+It cannot supply cross-conversation memory by itself.
+
+Accounts enrolled in [personal briefing](memory.md#what-task-node-knows-about-me)
+receive a structured summary, recent chat memories, historical matches and a
+short list of current tasks. I Ching prioritizes open decisions, important
+people, values and personal circumstances. Stress Zero chat prioritizes concerns
+and sources of support. Sprint Planner prioritizes current work. The separate
+Stress Zero guided session keeps its own coaching briefing. Context editing
+continues to use the source document. The standard chat path keeps the full
+context document until a validated personal brief is available.
+
+A run with memory format `personal_brief` reports readiness, generation time,
+recent count and historical match count. A summarized document is marked
+`summarized` and is omitted as a separate prompt block, including generated
+team text. The brief uses the owner's own records. These diagnostics describe
+prompt assembly and cannot guarantee that the model used a particular fact.

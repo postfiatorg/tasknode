@@ -1,3 +1,4 @@
+import { boundedPersonalChat, personalTasks } from "./personal-chat.js";
 import {
   actualChatCost,
   chatExecutionStatus,
@@ -81,7 +82,7 @@ export function chatEstimate(
     : chatHistoryCharacterEstimate(historyMessages, { provider: modeConfig.provider });
   const contextDocumentCharacters = formatChatContextDocument(contextDocument).length;
   const memoryContextCharacters = formatChatMemoryContext(memoryContext).length;
-  const taskContextCharacters = formatChatTaskContext(taskContext, { compact: contextMode !== "context_edit" && persona !== "jobs" }).length;
+  const taskContextCharacters = formatChatTaskContext(taskContext, { compact: memoryContext?.executive || (contextMode !== "context_edit" && persona !== "jobs") }).length;
   const estimatedJobsEssence = contextMode === "context_edit" || !chatPersonaUsesJobsRetrieval(persona)
     ? ""
     : jobsRetrievalEstimateText();
@@ -210,10 +211,11 @@ export async function chatEstimateForAccount(payload, accountId = "") {
       : null,
   ]);
 
+  const personal = await boundedPersonalChat(accountId, estimatePayload(payload), historyMessages || []);
   return chatEstimate(payload, {
-    contextDocument,
-    memoryContext,
-    taskContext,
+    contextDocument: personal?.ready ? null : contextDocument,
+    memoryContext: personal || memoryContext,
+    taskContext: personalTasks(taskContext, personal),
     historyMessages,
     activeProposal,
   });

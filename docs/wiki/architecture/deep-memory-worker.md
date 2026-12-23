@@ -67,3 +67,43 @@ were deleted after the snapshot was created. When no deep-memory output row
 exists, repair refreshes that stale snapshot from the current 36-row block before
 requeueing. Do not refresh a snapshot for a block that already has a
 `deep_memory` entry; existing output rows preserve the original source contract.
+
+## Personal brief worker
+
+Migration 189 adds an opt-in row per account in `personal_briefs`. The
+memory-profile worker checks for due work on each memory tick. To enroll an
+authorized account, insert its account ID into this table with other fields
+at defaults. No existing account is enrolled by migration. Removing a row
+also removes its corrections and cached brief. Keep it if a temporary worker
+pause is all that is needed.
+
+The initial build is immediately due. A new memory schedules a refresh at
+six hours from the previous successful build or immediately after ten new
+chat memories, whichever comes first. Rewards never count toward ten.
+There is no idle inference. Every run rebuilds from source, so there is no
+separate weekly re-summarization. An expiring five-minute lease and SKIP LOCKED
+coordinate workers. Failure keeps the last valid brief and retries with
+backoff from ten minutes to six hours. A generation check rejects a stale
+result after an edit or deletion. After a memory deletion, the brief excludes
+Deep Memory to avoid reintroducing deleted material through older snapshots.
+
+Inputs are the first 60,000 characters of Context and up to 3,000 characters
+of explicit corrections, plus newest-first summary excerpts of up to 650
+characters each. Independent limits are 1,200 chat records or 200,000 characters,
+150 deep records or 32,000 characters, and 40 reward records or 16,000 characters.
+The worker uses the Stress Zero DeepSeek Flash model through Vercel AI Gateway
+with zeroDataRetention enabled, no provider fallback, JSON mode and reasoning
+disabled. It validates required sections and source indices before publishing.
+Source references establish traceability, not factual accuracy.
+
+Chat allows 450 ms for the cache and keyword lookup across up to 3,000 chat
+records, then falls back to the ordinary memory loader. No summary generation
+is awaited. The digest allows 15,300 fact characters before JSON formatting.
+Reflective modes normally show one outstanding task and one awaiting verification.
+Work questions allow six outstanding, four awaiting verification and three rewards.
+
+Inspect pending work, failures, source_count, cost_usd and made_at without
+logging private text. To verify locally run `node --test server/personal-brief.test.mjs`
+and `node scripts/personal-brief-postgres-smoke.mjs` against a fresh migrated
+loopback PostgreSQL test database. Check the rendered prompt for the personal
+brief marker, not just the loader status.

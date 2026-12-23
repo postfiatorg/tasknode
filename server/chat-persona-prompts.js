@@ -211,7 +211,7 @@ function legacyModuleUserPrompt({
     ],
   ]);
   let rendered = source;
-  for (const [marker, value] of replacements) rendered = rendered.replaceAll(marker, value);
+  for (const [marker, value] of replacements) rendered = rendered.replaceAll(marker, () => value);
   return rendered;
 }
 
@@ -243,7 +243,7 @@ export function formatSelectedChatPersona({
   const personaUser = id === "odv" || id === "odv-lindy"
     ? definition.prompt.user
         .replaceAll("final_string", userMessagePointer)
-        .replaceAll("full_user_context", context)
+        .replaceAll("full_user_context", () => context)
     : ["trading-coach", "kravis", "basedgpt"].includes(id)
       ? [definition.prompt.user, context].filter(Boolean).join("\n\n")
       : legacyModuleUserPrompt({
@@ -257,5 +257,6 @@ export function formatSelectedChatPersona({
           stressZeroProfile,
           stressZeroState,
         });
-  return [definition.prompt.system, personaUser, runtimeBoundary(id)].filter(Boolean).join("\n\n");
+  const extraMemory = memoryBlock && !personaUser.includes(memoryBlock) ? memoryBlock : "";
+  return [definition.prompt.system, personaUser, extraMemory, runtimeBoundary(id)].filter(Boolean).join("\n\n");
 }
