@@ -544,3 +544,44 @@
   border-radius: 8px;
   background: transparent;
 }
+
+.task-link-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.task-link-check .light-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-link-check small {
+  color: var(--tn-dark-muted, #6e6b62);
+  font-size: 12.5px;
+}
+
+.task-link-check-result {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding-left: 12px;
+  border-left: 2px solid #b3403a;
+  color: var(--tn-dark-text, #1b1b19);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.task-link-check-result p {
+  margin: 0;
+}
+
+.task-link-check-result.is-ok {
+  border-left-color: #3f7d4f;
+}
+
+.task-link-check-result.is-warn {
+  border-left-color: #b98521;
+}

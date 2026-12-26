@@ -239,6 +239,13 @@ export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req
     return true;
   }
 
+  if (url.pathname === "/api/tasks/evidence-check") {
+    const payload = await readJson(req, 1024 * 1024);
+    const result = await taskSubmissionAction({ ...payload, phase: "check_evidence" }, req.method, session);
+    json(res, result.status, result.body);
+    return true;
+  }
+
   if (url.pathname === "/api/tasks/submission") {
     const payload = req.method === "POST" ? await readJson(req, 8 * 1024 * 1024) : {};
     if (await handleReinstatementTask({ json, res, payload, session, submission: true})) return true;

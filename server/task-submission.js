@@ -12,6 +12,7 @@ import { query } from "./db/pool.js";
 import { taskLifecycleActions } from "./task-lifecycle-policy.js";
 import { syncPftlWalletTransactions } from "./pftl-cache-sync.js";
 import { runPftlCacheReducerOnce } from "./pftl-cache-reducer.js";
+import { checkEvidenceLinks } from "./task-evidence-link-check.js";
 import { processEvidenceFileForSubmission } from "./task-evidence-processing.js";
 import {
   agentOriginForTaskSession,
@@ -324,6 +325,26 @@ async function processTaskSubmissionEvidence({ payload, session, env = process.e
     submissionMode: allowed.mode,
     processedEvidence: processed,
   });
+}
+
+// Reads links the way the review worker will. Records nothing and changes no task.
+async function checkTaskEvidence({ payload, session, env = process.env, deps = {} }) {
+  const resolved = await requireSessionTask({ payload, session, env, deps });
+  if (resolved.error) return resolved.error;
+  const allowed = validateSubmissionAllowed(resolved.task);
+  if (allowed.error) return allowed.error;
+  try {
+    const items = await checkEvidenceLinks({ ...(deps.linkCheck || {}), summary: payload?.summary, evidence: payload?.evidence });
+    return okResponse({ phase: "evidence_checked", taskId: resolved.task.task_id, submissionMode: allowed.mode, items });
+  } catch (error) {
+    const busy = error?.code === "evidence_check_busy";
+    return submissionResponse({
+      status: busy ? 503 : 500,
+      error: busy ? error.code : "evidence_check_failed",
+      message: busy ? error.message : "The links could not be checked.",
+      actionRequired: "Try again in a moment. You can submit without checking.",
+    });
+  }
 }
 
 function submissionModeForStatus(status = "") {
@@ -862,6 +883,7 @@ export async function taskSubmissionAction(payload = {}, method = "POST", sessio
   const phase = safeText(payload?.phase || "", 40).toLowerCase();
   try {
     if (phase === "process_evidence") return await processTaskSubmissionEvidence({ payload, session, env, deps });
+    if (phase === "check_evidence") return await checkTaskEvidence({ payload, session, env, deps });
     if (phase === "prepare") return await prepareTaskSubmission({ payload, session, env, deps });
     if (phase === "submit" || payload?.signedTxBlob || payload?.signed_tx_blob) {
       return await submitTaskSubmission({ payload, session, env, deps });

@@ -931,3 +931,6 @@ export async function applyOffchainTaskOffer(input = {}) {
   });
   return result;
 }
+
+// Used to preview what a submission would store.
+export { normalizeDirectSubmissionPayload };

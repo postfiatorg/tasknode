@@ -34,7 +34,7 @@ function schemaForMode(mode = "") {
     : "pf.task.submission.v1";
 }
 
-function evidenceLabel(method = "") {
+export function evidenceLabel(method = "") {
   return {
     code: "code",
     commit: "github_commit",

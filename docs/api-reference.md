@@ -110,6 +110,7 @@ resource membership, or other context beyond a generic identity class.
 | `terminal_tasknode_chat_send` | `/api/terminal/tasknode/chat/send` | `POST` | `bearer` | strict JSON ≤ 8388608 bytes | 20 / 60s |
 | `terminal_tasknode_chat_stream` | `/api/terminal/tasknode/chat/stream` | `POST` | `bearer` | strict JSON ≤ 8388608 bytes | 20 / 60s |
 | `terminal_tasknode_task` | `/^\/api\/terminal\/tasknode\/tasks\/[^/]+$/` | `GET` | `bearer` | — | — |
+| `terminal_tasknode_task_evidence_check` | `/^\/api\/terminal\/tasknode\/tasks\/[^/]+\/evidence-check$/` | `POST` | `bearer` | strict JSON ≤ 1048576 bytes | 6 / 600s |
 | `terminal_tasknode_task_action` | `/^\/api\/terminal\/tasknode\/tasks\/[^/]+\/action$/` | `POST` | `bearer` | strict JSON ≤ 65536 bytes | 20 / 60s |
 | `terminal_tasknode_task_evidence` | `/^\/api\/terminal\/tasknode\/tasks\/[^/]+\/evidence$/` | `POST` | `bearer` | strict JSON ≤ 1048576 bytes | 20 / 60s |
 | `terminal_campaign_tracker` | `/api/terminal/tasknode/campaign-tracker/…` | `GET` `POST` | `bearer` | strict JSON ≤ 1126400 bytes | 180 / 60s |
@@ -144,6 +145,7 @@ resource membership, or other context beyond a generic identity class.
 | `task_request_intent` | `/api/tasks/request-intent` | `POST` | `handler` | strict JSON ≤ 8388608 bytes | 20 / 60s |
 | `task_request` | `/api/tasks/request` | `POST` | `handler` | strict JSON ≤ 8388608 bytes | 20 / 60s |
 | `task_action` | `/api/tasks/action` | `POST` | `handler` | strict JSON ≤ 8388608 bytes | 20 / 60s |
+| `task_evidence_check` | `/api/tasks/evidence-check` | `POST` | `session` | strict JSON ≤ 1048576 bytes | 6 / 600s |
 | `task_submission` | `/api/tasks/submission` | `POST` | `handler` | strict JSON ≤ 8388608 bytes | 20 / 60s |
 | `chat_estimate` | `/api/chat/estimate` | `GET` `POST` | `optional` | strict JSON ≤ 8388608 bytes | — |
 | `chat_modes` | `/api/chat/modes` | `GET` | `none` | — | — |
@@ -263,4 +265,4 @@ resource membership, or other context beyond a generic identity class.
 | `usage_admin_credit` | `/api/usage/credit/admin` | `POST` | `admin_bearer` | strict JSON ≤ 4096 bytes | 20 / 600s |
 | `usage_ledger` | `/api/usage/ledger` | `GET` | `session` | — | — |
 
-Total: **237 route policies** and **8 authentication modes**.
+Total: **239 route policies** and **8 authentication modes**.

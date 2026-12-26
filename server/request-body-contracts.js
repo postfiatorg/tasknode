@@ -314,6 +314,14 @@ export const taskEvidenceBody = strictBody(MiB, {
   ...taskProperties,
   summary: text(120_000),
 });
+export const evidenceCheckBody = strictBody(MiB, {
+  taskId: text(180),
+  mode: text(80),
+  summary: text(120_000),
+  evidence: { type: "array", maxItems: 10, items: { type: "object", allowUnknown: false, required: ["type", "value"], properties: {
+    type: text(80), value: text(120_000), notes: text(8000),
+  } } },
+}, { required: ["evidence"] });
 
 export const iChingBody = strictBody(16 * KiB, {
   birthDate: text(10, 10), birthTime: text(8, 4), birthLocation: text(240, 1),

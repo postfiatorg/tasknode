@@ -814,6 +814,11 @@ test("Full postfiat-testnet-1 CLI & MCP lifecycle with zero XRPL wallet and stri
     assert.equal(acceptBody.pointerFormat, "v5");
     assert.equal(storedTasks.get(l1TaskId).status, "accepted");
 
+    const checkArgs = { taskId: l1TaskId, summary: "Report", evidence: [{ type: "text", value: "Second statement" }] };
+    const checkRes = await invokeMcp({ token: l1User.token, method: "tools/call", params: { name: "tasknode_check_evidence", arguments: checkArgs }, terminalDeps });
+    assert.deepEqual(JSON.parse(checkRes.json.result.content[0].text).items.map((item) => item.outcome), ["statement", "statement"]);
+    assert.equal(storedTasks.get(l1TaskId).status, "accepted", "checking evidence leaves the task as it was");
+
     const submitRes = await invokeMcp({
       token: l1User.token,
       method: "tools/call",

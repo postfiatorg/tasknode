@@ -349,7 +349,7 @@ export async function fetchUrlExcerpt(url = "", { fetchImpl = fetch, lookupFn = 
   }
 }
 
-export async function processedEvidenceFromPayload(payload = {}) {
+export async function processedEvidenceFromPayload(payload = {}, resolverOptions) {
   const evidence = safeObject(payload.evidence || payload.submission || payload.response);
   const evidenceItems = Array.isArray(payload.evidence_items)
     ? payload.evidence_items
@@ -375,7 +375,7 @@ export async function processedEvidenceFromPayload(payload = {}) {
       processing: safeObject(item?.file?.processing),
     });
     if (artifactType === "url") {
-      const fetched = await fetchUrlExcerpt(value);
+      const fetched = await fetchUrlExcerpt(value, resolverOptions);
       if (fetched) artifacts.push({ artifact_type: "url", ...fetched });
     }
   }

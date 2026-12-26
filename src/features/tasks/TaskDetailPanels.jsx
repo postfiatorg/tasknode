@@ -44,6 +44,7 @@ import {
   shortProofValue,
   taskIdentityKey,
 } from "./TaskDetailPrimitives.jsx";
+import { EvidenceLinkCheckButton, EvidenceLinkResult, useEvidenceLinkCheck } from "./EvidenceLinkCheck.jsx";
 import { TaskDescription, TaskParagraphs, TaskStepText } from "./TaskRichText.jsx";
 import { taskRepoFromTexts, verificationTitleLabel } from "./task-description-format.js";
 
@@ -526,6 +527,7 @@ export function TaskSubmitPanel({
     notes,
     value: evidenceValueForDraft(draft),
   }));
+  const evidenceLinks = useEvidenceLinkCheck({ drafts: evidenceDrafts, taskId });
   const readyEvidenceItems = evidenceItems.filter((item) => item.draftReady);
   const readyEvidenceCount = readyEvidenceItems.length;
   const evidenceDraftCount = evidenceDrafts.length;
@@ -609,6 +611,11 @@ export function TaskSubmitPanel({
     setEvidenceDrafts((current) =>
       current.map((draft) => (draft.id === id ? { ...draft, [key]: value } : draft))
     );
+  }
+
+  function sendEvidenceAsUrl(id, url) {
+    updateEvidenceDraft(id, "url", url);
+    updateEvidenceDraft(id, "method", "url");
   }
 
   function addEvidenceDraft() {
@@ -898,6 +905,10 @@ export function TaskSubmitPanel({
                       <span>{draft.fileName || "No file selected"}</span>
                     </div>
                   )}
+                  <EvidenceLinkResult
+                    onSendAsUrl={(url) => sendEvidenceAsUrl(draft.id, url)}
+                    result={evidenceLinks.resultFor(draft)}
+                  />
                 </div>
               );
             })}
@@ -915,6 +926,8 @@ export function TaskSubmitPanel({
               Add another evidence item
             </button>
           )}
+
+          <EvidenceLinkCheckButton confirmed={confirmed} disabled={state.pending} links={evidenceLinks} />
 
       <div className="task-evidence-card">
         <label className="task-evidence-notes">

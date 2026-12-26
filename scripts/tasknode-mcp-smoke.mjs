@@ -113,6 +113,7 @@ try {
   assert.ok(listed.length >= 10);
   assert.equal(listed.find((tool) => tool.name === "tasknode_get_task").annotations.readOnlyHint, true);
   assert.equal(listed.find((tool) => tool.name === "tasknode_submit_evidence").annotations.readOnlyHint, false);
+  assert.equal(listed.find((tool) => tool.name === "tasknode_check_evidence").annotations.readOnlyHint, true);
 
   const call = async (name, args = {}) => (await rpc("tools/call", { name, arguments: args })).result;
   const status = await call("tasknode_status");

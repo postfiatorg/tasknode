@@ -118,6 +118,26 @@ export const mcpTools = [
     route: ({ taskId: id, ...body }) => ["POST", path("tasks", id, "evidence"), body],
   },
   {
+    name: "tasknode_check_evidence",
+    description: "See which links the reviewer can open and how much of each it reads. Takes the same summary and evidence as tasknode_submit_evidence and records nothing. It shows what opens now; the review happens later. Run it before submitting links.",
+    properties: {
+      taskId,
+      summary: text("The summary you plan to submit. It takes one evidence slot."),
+      evidence: {
+        type: "array",
+        description: "The artifacts you plan to submit, in order.",
+        items: {
+          type: "object",
+          properties: { type: text("Artifact type.", { enum: ["text", "url", "github_pr", "git_commit"] }), value: text("Artifact.") },
+          required: ["type", "value"],
+        },
+      },
+    },
+    required: ["taskId", "evidence"],
+    route: ({ taskId: id, ...body }) => ["POST", path("tasks", id, "evidence-check"), body],
+    shape: ({ taskId: id, items }) => ({ taskId: id, items }),
+  },
+  {
     name: "tasknode_request_task",
     description: "Ask Task Node to generate a personal task from a description of the work.",
     properties: { userDetailText: text("What the task should cover, with enough context to scope it."), sourceConversationTitle: text("Optional short label.") },

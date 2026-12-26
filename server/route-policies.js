@@ -283,13 +283,8 @@ export const apiRoutePolicies = [
     rateLimit: { limit: 20, windowMs: 60_000 },
     body: requestBodies.chatBody,
   },
-  {
-    id: "terminal_tasknode_task",
-    pattern: /^\/api\/terminal\/tasknode\/tasks\/[^/]+$/,
-    methods: ["GET"],
-    auth: "bearer",
-    unauthenticatedError: "terminal_login_required",
-  },
+  { id: "terminal_tasknode_task", pattern: /^\/api\/terminal\/tasknode\/tasks\/[^/]+$/, methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },
+  { id: "terminal_tasknode_task_evidence_check", pattern: /^\/api\/terminal\/tasknode\/tasks\/[^/]+\/evidence-check$/, methods: ["POST"], auth: "bearer", unauthenticatedError: "terminal_login_required", rateLimit: { limit: 6, windowMs: tenMinutes }, body: requestBodies.evidenceCheckBody },
   {
     id: "terminal_tasknode_task_action",
     pattern: /^\/api\/terminal\/tasknode\/tasks\/[^/]+\/action$/,
@@ -398,6 +393,7 @@ export const apiRoutePolicies = [
     rateLimit: { limit: 20, windowMs: 60_000 },
     body: requestBodies.taskBody,
   },
+  { id: "task_evidence_check", path: "/api/tasks/evidence-check", methods: ["POST"], auth: "session", unauthenticatedError: "task_submission_login_required", rateLimit: { limit: 6, windowMs: tenMinutes }, body: requestBodies.evidenceCheckBody },
   {
     id: "task_submission",
     path: "/api/tasks/submission",

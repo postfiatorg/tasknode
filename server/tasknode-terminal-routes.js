@@ -942,13 +942,14 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
     return true;
   }
 
-  if (taskId && parts[5] === "evidence") {
+  if (taskId && ["evidence", "evidence-check"].includes(parts[5])) {
+    const checkOnly = parts[5] === "evidence-check";
     const wallet = await activeWalletForTerminalSession(session, deps);
     const blocked = guardTerminalTaskWrite({
       active: wallet,
       terminalWriteEnabled: terminalTaskActionsEnabled(),
       handoffUrl: terminalHandoffUrl(origin, taskId),
-      actionDescription: "submit task evidence",
+      actionDescription: checkOnly ? "check task evidence" : "submit task evidence",
       requireLegacyWallet: true,
     });
     if (blocked) {
@@ -957,7 +958,7 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
     }
     const payload = req.method === "POST" ? await readJson(req, 1024 * 1024) : {};
     const result = await taskSubmissionAction(
-      terminalTaskEvidenceSubmission(payload, taskId), req.method, session, {
+      checkOnly ? { ...payload, taskId, phase: "check_evidence" } : terminalTaskEvidenceSubmission(payload, taskId), req.method, session, {
         env: deps.env,
         deps: { ...(deps.taskDeps || {}), expectedNetworkMode: wallet.networkMode, expectedWalletAddress: wallet.address },
       }

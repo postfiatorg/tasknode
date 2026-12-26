@@ -406,6 +406,17 @@ The Submit tab has one primary button when the current task state accepts eviden
 
 A user can include one or two artifacts in the same signed packet, which covers common verification asks such as text plus screenshot or code plus terminal output. The second artifact is opt-in through `Add second evidence`; clicking it immediately adds a second draft without requiring Evidence 1 to be filled first. Mixed evidence tasks start with one text draft, and the second draft defaults to screenshot so the user can intentionally build a text-plus-screenshot packet. New tasks and new submission phases start with one empty artifact so stale draft fields do not carry from initial submission into verification response.
 
+### Checking links before submitting
+
+The review worker opens links sent as `URL` and counts other items as the contributor's own statement. `Check links` in the Submit tab shows, for each item, whether the reviewer can open it, why not, and how many characters it gets. Connected agents have the same check as `tasknode_check_evidence`, and anyone can run it from a checkout, after `npm ci`:
+
+```bash
+node scripts/check-evidence-links.mjs https://github.com/owner/repo/pull/1
+node scripts/check-evidence-links.mjs --agent https://github.com/owner/repo/pull/1 commit:https://github.com/owner/repo/commit/abc
+```
+
+`server/task-evidence-link-check.js` calls the worker's `processedEvidenceFromPayload`, so it follows the worker's rules. Links are read in a separate thread, with time and size limits (`server/task-evidence-link-reader.js`). It records nothing, changes no task and never returns page text. It shows what opens at that moment from the web server. The review runs later from its own process, so a site that is down or limiting visits then can still fail.
+
 Screenshot and file uploads use a Task Node styled picker, not the native browser `Choose File` control. The browser route is:
 
 1. For screenshot evidence, the browser reads the selected image and calls `POST /api/tasks/submission` with `phase: process_evidence`.
@@ -602,6 +613,7 @@ Endpoints:
 | `GET /api/tasks/detail?taskId=...` | Returns task detail, actions, reward outcome, submission summaries, wallets, and forensics. |
 | `POST /api/tasks/action` | Configures, prepares, or submits signed lifecycle updates such as refuse/cancel. |
 | `POST /api/tasks/submission` | Configures, prepares, or submits signed initial evidence and verification evidence. |
+| `POST /api/tasks/evidence-check` | Shows what the review worker can open and read in the evidence, without submitting it. |
 | `POST /api/tasks/request` | Configures, pins, prepares, or submits a signed on-chain task request. |
 | `POST /api/tasks/request-intent` | Records the hidden app-side task request cache entry after chain submit, and records chat-sourced request mode turns. |
 

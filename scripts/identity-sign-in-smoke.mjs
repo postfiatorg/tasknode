@@ -122,6 +122,7 @@ async function checkBearerRoutes(code) {
     terminal_tasknode_task: "/api/terminal/tasknode/tasks/id",
     terminal_tasknode_task_action: "/api/terminal/tasknode/tasks/id/action",
     terminal_tasknode_task_evidence: "/api/terminal/tasknode/tasks/id/evidence",
+    terminal_tasknode_task_evidence_check: "/api/terminal/tasknode/tasks/id/evidence-check",
   };
   const routes = [];
   for (const policy of apiRoutePolicies) {
