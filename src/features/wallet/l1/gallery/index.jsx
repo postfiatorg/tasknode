@@ -42,7 +42,7 @@ function CoinPage({ coin, onNavigate, onBack }) {
           {coin.history.length > 1 && BigInt(coin.history.at(-2).circulating_supply ?? 0) === 0n && <p className="l1-small l1-muted">The previous reading had no coins outstanding; this change is not an investment return.</p>}
           <div className="l1-coin-best"><span>Best price to buy now</span><b>{coin.depth?.best != null ? `${amount(coin.depth.best)} PFUSDC` : coin.depth ? "No sell offers" : "Order book unavailable"}</b>{premium && <Badge tone={premium.tone}>{premium.label}</Badge>}</div>
           <Freshness value={coin.freshness} />
-          {coin.freshness?.stale && <Notice tone="warning" title="This NAV reading is stale">It is older than the active proof setting allows. NAV may no longer reflect the current backing value.</Notice>}
+          {coin.freshness?.stale && <Notice tone="warning" title="This NAV reading is stale">{coin.freshness.usableThrough != null ? `The network took this price through block ${coin.freshness.usableThrough.toLocaleString()}. Coins cannot be created or cashed in at it.` : "It is older than the active proof setting allows."} NAV may no longer reflect the current backing value.</Notice>}
           {coin.split?.reportedOnly && <Notice tone="warning" title="No independent proof yet — the operator posts this value" />}
         </Card>
         <Card>
@@ -56,6 +56,7 @@ function CoinPage({ coin, onNavigate, onBack }) {
             ["Signatures required", profile?.min_attestations ?? "Unavailable"],
             ["Sources in latest packet", nav?.source_count ?? "Unavailable"],
             ["Latest reading", nav ? `Epoch ${nav.epoch} · submitted at block ${Number(nav.submitted_at_height).toLocaleString()}` : "Unavailable"],
+            ...(coin.freshness?.usableThrough != null ? [["Price usable through", `Block ${coin.freshness.usableThrough.toLocaleString()}`]] : []),
             ["Snapshot age limit", profile?.max_snapshot_age_blocks != null ? Number(profile.max_snapshot_age_blocks) === 0 ? "Not set" : `${Number(profile.max_snapshot_age_blocks).toLocaleString()} blocks` : "Unavailable"],
             ["Epoch gap limit", profile?.max_epoch_gap_blocks != null ? Number(profile.max_epoch_gap_blocks) === 0 ? "Not set" : `${Number(profile.max_epoch_gap_blocks).toLocaleString()} blocks` : "Unavailable"],
           ]} />

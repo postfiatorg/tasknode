@@ -58,10 +58,17 @@ selects by asset ID.
 
 ### Two different freshness rules
 
-`src/features/wallet/l1/gallery/model.js` computes block age from submission
-height. With known limits it uses the smaller positive snapshot-age and
-epoch-gap bound. Age strictly above that limit is stale. Incomplete
-observations can produce unknown freshness.
+`src/features/wallet/l1/gallery/model.js` decides whether a price can still be
+used. For the `sp1-nav-reserve-v1` verifier the chain takes a price through 100
+blocks after `observation_not_after` (`MAX_PRICE_USE_WINDOW` in postfiatl1v2),
+or fewer when the profile's snapshot age is shorter. The gallery, coin page and
+public profile show that last block. Creation and cash-in stop three blocks
+before it, and their quotes expire no later than it.
+
+For other verifiers it computes block age from submission height. With known
+limits it uses the smaller positive snapshot-age and epoch-gap bound. Age
+strictly above that limit is stale. Incomplete observations can produce unknown
+freshness.
 
 `src/features/wallet/l1/primary/model.js` applies stricter transaction checks.
 The latest finalized epoch and packet hash must match pricing. The policy must

@@ -3,7 +3,7 @@ import Experimental from '../Experimental.jsx';
 import { ArrowLeft, ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Badge, Card, CardHead, Details, KV, Notice, Spinner } from '../ui.jsx';
 import { precisePercentages } from './verification.js';
-import { verificationSplit } from '../gallery/model.js';
+import { freshness, verificationSplit } from '../gallery/model.js';
 import './profile.css';
 export function profileLocation(hash = window.location.hash) {
   const match = hash.match(/^#\/?l1-wallet\/navcoins(?:\/([a-z0-9-]+)(?:\/snapshots\/([1-9][0-9]*))?)?\/?$/);
@@ -98,12 +98,15 @@ function CoinProfile({ data }) {
   const { coin, latest, proof } = data, d = coin.valuation_decimals ?? 6, profile = proof.active_profile;
   const age = latest ? Number(proof.current_height) - Number(latest.submitted_at_height) : null;
   const limits = [profile?.max_snapshot_age_blocks, profile?.max_epoch_gap_blocks].filter(n => n > 0), limit = limits.length ? Math.min(...limits) : null;
+  const price = freshness(latest, profile, proof.current_height), windowed = price.usableThrough != null;
+  const stale = windowed ? price.stale : age !== null && limit !== null && age > limit;
   return <><header className="profile-head"><div><div className="l1-eyebrow">Post Fiat · devnet-2 · NAVCoin profile</div><h1>{coin.name}{coin.retired ? ' · Retired' : ''}</h1><p>{coin.description}</p></div><a className="l1-btn" href="#l1-wallet">Open wallet</a></header>{coin.retired && <Notice tone="warning" title="Historical profile">This coin is retired. Its last NAV is not a current cash-in price.</Notice>}
-    <div className="profile-summary"><Card><CardHead title={coin.retired ? 'Last finalized NAV' : 'Current finalized NAV'} /><div className="profile-nav">{dollars(latest?.nav_per_unit, d)}</div><span className="l1-small l1-muted">per {coin.name}</span><KV rows={[
+    <div className="profile-summary"><Card><CardHead title={coin.retired || stale ? 'Last finalized NAV' : 'Current finalized NAV'} /><div className="profile-nav">{dollars(latest?.nav_per_unit, d)}</div><span className="l1-small l1-muted">per {coin.name}</span><KV rows={[
       ['Latest reading', latest ? `Epoch ${latest.epoch} · submitted h${latest.submitted_at_height}` : missing], ['Reading time', 'Not included in the public packet'],
-      ['Reading age / limit', age == null ? missing : `${age} / ${limit ?? 'no configured limit'} blocks`],
+      ...(windowed ? [['Reading age', `${price.age} blocks`], ['Price usable through', `Block ${price.usableThrough}${stale ? ' (expired)' : ''}`]]
+        : [['Reading age / limit', age == null ? missing : `${age} / ${limit ?? 'no configured limit'} blocks`]]),
       ['Finalized net assets', dollars(latest?.verified_net_assets, d)], ['Supply at reading', number(latest?.circulating_supply, data.asset?.precision ?? 6)], ['Total valid supply now', number(data.route?.authorized_valid_supply_atoms ?? data.asset?.outstanding_supply, data.asset?.precision ?? 6)], ['Native coins outstanding now', number(data.asset?.outstanding_supply, data.asset?.precision ?? 6)],
-    ]} />{age !== null && limit !== null && age > limit && <Badge tone="warning">Stale reading</Badge>}</Card><Card><CardHead title="What supports this reading" /><Verification split={verificationSplit(latest, profile)} detail /><VerificationAmounts packet={latest} profile={profile} decimals={d} /><p className="l1-small">{coin.methodology}</p>{latest && <a className="l1-link" href={latest.verification_url}>Verify the latest snapshot →</a>}</Card></div>
+    ]} />{stale && <Badge tone="warning">Stale reading</Badge>}</Card><Card><CardHead title="What supports this reading" /><Verification split={verificationSplit(latest, profile)} detail /><VerificationAmounts packet={latest} profile={profile} decimals={d} /><p className="l1-small">{coin.methodology}</p>{latest && <a className="l1-link" href={latest.verification_url}>Verify the latest snapshot →</a>}</Card></div>
     <div className="profile-summary"><Pools data={data} /><Fees data={data} /></div><History data={data} /><Card><Details summary="Asset, route and proof identifiers"><KV rows={[
       ['Asset', <Identifier value={coin.asset_id} />], ['Cash-in route', coin.route_id || missing], ['Proof profile', <Identifier value={profile?.profile_id} />], ['Valuation scale', `${10 ** d} units per USD`], ['Native read height', proof.current_height],
     ]} /></Details></Card>{data.errors?.length > 0 && <Notice tone="warning">{data.errors.join(' · ')}</Notice>}</>;

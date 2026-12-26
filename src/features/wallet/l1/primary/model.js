@@ -1,5 +1,5 @@
-import { finalizedReadings } from '../gallery/model.js';
-import { atoms, integer, nonce, resultOf, safeInteger } from '../market/amounts.js';
+import { assertPriceUsable, finalizedReadings } from '../gallery/model.js';
+import { atoms, integer, least, nonce, resultOf, safeInteger } from '../market/amounts.js';
 import { balanceDeltas, lineBalance, snapshot } from '../market/model.js';
 import { accountLine, planOfferSetup, trustPreflight, verifyTrust } from '../market/offer-setup.js';
 const ceil = (a, b) => (a + b - 1n) / b;
@@ -13,14 +13,15 @@ export function primaryReady(config, state) {
   const height = integer(state.proof.current_height);
   if (height < integer(p.policy_valid_from_height) || height + 3n >= integer(p.policy_expires_at_height) || height - integer(state.nav.submitted_at_height) >= integer(p.max_nav_age_blocks)) throw new Error('The route policy or NAV is stale; wait for a new reading');
   if (!p.source_settlement_custody?.some(row => row.asset_id === config.market_quote_asset_id && row.enabled_for_issue)) throw new Error('Market PFUSDC is not enabled for this subscription route');
+  return assertPriceUsable(state.nav, state.proof.active_profile, height);
 }
 export function creationQuote(config, state, quantity) {
-  primaryReady(config, state);
+  const priceEnd = primaryReady(config, state);
   const amount = BigInt(atoms(quantity)), p = state.pool;
   if (amount < integer(p.min_order_atoms) || amount > integer(p.max_order_atoms) || amount > integer(p.available_issue_atoms)) throw new Error('Creation amount exceeds current route capacity or order bounds');
   const gross = ceil(amount * integer(state.nav.nav_per_unit), 1000000n), bps = integer(p.issue_multiplier_bps);
   if (bps < 10000n || bps > 10500n) throw new Error('Invalid creation multiplier');
-  const due = ceil(gross * bps, 10000n), height = integer(state.proof.current_height), end = integer(p.policy_expires_at_height) - 1n;
+  const due = ceil(gross * bps, 10000n), height = integer(state.proof.current_height), end = least(integer(p.policy_expires_at_height) - 1n, priceEnd);
   return { amount: safeInteger(amount), gross: safeInteger(gross), due: safeInteger(due), fee: safeInteger(due - gross), feeBps: Number(bps - 10000n), expiry: safeInteger(height + 100n < end ? height + 100n : end) };
 }
 export function defaultBuyMode(quantityAtoms, depth, enabled, truncated = false) {
@@ -87,7 +88,7 @@ export async function verifyPrimary(client, config, plan, step, before, after, r
   return { deltas: delta, message: 'Accepted execution receipt, source PFUSDC balances, tracked inventory, supply and reserve verified.', feeRetained: String(expectedSpread), confirmedTxId: txId };
 }
 export function subscriberQuote(config, state, quantity, address) {
-  primaryReady(config, state);
+  const priceEnd = primaryReady(config, state);
   const amount = BigInt(atoms(quantity)), p = state.pool;
   if (amount > trackedBalance(state, address) || amount > lineBalance(state.balances.assets, config.nav_asset_id)) throw new Error('Only your tracked subscription holdings can be cashed in. Book purchases must be sold on the market.');
   const gross = ceil(amount * integer(state.nav.nav_per_unit), 1000000n), bps = integer(p.redeem_multiplier_bps);
@@ -95,7 +96,7 @@ export function subscriberQuote(config, state, quantity, address) {
   if (amount < integer(p.min_order_atoms) || amount > integer(p.max_order_atoms) || amount > integer(p.available_redeem_atoms) || gross > integer(sourceCustody(config, state).principal_atoms)) throw new Error('The matching PFUSDC reserve or route capacity cannot cover this cash-in');
   const holder = gross * bps / 10000n, line = accountLine(state, config.market_quote_asset_id);
   if (!line || line.frozen || integer(line.limit) < lineBalance(state.balances.assets, config.market_quote_asset_id) + holder) throw new Error('Increase the PFUSDC receiving limit before cashing in');
-  const height = integer(state.proof.current_height), end = integer(p.policy_expires_at_height) - 1n;
+  const height = integer(state.proof.current_height), end = least(integer(p.policy_expires_at_height) - 1n, priceEnd);
   return { amount: safeInteger(amount), gross: safeInteger(gross), holder: safeInteger(holder), fee: safeInteger(gross - holder), feeBps: Number(10000n - bps), expiry: safeInteger(height + 100n < end ? height + 100n : end) };
 }
 export function subscriberRedeem(config, state, quantity, address) {

@@ -28,3 +28,5 @@ export function resultOf(response) {
 export function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
+// The smallest of the limits that apply; a limit that does not apply is null.
+export const least = (...limits) => limits.filter(limit => limit !== null).reduce((a, b) => a < b ? a : b);
