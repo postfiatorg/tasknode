@@ -169,7 +169,7 @@ export const mcpTools = [
   { name: "tasknode_balance", description: "PFT balance of the linked wallet.", route: () => ["GET", "balance"] },
   {
     name: "tasknode_rewards",
-    description: "Recent task rewards.",
+    description: "Recent task rewards, each with its scores, the reason and what to fix.",
     properties: { limit: { type: "integer", minimum: 1, maximum: 50 } },
     route: ({ limit = 10 }) => ["GET", `rewards?limit=${Number(limit) || 10}`],
     shape: ({ networkMode, chainId, rewards = [] }) => ({
@@ -178,6 +178,7 @@ export const mcpTools = [
       rewards: rewards.map((task) => ({
         ...taskSummary(task),
         rewardedAt: task.lastEventAt || task.updatedAt,
+        outcome: task.outcome,
         chainId: task.chainId || undefined,
         lane: task.lane || undefined,
         orderHash: task.orderHash || undefined,

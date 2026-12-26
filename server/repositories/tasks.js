@@ -15,6 +15,7 @@ import { taskRewardOutcome } from "../task-reward-outcome.js";
 import { currentVerificationRequest, verificationRequestStatus } from "../task-verification-view.js";
 import { getNetworkTaskEligibility } from "./network-tasks.js";
 import { emptyTaskRequestState, listTaskRequests } from "./task-requests.js";
+import { listedRewardOutcome, rewardOutcomesByTaskId } from "./task-reward-outcomes.js";
 import { taskRefreshMetadata, taskStatusTab } from "../../shared/task-lifecycle.js";
 import { getLegacyTaskDetail, listLegacyTasks } from "./legacy-pftasks-history.js";
 
@@ -123,11 +124,10 @@ export async function listTaskProjectionRewards({
   const normalizedLimit = Math.min(Math.max(Number(limit || 10), 1), 50);
   try {
     const { rows, sync } = await listTaskProjectionRows({ accountId, walletAddress, limit: 200 });
+    const rewarded = rows.filter((row) => taskStatusTab(publicTask(row).statusKey) === "rewarded").slice(0, normalizedLimit);
+    const outcomes = await rewardOutcomesByTaskId({ accountId, walletAddress, rows: rewarded });
     return {
-      rewards: rows
-        .map((row) => publicTask(row))
-        .filter((task) => taskStatusTab(task.statusKey) === "rewarded")
-        .slice(0, normalizedLimit),
+      rewards: rewarded.map((row) => ({ ...publicTask(row), outcome: listedRewardOutcome(outcomes.get(row.task_id)) })),
       sync,
     };
   } catch (error) {
@@ -220,6 +220,8 @@ export async function getTerminalTaskProjectionDetail({
     : [];
   const task = publicTask(row);
   const eventCount = Number(row.event_count || 0);
+  const rewarded = taskStatusTab(task.statusKey) === "rewarded";
+  const outcomes = await rewardOutcomesByTaskId({ accountId, walletAddress, rows: rewarded ? [row] : [] });
   return {
     ok: true,
     task,
@@ -236,7 +238,7 @@ export async function getTerminalTaskProjectionDetail({
     },
     currentVerificationRequest: safeObject(metadata.currentVerificationRequest),
     verificationRequestStatus: projectionVerificationRequestStatus(row, metadata),
-    rewardOutcome: null,
+    rewardOutcome: outcomes.get(row.task_id) || null,
     forensics: {
       source: row.source || "task_projections",
       eventCount,
