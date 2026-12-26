@@ -1,6 +1,7 @@
 import { classifyEvidenceReference, validateEvidenceReference } from "./task-evidence-intent.js";
 import { htmlDocument, htmlTreeText, findHtmlElement, hiddenHtmlTags, decodeHtmlEntities } from "../shared/html-tree.js";
 import { collapseWhitespace, splitWhitespace, extractHttpLinks, isAsciiDigit } from "./inference-text.js";
+import { MAX_STRUCTURED_EVIDENCE_ITEMS } from "./tasknode-terminal-evidence.js";
 export { collapseWhitespace, decodeHtmlEntities };
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -349,7 +350,13 @@ export async function fetchUrlExcerpt(url = "", { fetchImpl = fetch, lookupFn = 
   }
 }
 
-export async function processedEvidenceFromPayload(payload = {}) {
+function isTypedHttpsEvidence(artifactType, value) {
+  return (artifactType === "github_pr" || artifactType === "git_commit") &&
+    value.length <= 1000 && value.slice(0, 8).toLowerCase() === "https://" &&
+    isSafeEvidenceUrlLiteral(value).ok;
+}
+
+export async function processedEvidenceFromPayload(payload = {}, resolverOptions) {
   const evidence = safeObject(payload.evidence || payload.submission || payload.response);
   const evidenceItems = Array.isArray(payload.evidence_items)
     ? payload.evidence_items
@@ -357,10 +364,14 @@ export async function processedEvidenceFromPayload(payload = {}) {
       ? evidence.evidence_items
       : [];
   const items = evidenceItems.length > 0 ? evidenceItems : [evidence];
+  // Allow the extra slot only for a leading text report, never a third URL.
+  const hasSummary = payload.evidence_summary_first === true && evidenceItems[0]?.artifact_type === "text";
+  const limit = MAX_STRUCTURED_EVIDENCE_ITEMS + (hasSummary ? 1 : 0);
   const artifacts = [];
-  for (const item of items.slice(0, 2)) {
+  for (const item of items.slice(0, limit)) {
     const artifactType = safeText(item?.artifact_type || payload.artifact_type || payload.evidence_type || "text", 80);
     const value = safeText(item?.value || "", 120000);
+    const resolveUrl = artifactType === "url" || isTypedHttpsEvidence(artifactType, value);
     artifacts.push({
       artifact_type: artifactType || "text",
       status: item?.file?.processing?.status || "provided",
@@ -369,14 +380,14 @@ export async function processedEvidenceFromPayload(payload = {}) {
         mime_type: item?.file?.mime_type || "",
         size: item?.file?.size || null,
         sha256: item?.file?.sha256 || "",
-        url: artifactType === "url" ? value : "",
+        url: resolveUrl ? value : "",
       },
       excerpt: safeText(item?.file?.description || item?.file?.text || value || item?.notes || payload.response_text, 6000),
       processing: safeObject(item?.file?.processing),
     });
-    if (artifactType === "url") {
-      const fetched = await fetchUrlExcerpt(value);
-      if (fetched) artifacts.push({ artifact_type: "url", ...fetched });
+    if (resolveUrl) {
+      const fetched = await fetchUrlExcerpt(value, resolverOptions);
+      if (fetched) artifacts.push({ artifact_type: artifactType, ...fetched });
     }
   }
   return {
