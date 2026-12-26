@@ -1,12 +1,13 @@
 // Synthetic harness for the Send screen: no network, no keys, no submission.
 import { createRoot } from 'react-dom/client';
+import { PFUSDC_ASSET_ID } from './lib/utils.js';
 import Send from './Send.jsx';
 const address = 'pf' + '33'.repeat(20), issuer = 'pf' + '22'.repeat(20), series = '5e'.repeat(48);
 const world = { pft: 4_999_944, held: { [address]: 299_000_000 }, quotes: [], submitted: [] };
 window.mockSend = world;
 const lines = () => ({ lines: [
   { code: 'B24', asset_id: 'b2'.repeat(48), issuer: 'pf' + '44'.repeat(20), balance: 1_000_000 },
-  { code: 'PFUSDC', asset_id: series, asset_family_id: 'fa'.repeat(48), issuer, balance: world.held[address], frozen: false },
+  { code: 'PFUSDC', asset_id: series, asset_family_id: PFUSDC_ASSET_ID, issuer, balance: world.held[address], frozen: false },
 ] });
 const client = { address, accountId: 'synthetic', unlocked: true,
   async getBalances() { return { address, pft: { balance: world.pft, sequence: 3 }, assets: lines() }; },

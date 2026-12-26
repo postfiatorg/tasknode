@@ -70,8 +70,8 @@ export function CardHead({ eyebrow, title, children, as: H = "h3" }) {
   </div>;
 }
 
-export function Details({ summary = "Details", children, className = "" }) {
-  return <details className={`l1-details ${className}`}><summary>{summary}</summary><div className="l1-details-body">{children}</div></details>;
+export function Details({ summary = "Details", children, className = "", open = false }) {
+  return <details className={`l1-details ${className}`} open={open}><summary>{summary}</summary><div className="l1-details-body">{children}</div></details>;
 }
 
 export function Notice({ tone = "info", title, children, role, action }) {
@@ -93,10 +93,16 @@ export function JsonBlock({ value }) {
   return <pre className="l1-json">{JSON.stringify(value, (_key, item) => typeof item === "bigint" ? String(item) : item, 2)}</pre>;
 }
 
-const AVATAR = { PFT: "PF", PFUSDC: "$", USDC: "$" };
-export function AssetAvatar({ code, size = "md" }) {
-  const key = String(code || "?");
-  return <span className={`l1-avatar is-${key.toLowerCase()} is-${size}`} aria-hidden>{AVATAR[key] || key.slice(0, 3).toUpperCase()}</span>;
+const VERIFIED_AVATAR = { pft: "PF", pfusdc: "$", usdc: "$" };
+export function AssetAvatar({ kind, code, slug, size = "md" }) {
+  if (kind === "pft" || kind === "pfusdc" || kind === "usdc") {
+    return <span className={`l1-avatar is-${kind} is-${size}`} aria-hidden>{VERIFIED_AVATAR[kind]}</span>;
+  }
+  if (kind === "nav") {
+    const key = String(slug || code || "nav").toLowerCase().replace(/[^a-z0-9-]/g, "");
+    return <span className={`l1-avatar is-${key} is-${size}`} aria-hidden>{String(code || "?").slice(0, 3).toUpperCase()}</span>;
+  }
+  return <span className={`l1-avatar is-unverified is-${size}`} aria-hidden>?</span>;
 }
 
 export function Empty({ icon: Icon, title, children, action }) {

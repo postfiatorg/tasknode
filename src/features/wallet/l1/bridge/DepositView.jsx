@@ -74,7 +74,7 @@ export function DepositProgress({ label, source, glyph, title = "Deposit progres
     <div className="l1-route" style={{ marginBottom: 22 }}>
       <div className="l1-route-end"><span className="l1-chain-eth" aria-hidden>{glyph}</span><div><small>From {source}</small><b>{amountAtoms ? <Amount atoms={amountAtoms} unit="USDC" /> : "USDC"}</b>{owner && <small><Mono value={owner} /></small>}</div></div>
       <span className="l1-route-arrow" aria-hidden><ArrowRight size={16} /></span>
-      <div className="l1-route-end"><AssetAvatar code="PFUSDC" /><div><small>To this wallet</small><b>{amountAtoms ? <Amount atoms={amountAtoms} unit="PFUSDC" /> : "PFUSDC"}</b><small><Mono value={recipient} testId={recipientTestId} /></small></div></div>
+      <div className="l1-route-end"><AssetAvatar kind="pfusdc" code="PFUSDC" /><div><small>To this wallet</small><b>{amountAtoms ? <Amount atoms={amountAtoms} unit="PFUSDC" /> : "PFUSDC"}</b><small><Mono value={recipient} testId={recipientTestId} /></small></div></div>
     </div>
     <div className="l1-phases">{phases.map(phase => <div key={phase.title} className={`l1-phase is-${phase.state}`}>
       <span className="l1-phase-node">{phase.state === "done" ? <Check size={20} aria-hidden /> : phase.state === "failed" ? <CircleAlert size={20} aria-hidden /> : phase.state === "active" ? <Spinner size={20} /> : <phase.icon size={18} aria-hidden />}</span>

@@ -3,6 +3,7 @@
 import { localRpc } from './read-rpc.js';
 import { getNavcoinRegistry } from './navcoin-registry.js';
 import { assetSymbols, routeSymbols } from '../../src/features/wallet/l1/market/constants.js';
+import { identifyAsset } from '../../src/features/wallet/l1/lib/asset-identity.js';
 import { CONTENT_KIND, addressFromPublicKey, decodeAnyPointerMemo } from './message-protocol.js';
 const GROUPS = ['transactions', 'payments_v2', 'asset_transactions', 'atomic_swap_transactions', 'escrow_transactions', 'nft_transactions', 'offer_transactions'];
 const ADDRESS_FIELDS = ['source', 'from', 'to', 'owner', 'account', 'recipient', 'native_recipient', 'settlement_recipient', 'spread_recipient'];
@@ -81,7 +82,7 @@ export function solanaDepositCredits(publicValues, address) {
 }
 
 const canonical = value => JSON.stringify(value, Object.keys(value).sort());
-export function projectHistory({ blocks, archives, receipts }, address, limit = 100, symbols = {}, routes = {}) {
+export function projectHistory({ blocks, archives, receipts }, address, limit = 100, symbols = {}, routes = {}, coins = null) {
   const batches = new Map(archives.map(entry => [`${entry.batch_kind}:${entry.batch_id}`, entry]));
   const byTx = new Map(), conflicts = new Set();
   for (const receipt of receipts) {
@@ -114,22 +115,35 @@ export function projectHistory({ blocks, archives, receipts }, address, limit = 
       const kind = op.transaction_kind === 'transparent_transfer' ? 'transfer' : op.transaction_kind || op.operation || 'transfer';
       const from = op.from || op.source || op.owner;
       const to = op.to || op.recipient || op.native_recipient || op.settlement_recipient;
+      const assetIdentity = op.asset_id ? identifyAsset({ asset_id: op.asset_id, asset_family_id: op.asset_family_id, code: op.code }, coins) : null;
+      const verifiedUnit = assetIdentity?.verified ? assetIdentity.symbol : symbols[op.asset_id];
       const row = { tx_id: txId, block_height: block.header.height, transaction_index: index, transaction_kind: kind,
         from, to, fee: op.fee, sequence: op.sequence, asset_id: op.asset_id,
-        unit: symbols[op.asset_id],
+        unit: verifiedUnit,
         accepted: conflicts.has(txId) ? null : receipt?.accepted ?? null,
         receipt_code: conflicts.has(txId) ? 'conflicting_receipts' : receipt?.code };
-      if (['transfer', 'payment', 'payment_v2', 'issued_payment'].includes(kind)) row.amount = op.amount;
+      if (op.asset_id && !verifiedUnit && (kind === 'issued_payment' || kind === 'issued_payment_v2')) {
+        if (assetIdentity.registryPending) row.asset_pending = true;
+        else row.unverified_asset = true;
+        row.asset_label = assetIdentity.label;
+        row.asset_short_id = assetIdentity.shortId;
+      }
+      if (['transfer', 'payment', 'payment_v2', 'issued_payment', 'issued_payment_v2'].includes(kind)) row.amount = op.amount;
       if (kind === 'vault_bridge_burn_to_redeem') {
-        row.amount = op.amount_atoms; row.unit = 'PFUSDC'; row.to = undefined;
+        row.amount = op.amount_atoms;
+        if (!op.asset_id || assetIdentity?.kind === 'pfusdc' || symbols[op.asset_id] === 'PFUSDC') row.unit = 'PFUSDC';
+        row.to = undefined;
         row.withdraw_chain = String(op.destination_ref || '').startsWith('solana-spl:') ? 'Solana' : 'Ethereum';
       }
       if (kind === 'pftl_uniswap_primary_redeem') { row.amount = op.nav_amount_atoms; row.unit = routes[op.route_id]; }
       if (['pftl_uniswap_order_reserve', 'pftl_uniswap_primary_subscribe_v2', 'pftl_uniswap_order_release'].includes(kind)) row.unit = routes[op.route_id];
       if (kind === 'offer_create') {
-        const buying = symbols[op.taker_pays_asset_id], selling = symbols[op.taker_gets_asset_id];
-        if (buying && buying !== 'PFUSDC') { row.market_side = 'buy'; row.market_symbol = buying; }
-        else if (selling && selling !== 'PFUSDC') { row.market_side = 'sell'; row.market_symbol = selling; }
+        const buying = op.taker_pays_asset_id ? identifyAsset(op.taker_pays_asset_id, coins) : null;
+        const selling = op.taker_gets_asset_id ? identifyAsset(op.taker_gets_asset_id, coins) : null;
+        const buyingSymbol = buying?.kind === 'nav' ? buying.symbol : (!buying?.verified ? symbols[op.taker_pays_asset_id] : null);
+        const sellingSymbol = selling?.kind === 'nav' ? selling.symbol : (!selling?.verified ? symbols[op.taker_gets_asset_id] : null);
+        if (buyingSymbol && buyingSymbol !== 'PFUSDC') { row.market_side = 'buy'; row.market_symbol = buyingSymbol; }
+        else if (sellingSymbol && sellingSymbol !== 'PFUSDC') { row.market_side = 'sell'; row.market_symbol = sellingSymbol; }
       }
       rows.push(row);
     });
@@ -168,6 +182,6 @@ export function createHistoryReader(env = process.env, injectedRpc) {
     const history = await pending;
     const coins = await getNavcoinRegistry();
     const symbols = assetSymbols(coins), routes = routeSymbols(coins);
-    return projectHistory(history, address, Math.max(1, Math.min(100, Number(limit) || 100)), symbols, routes);
+    return projectHistory(history, address, Math.max(1, Math.min(100, Number(limit) || 100)), symbols, routes, coins);
   };
 }

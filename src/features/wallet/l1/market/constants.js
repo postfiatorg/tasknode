@@ -1,3 +1,4 @@
+import { knownAssetIds } from '../lib/asset-identity.js';
 export const SCALE = 1_000_000n;
 const assetId = value => /^[0-9a-f]{96}$/.test(value || '');
 const FIELDS = 'nav_asset_id pfusdc_asset_id market_quote_asset_id route_id issuer_address alice_holder_address management_address proof_profile pfusdc_source_asset_ids g1_passed symbol slug description methodology redemption_mode cash_in_note issue_multiplier_bps redeem_multiplier_bps ethereum retired_assets creation_enabled subscription_recipient capabilities retired market_only'.split(' ');
@@ -39,12 +40,11 @@ export function marketReady(config, state) {
   return Boolean(config.market_only || (config.g1_passed && ((config.redemption_mode || 'two-credit') !== 'two-credit' || (config.management_address && state?.pool?.spread_recipient === config.management_address))));
 }
 export function assetSymbols(registry) {
-  const coins = Array.isArray(registry) ? registry : registry ? [registry, ...(registry.retired_assets || [])] : [];
+  const { navById, pfusdcFamilyIds, pfusdcSeriesIds } = knownAssetIds(registry);
   const result = {};
-  for (const coin of coins) {
-    for (const id of [coin.pfusdc_asset_id, coin.market_quote_asset_id, ...(coin.pfusdc_source_asset_ids || [])].filter(Boolean)) result[id] = 'PFUSDC';
-    result[coin.nav_asset_id || coin.asset_id] = coin.symbol || coin.name;
-  }
+  for (const id of pfusdcFamilyIds) result[id] = 'PFUSDC';
+  for (const id of pfusdcSeriesIds) result[id] = 'PFUSDC';
+  for (const [id, coin] of navById) result[id] = coin.symbol || coin.name;
   return result;
 }
 export function routeSymbols(registry) {
