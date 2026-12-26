@@ -210,16 +210,15 @@ export default function Send({ client, gallery = null }) {
       </Card>}
       {payments.map(payment => <Card key={payment.txId} className="l1-review" aria-label="FastPay payment">
         <div role="status">
-          <h4>{payment.status === 'applied' ? 'Spendable' : payment.status === 'certified' ? 'Final (certified)'
-            : payment.status === 'stalled' ? 'Stalled apply recovery' : 'Sent via FastPay'}</h4>
+          <h4>{payment.status === 'stalled' ? 'Delivery not confirmed' : 'Sent'}</h4>
           {payment.amount && <p><Amount atoms={payment.amount} unit="PFT" /> to <Mono value={payment.to} head={8} tail={6} /></p>}
-          {payment.status === 'certified' && <p>The proxy saved your payment. The recipient’s funds and your change cannot be spent until validators apply it.</p>}
-          {payment.status === 'applied' && <p>Validators confirmed the payment. The recipient can spend the funds and you can spend your change. Balances may take a moment to refresh.</p>}
-          {payment.status === 'finalized' && <p>The proxy returned an apply response. Check Activity for balance changes.</p>}
+          {payment.status === 'certified' && <p>Your payment is saved and on its way to the validators. The recipient can spend it once they accept it.</p>}
+          {payment.status === 'applied' && <p>Validators accepted the payment, so the recipient can spend it. It is recorded in a block in about a minute.</p>}
+          {payment.status === 'finalized' && <p>The payment was handed to the validators. It is recorded in a block in about a minute. Check Activity.</p>}
           {payment.status === 'stalled' && <>
-            <p>{payment.certified ? 'Your payment is final (certified).' : 'Your browser saved a certificate. The proxy’s confirmation is unknown.'} Spendability is unconfirmed. Do not send again.</p>
-            <button type="button" className="l1-btn is-sm is-accent" disabled={busy} onClick={() => retryApply(payment.txId)}>Retry apply</button>
-            <p className="l1-muted">Retry uses the same certificate without signing another payment.</p>
+            <p>{payment.certified ? 'Your payment is saved, but the validators have not confirmed it yet.' : 'Your browser saved the payment. We do not know yet whether it arrived.'} Do not send again.</p>
+            <button type="button" className="l1-btn is-sm is-accent" disabled={busy} onClick={() => retryApply(payment.txId)}>Deliver again</button>
+            <p className="l1-muted">This delivers the same payment. It cannot be paid twice.</p>
           </>}
         </div>
         <div className="l1-row"><span>Certificate</span><IdChip value={payment.txId} label="certificate digest" /></div>

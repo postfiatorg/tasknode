@@ -10,17 +10,17 @@ The network switch, Legacy mode, fees and consensus rules stay unchanged.
 
 ## What changes for members
 
-- As a sender, I can leave after **Final (certified)**. Validators signed my
-  payment and the proxy saved it to disk. The recipient cannot spend it yet.
-  I cannot spend my change yet. I should never send the payment again.
+- As a sender, I can leave after **Sent**. Validators signed my payment and
+  the proxy saved it to disk. It is recorded in a block in about a minute.
+  The wallet does not call it final before that. I should never send it again.
 - As a recipient, I can use the payment once validators have applied it.
-  **Spendable** requires signed evidence from a quorum. A balance refresh or
+  The wallet says so only with signed evidence from a quorum. A balance refresh or
   a push alone cannot establish that. Send shows this status to the sender.
   The recipient continues to use the wallet's owned objects.
-- As a returning sender, I can open Send and use **Retry apply** under
-  **Stalled apply recovery**. This replays the saved certificate. It creates
+- As a returning sender, I can open Send and use **Deliver again** under
+  **Delivery not confirmed**. This replays the saved certificate. It creates
   no new order, signature or charge. A lost enqueue reply leaves durability
-  unknown. A confirmed certificate remains final through an apply delay.
+  unknown. A confirmed certificate stays saved through an apply delay.
 - As a member who signs out, I expect my wallet socket to stop immediately
   on that server, including queued requests and replies already on their way.
 
@@ -109,7 +109,7 @@ apply or mempool write takes its own slot. Keep the 1 MiB frame limit,
 | W3.1 | The exact certificate is in local recovery storage before enqueue. | durable transfer |
 | W3.2 | Only an explicit durable reply for that certificate returns certified. | ambiguous enqueue |
 | W3.3 | Only distinct signed acknowledgements for that payment unlock Spendable. | signed apply quorum |
-| W3.4 | After disconnection or reload Retry apply reuses exactly the saved certificate. | stalled recovery |
+| W3.4 | After disconnection or reload Deliver again reuses exactly the saved certificate. | stalled recovery |
 | W3.5 | An older proxy receives the original one-field apply request. | older proxy |
 
 `VITE_FASTPAY_CERTIFICATE_FINALITY=true` opts Send into
