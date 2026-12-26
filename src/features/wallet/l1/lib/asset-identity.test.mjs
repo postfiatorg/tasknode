@@ -608,3 +608,13 @@ test('discoverRegistry exports only settlement sources accepted by asset_info fa
   assert.equal(noneAccepted.pfusdc_asset_id, null);
   assert.equal(identifyAsset({ asset_id: familyId }, [noneAccepted]).verified, false);
 });
+
+test('a registry entry whose source list is not an array leaves the other holdings readable', () => {
+  const [first] = liveRegistry();
+  for (const bad of [{}, 'x', 7, true, null]) {
+    const coins = [{ ...first, pfusdc_source_asset_ids: bad }];
+    const view = summarizePortfolio([{ asset_id: first.asset_id, issuer: ISSUER, balance: 1_000_000, precision: 6 }], coins);
+    assert.equal(view.navHoldings[0].balance, 1_000_000n);
+    assert.doesNotThrow(() => labelActivity([{ transaction_kind: 'issued_payment', asset_id: first.asset_id, amount: 1 }], coins));
+  }
+});

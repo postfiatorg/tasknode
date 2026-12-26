@@ -58,7 +58,7 @@ export function knownAssetIds(registry = null, options = {}) {
     if (navId) navById.set(navId, coin);
     if (nonEmpty(coin.pfusdc_asset_id)) pfusdcFamilyIds.add(coin.pfusdc_asset_id);
     if (nonEmpty(coin.market_quote_asset_id)) pfusdcSeriesIds.add(coin.market_quote_asset_id);
-    for (const sourceId of coin.pfusdc_source_asset_ids || []) {
+    for (const sourceId of Array.isArray(coin.pfusdc_source_asset_ids) ? coin.pfusdc_source_asset_ids : []) {
       if (nonEmpty(sourceId)) pfusdcSeriesIds.add(sourceId);
     }
   }
