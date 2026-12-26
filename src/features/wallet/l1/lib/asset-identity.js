@@ -1,7 +1,11 @@
 // Identify issued assets by asset_id or chain-reported asset_family_id for a known family,
 // never by creator-chosen ticker, name, or display_name.
-import { CHAIN_ID, PFUSDC_ASSET_ID, PFUSDC_SOLANA_SERIES_ID } from '../../../../../shared/l1-domain.js';
-import { SOLANA_TESTNET } from '../../../../../shared/solana-testnet.js';
+import {
+  CHAIN_ID,
+  PFUSDC_ASSET_ID,
+  PFUSDC_SOLANA_SERIES_ID,
+  pinnedPfusdcIds,
+} from '../../../../../shared/l1-domain.js';
 import { shortId } from '../format.js';
 
 function nonEmpty(value) {
@@ -28,16 +32,25 @@ function normalizeRegistry(registry) {
   return [];
 }
 
-export function knownAssetIds(registry = null) {
+function hasRegistryAnswer(registry) {
+  return Array.isArray(registry) || Boolean(registry && typeof registry === 'object');
+}
+
+export function knownAssetIds(registry = null, options = {}) {
+  const chainId = typeof options === 'string' ? options : (options?.chainId || CHAIN_ID);
   const coins = normalizeRegistry(registry);
   const navById = new Map();
   const pfusdcFamilyIds = new Set();
   const pfusdcSeriesIds = new Set();
 
-  if (nonEmpty(PFUSDC_ASSET_ID)) pfusdcFamilyIds.add(PFUSDC_ASSET_ID);
-  if (nonEmpty(PFUSDC_SOLANA_SERIES_ID)) pfusdcSeriesIds.add(PFUSDC_SOLANA_SERIES_ID);
-  if (CHAIN_ID === 'postfiat-testnet-1' && nonEmpty(SOLANA_TESTNET.series)) {
-    pfusdcSeriesIds.add(SOLANA_TESTNET.series);
+  const pinned = pinnedPfusdcIds(chainId);
+  if (nonEmpty(pinned.family)) pfusdcFamilyIds.add(pinned.family);
+  for (const seriesId of pinned.series) {
+    if (nonEmpty(seriesId)) pfusdcSeriesIds.add(seriesId);
+  }
+  if (chainId === CHAIN_ID) {
+    if (nonEmpty(PFUSDC_ASSET_ID)) pfusdcFamilyIds.add(PFUSDC_ASSET_ID);
+    if (nonEmpty(PFUSDC_SOLANA_SERIES_ID)) pfusdcSeriesIds.add(PFUSDC_SOLANA_SERIES_ID);
   }
 
   for (const coin of coins) {
@@ -52,7 +65,7 @@ export function knownAssetIds(registry = null) {
   return { navById, pfusdcFamilyIds, pfusdcSeriesIds };
 }
 
-export function identifyAsset(asset, registry = null) {
+export function identifyAsset(asset, registry = null, options = {}) {
   const id = typeof asset === 'string'
     ? nonEmpty(asset)
     : nonEmpty(asset?.asset_id ?? asset?.id);
@@ -63,13 +76,15 @@ export function identifyAsset(asset, registry = null) {
     ? sanitizeTicker(asset.code ?? asset.asset_code ?? asset.currency)
     : '';
   const short = id ? shortId(id) : '';
-  const { navById, pfusdcFamilyIds, pfusdcSeriesIds } = knownAssetIds(registry);
+  const registryAnswered = hasRegistryAnswer(registry);
+  const { navById, pfusdcFamilyIds, pfusdcSeriesIds } = knownAssetIds(registry, options);
 
   if (id && navById.has(id)) {
     const coin = navById.get(id);
     const symbol = coin.symbol || coin.name || 'NAVCoin';
     return {
       verified: true,
+      registryPending: false,
       kind: 'nav',
       id,
       shortId: short,
@@ -89,6 +104,7 @@ export function identifyAsset(asset, registry = null) {
   if (id && pfusdcFamilyIds.has(id)) {
     return {
       verified: true,
+      registryPending: false,
       kind: 'pfusdc',
       id,
       shortId: short,
@@ -108,6 +124,7 @@ export function identifyAsset(asset, registry = null) {
   if (id && (pfusdcSeriesIds.has(id) || (familyId && pfusdcFamilyIds.has(familyId)))) {
     return {
       verified: true,
+      registryPending: false,
       kind: 'pfusdc',
       id,
       shortId: short,
@@ -124,14 +141,16 @@ export function identifyAsset(asset, registry = null) {
     };
   }
 
+  const registryPending = !registryAnswered;
   return {
     verified: false,
-    kind: 'unverified',
+    registryPending,
+    kind: registryPending ? 'pending' : 'unverified',
     id: id || null,
     shortId: short,
     ticker: ticker || null,
     label: ticker || 'Asset',
-    subtitle: 'Unverified coin',
+    subtitle: registryPending ? 'Price not available right now' : 'Unverified coin',
     symbol: null,
     name: null,
     slug: null,
@@ -140,4 +159,15 @@ export function identifyAsset(asset, registry = null) {
     isFamily: false,
     isBridged: false,
   };
+}
+
+export function selectSendablePfusdcLines(held, registry = null, options = {}) {
+  const list = Array.isArray(held) ? held : [];
+  return list
+    .filter(item => identifyAsset(item, registry, options).kind === 'pfusdc'
+      && /^[0-9a-f]{96}$/.test(item.asset_id || '')
+      && /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.issuer || '')
+      && BigInt(item.balance ?? 0) > 0n
+      && item.frozen !== true)
+    .sort((x, y) => Number(Boolean(y.asset_family_id)) - Number(Boolean(x.asset_family_id)));
 }

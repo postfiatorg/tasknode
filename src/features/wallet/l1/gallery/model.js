@@ -1,5 +1,55 @@
+import { CHAIN_ID } from "../../../../../shared/l1-domain.js";
 import { integer, resultOf } from "../market/amounts.js";
 import { valueAt } from "../format.js";
+
+const REGISTRY_CACHE_KEY = `l1-navcoin-registry:v1:${CHAIN_ID}`;
+let lastGoodCoins = null;
+
+export function isValidRegistry(coins) {
+  return Array.isArray(coins) && !coins.some(c =>
+    !c || typeof c !== "object"
+    || !/^[0-9a-f]{96}$/.test(c.asset_id)
+    || (c.nav_asset_id != null && c.nav_asset_id !== c.asset_id)
+    || (c.market_quote_asset_id != null && !/^[0-9a-f]{96}$/.test(c.market_quote_asset_id))
+    || !/^[a-z0-9-]+$/.test(c.slug)
+  );
+}
+
+function defaultStorage() {
+  try { return globalThis.localStorage ?? null; }
+  catch { return null; }
+}
+
+function rememberRegistry(coins, storage = defaultStorage()) {
+  if (!isValidRegistry(coins)) return;
+  lastGoodCoins = coins;
+  if (!storage) return;
+  try {
+    const serialized = JSON.stringify({ chainId: CHAIN_ID, coins });
+    if (serialized.length <= 512 * 1024) storage.setItem(REGISTRY_CACHE_KEY, serialized);
+  } catch { /* Keep the in-memory copy if browser storage is unavailable. */ }
+}
+
+export function lastGoodRegistry(storage = defaultStorage()) {
+  if (isValidRegistry(lastGoodCoins)) return lastGoodCoins;
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(REGISTRY_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.chainId === CHAIN_ID && isValidRegistry(parsed.coins)) {
+      lastGoodCoins = parsed.coins;
+      return lastGoodCoins;
+    }
+  } catch { /* Ignore unreadable cache entries. */ }
+  return null;
+}
+
+export function clearLastGoodRegistry(storage = defaultStorage()) {
+  lastGoodCoins = null;
+  if (!storage) return;
+  try { storage.removeItem(REGISTRY_CACHE_KEY); } catch { /* Ignore storage errors. */ }
+}
 
 const exact = value => { try { return integer(value); } catch { return null; } };
 export function finalizedReadings(proof) {
@@ -51,12 +101,18 @@ export function askDepth(report, coin, currentHeight) {
   return { amount: offers.reduce((sum, o) => sum + o.size, 0n), best: offers[0] ? offers[0].total * 1000000n / offers[0].size : null, partial: report.truncated === true };
 }
 
-export async function loadRegistry(fetcher = fetch) {
+export async function loadRegistry(fetcher = fetch, options = {}) {
   const response = await fetcher("/api/l1/navcoin/registry", { credentials: "same-origin", cache: "no-store" });
   if (!response.ok) throw new Error("NAVCoin registry is unavailable");
   const { coins } = await response.json();
-  if (!Array.isArray(coins) || coins.some(c => !/^[0-9a-f]{96}$/.test(c.asset_id) || (c.nav_asset_id != null && c.nav_asset_id !== c.asset_id) || (c.market_quote_asset_id != null && !/^[0-9a-f]{96}$/.test(c.market_quote_asset_id)) || !/^[a-z0-9-]+$/.test(c.slug))) throw new Error("Invalid NAVCoin registry");
+  if (!isValidRegistry(coins)) throw new Error("Invalid NAVCoin registry");
+  if (options.cache !== false) rememberRegistry(coins, options.storage);
   return coins;
+}
+
+export async function loadRegistryWithFallback(fetcher = fetch, options = {}) {
+  try { return await loadRegistry(fetcher, options); }
+  catch { return lastGoodRegistry(options.storage); }
 }
 
 export async function readCoin(client, coin) {

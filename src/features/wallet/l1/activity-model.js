@@ -13,9 +13,23 @@ export function labelActivity(rows, config) {
       const identity = identifyAsset(row, config);
       if (identity.verified) {
         next.unit = identity.symbol;
+        delete next.unverified_asset;
+        delete next.asset_pending;
+        delete next.asset_label;
+        delete next.asset_short_id;
         changed = true;
+      } else if (identity.registryPending) {
+        // Without a registry answer, preserve server-provided labels and avoid
+        // marking assets unverified before the registry answers.
+        if (!row.unit && !row.unverified_asset && (kind === 'issued_payment' || kind === 'issued_payment_v2')) {
+          next.asset_pending = true;
+          next.asset_label = identity.label;
+          next.asset_short_id = identity.shortId;
+          changed = true;
+        }
       } else if (kind === 'issued_payment' || kind === 'issued_payment_v2' || row.unverified_asset) {
         delete next.unit;
+        delete next.asset_pending;
         next.unverified_asset = true;
         next.asset_label = identity.label;
         next.asset_short_id = identity.shortId;
@@ -24,6 +38,8 @@ export function labelActivity(rows, config) {
     }
     if (['pftl_uniswap_primary_redeem', 'pftl_uniswap_order_reserve', 'pftl_uniswap_primary_subscribe_v2', 'pftl_uniswap_order_release'].includes(kind) && routes[row.route_id]) {
       next.unit = routes[row.route_id];
+      delete next.unverified_asset;
+      delete next.asset_pending;
       changed = true;
     }
     if (kind === 'offer_create') {

@@ -30,10 +30,15 @@ test('portfolio groups PFUSDC family and bridged series, B23 by configured id', 
   const held = classifyLines([{ asset_id: 'fam', balance: 5 }, { asset_id: 'child', balance: 7, asset_family_id: 'fam' }, { asset_id: 'b23', balance: 3 }, { asset_id: 'x', code: 'B23', balance: 9 }], config);
   assert.equal(held.pfusdc, 12n); assert.equal(held.pfusdcFamily, 5n); assert.equal(held.pfusdcBridged, 7n); assert.equal(held.nav, 3n);
   assert.equal(held.others.length, 1, 'a look-alike B23 code is not counted as B23');
-  const foreign = classifyLines([{ asset_id: 'de'.repeat(48), code: 'PFUSDC', balance: 4 }], null);
-  assert.equal(foreign.pfusdc, null);
-  assert.equal(foreign.others.length, 1);
-  assert.equal(foreign.others[0].unverified, true);
+  const foreignPending = classifyLines([{ asset_id: 'de'.repeat(48), code: 'PFUSDC', balance: 4 }], null);
+  assert.equal(foreignPending.pfusdc, null);
+  assert.equal(foreignPending.others.length, 1);
+  assert.equal(foreignPending.others[0].unverified, false);
+  assert.equal(foreignPending.others[0].registryPending, true);
+  const foreignAnswered = classifyLines([{ asset_id: 'de'.repeat(48), code: 'PFUSDC', balance: 4 }], []);
+  assert.equal(foreignAnswered.pfusdc, null);
+  assert.equal(foreignAnswered.others.length, 1);
+  assert.equal(foreignAnswered.others[0].unverified, true);
   const noConfigKnown = classifyLines([
     { asset_id: PFUSDC_ASSET_ID, code: 'PFUSDC', balance: 4 },
     { asset_id: PFUSDC_SOLANA_SERIES_ID, code: 'PFUSDC', balance: 6 },

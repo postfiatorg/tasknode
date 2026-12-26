@@ -6,8 +6,7 @@ import { ActivityRows, useActivity } from './Activity.jsx';
 import FastPayPanel from './FastPayPanel.jsx';
 import { Amount, AssetAvatar, Card, CardHead, CopyButton, Details, Empty, Notice, Skeleton, Spinner } from './ui.jsx';
 import { amount, amountParts, usd } from './format.js';
-import { classifyLines } from './portfolio.js';
-import { heldNavValues } from './gallery/model.js';
+import { summarizePortfolio } from './portfolio.js';
 import { bridgeJson } from './bridge/bridge-relay.js';
 import { isL1UnsupportedMethodError } from './lib/rpc-client.js';
 
@@ -43,7 +42,7 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  const activity = useActivity(client, 5);
+  const activity = useActivity(client, 5, gallery?.coins ?? null);
   const reloadActivity = activity.reload;
   const lastActivityBalance = useRef(null);
   const refresh = useCallback(({ silent = false, skipIfInFlight = false } = {}) => {
@@ -239,13 +238,9 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
   if (!client.unlocked) return <p>Unlock your L1 wallet to see balances.</p>;
   const lines = Array.isArray(balances?.assets) ? balances.assets : balances?.assets?.lines || [];
   const coins = gallery.coins;
-  const held = classifyLines(lines, coins);
-  const navHoldings = coins ? heldNavValues(lines, coins) : null;
-  const pfusdcValue = coins ? held.pfusdc ?? 0n : null;
-  const total = balances && coins && navHoldings && navHoldings.filter(item => !item.coin.retired).every(item => item.value !== null) ? (pfusdcValue ?? 0n) + navHoldings.filter(item => !item.coin.retired).reduce((sum, item) => sum + item.value, 0n) : null;
+  const { held, navHoldings, pfusdcValue, total, others, registryAnswered, pendingPrices, othersSummary } = summarizePortfolio(lines, coins, { balancesLoaded: Boolean(balances) });
   const [whole, fraction] = amountParts(total ?? 0n, { min: 2, max: 2 });
   const loading = !balances && !error;
-  const others = held.others.filter(item => item.balance > 0n && !gallery.coins?.some(coin => coin.asset_id === item.id));
   return <div className="l1-view l1-home">
     <div className="l1-stack">
       <Card className="l1-portfolio">
@@ -277,16 +272,17 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
         <details className="l1-holdings">
           <summary>
             <strong>PFUSDC &amp; NAVCoins</strong>
-            <span>{total === null ? (loading || gallery.loading ? 'Loading…' : 'Value unavailable') : <>${whole}{fraction}</>}</span>
+            <span>{total === null ? (loading || gallery.loading ? 'Loading…' : !registryAnswered ? 'Price not available right now' : 'Value unavailable') : <>${whole}{fraction}</>}</span>
+            {pendingPrices && total !== null && <span>Price not available right now</span>}
             {navHoldings?.some(item => item.balance > 0n && item.coin.freshness?.stale) && <span>Includes stale NAV readings</span>}
           </summary>
           <p className="l1-total-note">Excludes PFT, unlisted assets and retired holdings. PFUSDC counts as 1 USDC. Active NAVCoins use their latest finalized NAV.</p>
           <div className="l1-assets" aria-label="Balances">
-            <AssetRow kind="pfusdc" code="PFUSDC" name="USDC on Post Fiat" sub="1:1" atoms={held.pfusdc} loading={loading} value={coins ? (pfusdcValue ?? 0n) : undefined} />
+            <AssetRow kind="pfusdc" code="PFUSDC" name="USDC on Post Fiat" sub="1:1" atoms={held.pfusdc} loading={loading} value={pfusdcValue ?? undefined} />
             {navHoldings?.filter(item => item.balance > 0n).map(item => <AssetRow key={item.coin.asset_id} kind="nav" slug={item.coin.slug} href={`#l1-wallet/navcoins/${item.coin.slug}`} code={item.coin.name} name="NAVCoin" sub={item.coin.retired ? 'Retired · historical NAV excluded' : item.coin.latest ? `NAV $${amount(item.coin.latest.nav_per_unit)}` : 'NAV unavailable'} atoms={item.balance} value={item.value} loading={loading} note={item.coin.freshness?.stale ? 'Stale NAV reading' : undefined} />)}
           </div>
-          {others.length > 0 && <div className="l1-asset-more"><Details open summary={`Unverified coins (${others.length})`}>
-            {others.map(item => <div key={item.id || item.label} className="l1-row" style={{ justifyContent: 'space-between' }}><span><span>{item.label}</span>{item.shortId && <> <span className="l1-mono l1-muted l1-small" title={item.id}>{item.shortId}</span></>} <span className="l1-muted l1-small">· Unverified coin</span></span><Amount atoms={item.balance} precision={item.precision} /></div>)}
+          {others.length > 0 && <div className="l1-asset-more"><Details open summary={othersSummary}>
+            {others.map(item => <div key={item.id || item.label} className="l1-row" style={{ justifyContent: 'space-between' }}><span><span>{item.label}</span>{item.shortId && <> <span className="l1-mono l1-muted l1-small" title={item.id}>{item.shortId}</span></>} <span className="l1-muted l1-small">· {item.statusLabel}</span></span><Amount atoms={item.balance} precision={item.precision} /></div>)}
           </Details></div>}
         </details>
         <div className="l1-row">

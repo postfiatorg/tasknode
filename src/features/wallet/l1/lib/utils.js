@@ -84,7 +84,7 @@ export function shortenAssetId(assetId) {
 }
 
 export {
-  CHAIN_ID, GENESIS_HASH, PFUSDC_ASSET_ID, PFUSDC_SOLANA_SERIES_ID,
+  CHAIN_ID, GENESIS_HASH, PFUSDC_ASSET_ID, PFUSDC_IDS_BY_CHAIN, PFUSDC_SOLANA_SERIES_ID, pinnedPfusdcIds,
 } from '../../../../../shared/l1-domain.js';
 export const LEGACY_CHAIN_IDS = Object.freeze(['postfiat-wan-devnet', 'postfiat-wan-devnet-2']);
 export const PROTOCOL_VERSION = 1;

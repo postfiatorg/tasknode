@@ -123,7 +123,8 @@ export function projectHistory({ blocks, archives, receipts }, address, limit = 
         accepted: conflicts.has(txId) ? null : receipt?.accepted ?? null,
         receipt_code: conflicts.has(txId) ? 'conflicting_receipts' : receipt?.code };
       if (op.asset_id && !verifiedUnit && (kind === 'issued_payment' || kind === 'issued_payment_v2')) {
-        row.unverified_asset = true;
+        if (assetIdentity.registryPending) row.asset_pending = true;
+        else row.unverified_asset = true;
         row.asset_label = assetIdentity.label;
         row.asset_short_id = assetIdentity.shortId;
       }

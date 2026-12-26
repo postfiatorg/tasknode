@@ -3,7 +3,7 @@ import { ArrowDownToLine, ArrowUpRight, CircleCheck, TriangleAlert, Zap } from '
 import { pftInputAtoms } from './lib/tx-builder.js';
 import { OWNED_DEPOSIT_DEFAULT_FEE_ATOMS, estimateFastPayFeeAtoms } from './lib/fastpay.js';
 import { isValidAddress } from './lib/utils.js';
-import { identifyAsset } from './lib/asset-identity.js';
+import { selectSendablePfusdcLines } from './lib/asset-identity.js';
 import { rpcResult } from './lib/rpc-client.js';
 import { Amount, Badge, Card, CardHead, Details, Empty, IdChip, Mono, Notice, Spinner } from './ui.jsx';
 
@@ -56,8 +56,7 @@ export default function Send({ client, gallery = null }) {
     setFastpayAvailable(BigInt(value.fastpayAtoms ?? 0n));
     const held = Array.isArray(value.assets) ? value.assets : value.assets?.assets || value.assets?.lines || [];
     // Identify issued assets by id or chain-reported asset_family_id, never by ticker.
-    setLines(held.filter(item => identifyAsset(item, gallery?.coins).kind === 'pfusdc' && /^[0-9a-f]{96}$/.test(item.asset_id || '') && /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.issuer || '') && BigInt(item.balance ?? 0) > 0n && item.frozen !== true)
-      .sort((x, y) => Number(Boolean(y.asset_family_id)) - Number(Boolean(x.asset_family_id))));
+    setLines(selectSendablePfusdcLines(held, gallery?.coins));
   }
 
   useEffect(() => {
