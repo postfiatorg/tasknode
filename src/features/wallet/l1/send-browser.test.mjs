@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { WebSocketServer } from 'ws';
 import { registerL1Gateway } from '../../../../server/l1/gateway.js';
 import { findCustodyMaterial } from './lib/custody-boundary.js';
-import { CHAIN_ID, GENESIS_HASH } from './lib/utils.js';
+import { CHAIN_ID, GENESIS_HASH, PFUSDC_ASSET_ID } from './lib/utils.js';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || '/home/postfiat/repos/postfiatl1v2-fastswap/wallet-web/node_modules/playwright/index.mjs');
 const recipient='pf'+'2'.repeat(64), txId='synthetic-accepted-transfer';let sent=false, sender, lastQuote, submitCount=0;
 const stub=new WebSocketServer({port:0,host:'127.0.0.1'});await once(stub,'listening');
@@ -14,7 +14,7 @@ stub.on('connection',ws=>ws.on('message',b=>{
  const request=JSON.parse(b);assert.deepEqual(findCustodyMaterial(request.params),[]);
  const {method,params}=request;let result={};
  if(method==='account') result={account:{root_authority:{epoch:1},balance:params.address===recipient?(sent?'3000000':'2000000'):(sent?'8999999':'10000000'),sequence:sent?1:0}};
- if(method==='account_lines') result={lines:[{asset_id:'synthetic-pfusdc',asset_code:'PFUSDC',balance:'5000000'}]};
+ if(method==='account_lines') result={lines:[{asset_id:PFUSDC_ASSET_ID,asset_code:'PFUSDC',balance:'5000000'}]};
  if(method==='wallet_subscribe') result={subscription_id:'fixture-subscription'};
  if(method==='transfer_fee_quote'){
   sender=params.from;lastQuote={chain_id:CHAIN_ID,genesis_hash:GENESIS_HASH,protocol_version:1,...params,sequence:1,sequence_source:'ledger',sender_balance:10000000,sender_sequence:0,mempool_pending_for_sender:0,recipient_exists:true,will_create_recipient_account:false,base_transfer_fee:1,state_expansion_fee:0,minimum_fee:1,account_reserve:1,transfer_account_creation_fee:0,transfer_fee_byte_quantum:1024,transfer_fee_per_quantum:0,transfer_weight_bytes:1,sender_balance_after_amount_and_fee:8999999,sender_meets_reserve_after_transfer:true,recipient_balance_after_amount:3000000,recipient_meets_reserve_after_transfer:true};result=lastQuote;

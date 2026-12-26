@@ -1,0 +1,143 @@
+// Identify issued assets by asset_id or chain-reported asset_family_id for a known family,
+// never by creator-chosen ticker, name, or display_name.
+import { CHAIN_ID, PFUSDC_ASSET_ID, PFUSDC_SOLANA_SERIES_ID } from '../../../../../shared/l1-domain.js';
+import { SOLANA_TESTNET } from '../../../../../shared/solana-testnet.js';
+import { shortId } from '../format.js';
+
+function nonEmpty(value) {
+  return typeof value === 'string' && value.length > 0 ? value : '';
+}
+
+function sanitizeTicker(value) {
+  const cleaned = Array.from(String(value ?? ''))
+    .filter(ch => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join('')
+    .trim()
+    .slice(0, 32);
+  return cleaned;
+}
+
+function normalizeRegistry(registry) {
+  if (Array.isArray(registry)) return registry.filter(Boolean);
+  if (registry && typeof registry === 'object') {
+    return [registry, ...(Array.isArray(registry.retired_assets) ? registry.retired_assets : [])].filter(Boolean);
+  }
+  return [];
+}
+
+export function knownAssetIds(registry = null) {
+  const coins = normalizeRegistry(registry);
+  const navById = new Map();
+  const pfusdcFamilyIds = new Set();
+  const pfusdcSeriesIds = new Set();
+
+  if (nonEmpty(PFUSDC_ASSET_ID)) pfusdcFamilyIds.add(PFUSDC_ASSET_ID);
+  if (nonEmpty(PFUSDC_SOLANA_SERIES_ID)) pfusdcSeriesIds.add(PFUSDC_SOLANA_SERIES_ID);
+  if (CHAIN_ID === 'postfiat-testnet-1' && nonEmpty(SOLANA_TESTNET.series)) {
+    pfusdcSeriesIds.add(SOLANA_TESTNET.series);
+  }
+
+  for (const coin of coins) {
+    const navId = nonEmpty(coin.nav_asset_id || coin.asset_id);
+    if (navId) navById.set(navId, coin);
+    if (nonEmpty(coin.pfusdc_asset_id)) pfusdcFamilyIds.add(coin.pfusdc_asset_id);
+    if (nonEmpty(coin.market_quote_asset_id)) pfusdcSeriesIds.add(coin.market_quote_asset_id);
+    for (const sourceId of coin.pfusdc_source_asset_ids || []) {
+      if (nonEmpty(sourceId)) pfusdcSeriesIds.add(sourceId);
+    }
+  }
+  return { navById, pfusdcFamilyIds, pfusdcSeriesIds };
+}
+
+export function identifyAsset(asset, registry = null) {
+  const id = typeof asset === 'string'
+    ? nonEmpty(asset)
+    : nonEmpty(asset?.asset_id ?? asset?.id);
+  const familyId = typeof asset === 'object' && asset
+    ? nonEmpty(asset.asset_family_id)
+    : '';
+  const ticker = typeof asset === 'object' && asset
+    ? sanitizeTicker(asset.code ?? asset.asset_code ?? asset.currency)
+    : '';
+  const short = id ? shortId(id) : '';
+  const { navById, pfusdcFamilyIds, pfusdcSeriesIds } = knownAssetIds(registry);
+
+  if (id && navById.has(id)) {
+    const coin = navById.get(id);
+    const symbol = coin.symbol || coin.name || 'NAVCoin';
+    return {
+      verified: true,
+      kind: 'nav',
+      id,
+      shortId: short,
+      ticker: ticker || null,
+      label: coin.name || symbol,
+      subtitle: 'NAVCoin',
+      symbol,
+      name: coin.name || symbol,
+      slug: coin.slug || null,
+      retired: coin.retired === true,
+      coin,
+      isFamily: false,
+      isBridged: false,
+    };
+  }
+
+  if (id && pfusdcFamilyIds.has(id)) {
+    return {
+      verified: true,
+      kind: 'pfusdc',
+      id,
+      shortId: short,
+      ticker: ticker || null,
+      label: 'PFUSDC',
+      subtitle: 'USDC on Post Fiat',
+      symbol: 'PFUSDC',
+      name: 'USDC on Post Fiat',
+      slug: 'pfusdc',
+      retired: false,
+      coin: null,
+      isFamily: true,
+      isBridged: false,
+    };
+  }
+
+  if (id && (pfusdcSeriesIds.has(id) || (familyId && pfusdcFamilyIds.has(familyId)))) {
+    return {
+      verified: true,
+      kind: 'pfusdc',
+      id,
+      shortId: short,
+      ticker: ticker || null,
+      label: 'PFUSDC',
+      subtitle: 'USDC on Post Fiat',
+      symbol: 'PFUSDC',
+      name: 'USDC on Post Fiat',
+      slug: 'pfusdc',
+      retired: false,
+      coin: null,
+      isFamily: false,
+      isBridged: true,
+    };
+  }
+
+  return {
+    verified: false,
+    kind: 'unverified',
+    id: id || null,
+    shortId: short,
+    ticker: ticker || null,
+    label: ticker || 'Asset',
+    subtitle: 'Unverified coin',
+    symbol: null,
+    name: null,
+    slug: null,
+    retired: false,
+    coin: null,
+    isFamily: false,
+    isBridged: false,
+  };
+}

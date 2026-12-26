@@ -3,12 +3,13 @@ import { ArrowDownToLine, ArrowUpRight, CircleCheck, TriangleAlert, Zap } from '
 import { pftInputAtoms } from './lib/tx-builder.js';
 import { OWNED_DEPOSIT_DEFAULT_FEE_ATOMS, estimateFastPayFeeAtoms } from './lib/fastpay.js';
 import { isValidAddress } from './lib/utils.js';
+import { identifyAsset } from './lib/asset-identity.js';
 import { rpcResult } from './lib/rpc-client.js';
 import { Amount, Badge, Card, CardHead, Details, Empty, IdChip, Mono, Notice, Spinner } from './ui.jsx';
 
 const ESTIMATED_FASTPAY_FEE = estimateFastPayFeeAtoms({ inputs: 1, outputs: 2 });
 
-export default function Send({ client }) {
+export default function Send({ client, gallery = null }) {
   const [to, setTo] = useState(''); const [amount, setAmount] = useState('');
   const [memoHex, setMemoHex] = useState('');
   const [review, setReview] = useState(null); const [busy, setBusy] = useState(false);
@@ -54,8 +55,8 @@ export default function Send({ client }) {
     setAvailable((value.pft?.account || value.pft)?.balance ?? null);
     setFastpayAvailable(BigInt(value.fastpayAtoms ?? 0n));
     const held = Array.isArray(value.assets) ? value.assets : value.assets?.assets || value.assets?.lines || [];
-    // Bridged PFUSDC is held as a series line (it names its family) and is listed first.
-    setLines(held.filter(item => (item.code || item.asset_code) === 'PFUSDC' && /^[0-9a-f]{96}$/.test(item.asset_id || '') && /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.issuer || '') && BigInt(item.balance ?? 0) > 0n && item.frozen !== true)
+    // Identify issued assets by id or chain-reported asset_family_id, never by ticker.
+    setLines(held.filter(item => identifyAsset(item, gallery?.coins).kind === 'pfusdc' && /^[0-9a-f]{96}$/.test(item.asset_id || '') && /^pf(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.issuer || '') && BigInt(item.balance ?? 0) > 0n && item.frozen !== true)
       .sort((x, y) => Number(Boolean(y.asset_family_id)) - Number(Boolean(x.asset_family_id))));
   }
 
@@ -68,7 +69,7 @@ export default function Send({ client }) {
     void load();
     return () => { active = false; clearTimeout(timer); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, result, payments]);
+  }, [client, gallery?.coins, result, payments]);
 
   let parsedAtoms = 0n;
   try { if (amount.trim()) parsedAtoms = BigInt(pftInputAtoms(amount.trim())); } catch { parsedAtoms = 0n; }

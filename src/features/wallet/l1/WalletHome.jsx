@@ -13,10 +13,10 @@ import { isL1UnsupportedMethodError } from './lib/rpc-client.js';
 
 const FASTPAY_POLL_INTERVAL_MS = 12_000;
 
-function AssetRow({ code, name, sub, atoms, value, note, loading, href }) {
+function AssetRow({ kind, slug, code, name, sub, atoms, value, note, loading, href }) {
   const Row = href ? 'a' : 'div';
   return <Row className={`l1-asset${href ? ' is-link' : ''}`} href={href} aria-label={href ? `Open ${code} profile` : undefined}>
-    <AssetAvatar code={code} />
+    <AssetAvatar kind={kind} slug={slug} code={code} />
     <div className="l1-asset-name"><span>{code}</span><small>{name}{sub ? ` · ${sub}` : ''}</small></div>
     <div className="l1-asset-val">
       {loading ? <Skeleton width="84px" height={16} /> : <Amount atoms={atoms ?? 0} />}
@@ -282,11 +282,11 @@ export default function WalletHome({ client, gallery, onNavigate = () => {}, onL
           </summary>
           <p className="l1-total-note">Excludes PFT, unlisted assets and retired holdings. PFUSDC counts as 1 USDC. Active NAVCoins use their latest finalized NAV.</p>
           <div className="l1-assets" aria-label="Balances">
-            <AssetRow code="PFUSDC" name="USDC on Post Fiat" sub="1:1" atoms={held.pfusdc} loading={loading} value={coins ? (pfusdcValue ?? 0n) : undefined} />
-            {navHoldings?.filter(item => item.balance > 0n).map(item => <AssetRow key={item.coin.asset_id} href={`#l1-wallet/navcoins/${item.coin.slug}`} code={item.coin.name} name="NAVCoin" sub={item.coin.retired ? 'Retired · historical NAV excluded' : item.coin.latest ? `NAV $${amount(item.coin.latest.nav_per_unit)}` : 'NAV unavailable'} atoms={item.balance} value={item.value} loading={loading} note={item.coin.freshness?.stale ? 'Stale NAV reading' : undefined} />)}
+            <AssetRow kind="pfusdc" code="PFUSDC" name="USDC on Post Fiat" sub="1:1" atoms={held.pfusdc} loading={loading} value={coins ? (pfusdcValue ?? 0n) : undefined} />
+            {navHoldings?.filter(item => item.balance > 0n).map(item => <AssetRow key={item.coin.asset_id} kind="nav" slug={item.coin.slug} href={`#l1-wallet/navcoins/${item.coin.slug}`} code={item.coin.name} name="NAVCoin" sub={item.coin.retired ? 'Retired · historical NAV excluded' : item.coin.latest ? `NAV $${amount(item.coin.latest.nav_per_unit)}` : 'NAV unavailable'} atoms={item.balance} value={item.value} loading={loading} note={item.coin.freshness?.stale ? 'Stale NAV reading' : undefined} />)}
           </div>
-          {others.length > 0 && <div className="l1-asset-more"><Details summary={`Other assets (${others.length})`}>
-            {others.map(item => <div key={item.id} className="l1-row" style={{ justifyContent: 'space-between' }}><span>{item.code || 'Asset'} <span className="l1-muted l1-small">{item.id?.slice(0, 10)}…</span></span><Amount atoms={item.balance} precision={item.precision} /></div>)}
+          {others.length > 0 && <div className="l1-asset-more"><Details open summary={`Unverified coins (${others.length})`}>
+            {others.map(item => <div key={item.id || item.label} className="l1-row" style={{ justifyContent: 'space-between' }}><span><span>{item.label}</span>{item.shortId && <> <span className="l1-mono l1-muted l1-small" title={item.id}>{item.shortId}</span></>} <span className="l1-muted l1-small">· Unverified coin</span></span><Amount atoms={item.balance} precision={item.precision} /></div>)}
           </Details></div>}
         </details>
         <div className="l1-row">

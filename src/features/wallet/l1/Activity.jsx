@@ -15,7 +15,7 @@ export function titleFor(row, incoming) {
   const kind = String(row.kind || row.transaction_kind || 'transaction');
   if (['transfer', 'transparent_transfer', 'payment', 'payment_v2'].includes(kind)) return incoming ? 'Received PFT' : 'Sent PFT';
   if (TITLES[kind]) return `${TITLES[kind]}${row.unit ? ` · ${row.unit}` : ''}`;
-  if (kind === 'issued_payment') return incoming ? 'Asset deposit received' : 'Asset sent';
+  if (kind === 'issued_payment' || kind === 'issued_payment_v2') return incoming ? 'Asset deposit received' : 'Asset sent';
   if (kind === 'solana_deposit') return 'Deposit from Solana';
   if (kind === 'vault_bridge_burn_to_redeem') return `Withdrawal to ${row.withdraw_chain || 'another chain'}`;
   if (kind.startsWith('vault_bridge')) return 'Bridge deposit';
@@ -75,13 +75,14 @@ export function ActivityRows({ rows, address }) {
       <div className="l1-tx-main">
         <b>{titleFor(row, incoming)}</b>
         <div className="l1-tx-meta">
+          {row.unverified_asset && <span>{row.asset_label || 'Asset'}{row.asset_short_id ? <> <span className="l1-mono">{row.asset_short_id}</span></> : ''} · Unverified coin</span>}
           {counterparty && <span>{incoming ? 'From' : 'To'} <Mono value={counterparty} /></span>}
           {row.tx_id && <span className="l1-row" style={{ gap: 2 }}><Mono value={row.tx_id} /><CopyButton value={row.tx_id} label="transaction id" /></span>}
         </div>
         {rejected && <span className="l1-small" style={{ color: 'var(--l1-danger)' }}>Rejected: {row.reject_reason || row.code || 'execution rejected'}</span>}
       </div>
       <div className="l1-tx-side">
-        {row.amount != null ? <span className={incoming ? 'is-in' : ''}>{incoming ? '+' : isTransfer || withdrawal ? '−' : ''}<Amount atoms={row.amount} unit={isTransfer ? 'PFT' : row.unit} /></span> : <span />}
+        {row.amount != null ? <span className={incoming ? 'is-in' : ''}>{incoming ? '+' : isTransfer || withdrawal ? '−' : ''}<Amount atoms={row.amount} unit={isTransfer ? 'PFT' : row.unverified_asset ? undefined : row.unit} /></span> : <span />}
         {row.accepted === true ? <Badge tone="success">Accepted</Badge> : rejected ? <Badge tone="danger">Rejected</Badge> : <Badge>Receipt unverified</Badge>}
       </div>
     </article>;
