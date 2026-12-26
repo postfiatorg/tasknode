@@ -69,6 +69,8 @@ paths = [
   "scripts/profile-daily-airdrop-feedback-smoke.mjs",
   "scripts/profile-daily-airdrop-issuance-smoke.mjs",
   "scripts/profile-daily-airdrop-issue.mjs",
+  "scripts/profile-daily-airdrop-nights-postgres-smoke.mjs",
+  "scripts/profile-daily-airdrop-nights-render-smoke.mjs",
   "scripts/profile-daily-airdrop-packet-smoke.mjs",
   "scripts/profile-daily-airdrop-reconcile-smoke.mjs",
   "scripts/profile-daily-airdrop-reconcile.mjs",
@@ -206,4 +208,12 @@ kind = "test"
 
 [[verification]]
 path = "scripts/profile-daily-airdrop-issuance-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/profile-daily-airdrop-nights-postgres-smoke.mjs"
+kind = "test"
+
+[[verification]]
+path = "scripts/profile-daily-airdrop-nights-render-smoke.mjs"
 kind = "test"

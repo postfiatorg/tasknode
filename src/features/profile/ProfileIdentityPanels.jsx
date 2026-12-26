@@ -622,7 +622,7 @@ export function PrivateProfile({
     requestJson("/api/profile/daily-airdrop").then((result) => {
       if (cancelled) return;
       if (result.ok) {
-        setAirdropState({ loading: false, error: "", latest: result.body?.latest || null, alignment: result.body?.alignment || null });
+        setAirdropState({ loading: false, error: "", latest: result.body?.latest || null, alignment: result.body?.alignment || null, nights: result.body?.nights });
         return;
       }
       setAirdropState({
@@ -686,8 +686,10 @@ export function PrivateProfile({
           <ValidatorProfileBanner session={session} />
           <TodaysBriefing
             airdrop={airdropState.latest}
+            alignment={airdropState.alignment}
             error={airdropState.error}
             loading={airdropState.loading}
+            nights={airdropState.nights}
             pftlExplorerUrl={pftlExplorerUrl}
           />
         </div>

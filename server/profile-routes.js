@@ -8,6 +8,7 @@ import { loadPrompt } from "./prompt-registry.js";
 import { runPublicProfileSnapshot } from "./profile-public-snapshot.js";
 import {
   getLatestDailyAirdropRun,
+  listDailyAirdropNights,
   getProfileRewardHistory,
 } from "./repositories/profile-daily-airdrop.js";
 import { countProfileNfts, failStaleGeneratingProfileNfts, getProfileNftFaceChoice, listProfileNfts, setSelectedProfileNft } from "./repositories/profile-nfts.js";
@@ -486,14 +487,17 @@ export async function handleProfileRoute({ getState, json, readJson, req, res, s
       });
       return true;
     }
-    const [latest, alignment] = await Promise.all([
+    const [latest, alignment, nights] = await Promise.all([
       getLatestDailyAirdropRun({ accountId: session.accountId }),
       getAccountAlignment({ accountId: session.accountId }),
+      // null tells the panel that the list could not be read; the latest run still shows.
+      listDailyAirdropNights({ accountId: session.accountId }).catch(() => null),
     ]);
     json(res, 200, {
       ok: true,
       latest,
       alignment,
+      nights,
     });
     return true;
   }
