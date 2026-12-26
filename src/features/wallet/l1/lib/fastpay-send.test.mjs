@@ -22,7 +22,7 @@ function elements(node) {
   return [node, ...elements(node.props.children)];
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
-test('Send shows Final (certified), stalled recovery and Spendable only after verified apply', async t => {
+test('Send never calls a payment final before it is in a block', async t => {
   t.after(unmount);
   const txId = 'ab'.repeat(48);
   let complete, sends = 0, retries = 0;
@@ -44,15 +44,16 @@ test('Send shows Final (certified), stalled recovery and Spendable only after ve
   screen().find(el => el.type === 'form').props.onSubmit({ preventDefault() {} });
   await settle();
   await screen().find(el => el.type === 'button' && el.props.children?.[0] === 'Confirm and send ').props.onClick();
-  assert.equal(heading(), 'Final (certified)');
+  assert.equal(heading(), 'Sent');
+  assert.doesNotMatch(screen().flatMap(el => el.props.children).filter(child => typeof child === 'string').join(' '), /\bfinal\b/i);
   complete({ txId, status: 'stalled' });
   await settle();
-  assert.equal(heading(), 'Stalled apply recovery');
+  assert.equal(heading(), 'Delivery not confirmed');
   unmount();
   screen(); await settle();
-  assert.equal(heading(), 'Stalled apply recovery');
-  await screen().find(el => el.type === 'button' && el.props.children === 'Retry apply').props.onClick();
-  assert.equal(heading(), 'Spendable');
+  assert.equal(heading(), 'Delivery not confirmed');
+  await screen().find(el => el.type === 'button' && el.props.children === 'Deliver again').props.onClick();
+  assert.equal(heading(), 'Sent');
   assert.equal(sends, 1);
   assert.equal(retries, 1);
 });
