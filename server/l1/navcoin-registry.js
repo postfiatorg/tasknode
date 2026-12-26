@@ -77,9 +77,5 @@ export async function getNavcoinRegistry(env = process.env) {
   if (age < FRESH_MS) return cached.coins;
   if (!pending) pending = build(env).then(coins => { cached = { coins, at: Date.now() }; return coins; }).finally(() => { pending = null; });
   if (age < USABLE_MS) { pending.catch(() => {}); return cached.coins; }
-  try { return await pending; }
-  catch (error) {
-    if (cached) return cached.coins;
-    throw error;
-  }
+  return pending;
 }

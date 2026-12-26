@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { lastGoodRegistry, loadRegistry, readCoin, sortByTvl } from "./model.js";
-
-async function hydrateRegistry(current, registry) {
-  const coins = await Promise.all(registry.map(async coin => {
-    try { return await readCoin(current, coin); }
-    catch (error) { return { ...coin, errors: [error.message], history: [], latest: null }; }
-  }));
-  return sortByTvl(coins);
-}
+import { loadRegistry, readCoin, sortByTvl } from "./model.js";
 
 export function useGallery(client) {
   const [state, setState] = useState({ coins: null, error: "", loading: true });
@@ -18,33 +10,22 @@ export function useGallery(client) {
     let active = true, timer;
     if (!unlocked || !address) return undefined;
     const current = clientRef.current;
-    const cached = lastGoodRegistry();
-    if (cached) {
-      void hydrateRegistry(current, cached).then(coins => {
-        if (active) setState(previous => (
-          previous.address === address && previous.accountId === accountId && Array.isArray(previous.coins)
-            ? previous
-            : { ...previous, coins, address, accountId }
-        ));
-      });
-    }
     async function update() {
       try {
         const registry = await loadRegistry();
-        const coins = await hydrateRegistry(current, registry);
-        if (active) setState({ coins, error: "", loading: false, readAt: Date.now(), address, accountId });
+        const coins = await Promise.all(registry.map(async coin => {
+          try { return await readCoin(current, coin); }
+          catch (error) { return { ...coin, errors: [error.message], history: [], latest: null }; }
+        }));
+        if (active) setState({ coins: sortByTvl(coins), error: "", loading: false, readAt: Date.now(), address, accountId });
       } catch (error) {
-        // A transient discovery failure must not unmount an in-flight review or mark
-        // known NAVCoins unverified. Reuse the last good registry when available.
-        const fallback = lastGoodRegistry();
-        const fallbackCoins = fallback ? await hydrateRegistry(current, fallback) : null;
-        if (active) setState(previous => {
-          const keepPrevious = previous.address === address && previous.accountId === accountId && Array.isArray(previous.coins);
-          return {
-            ...(keepPrevious ? previous : { coins: fallbackCoins }),
-            error: error.message, loading: false, address, accountId,
-          };
-        });
+        // A transient discovery failure must not unmount an in-flight review.
+        // Keep only this wallet's last successful list. Every transaction still
+        // performs its own fresh chain reads and preflight before signing.
+        if (active) setState(previous => ({
+          ...(previous.address === address && previous.accountId === accountId ? previous : { coins: null }),
+          error: error.message, loading: false, address, accountId,
+        }));
       } finally { if (active) timer = setTimeout(update, 15000); }
     }
     setState(previous => ({ ...previous, loading: true }));

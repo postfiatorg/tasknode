@@ -13,13 +13,7 @@ import {
 import { SOLANA_TESTNET } from '../../../../../shared/solana-testnet.js';
 import { identifyAsset, selectSendablePfusdcLines } from './asset-identity.js';
 import { classifyLines, summarizePortfolio } from '../portfolio.js';
-import {
-  clearLastGoodRegistry,
-  heldNavValues,
-  lastGoodRegistry,
-  loadRegistry,
-  loadRegistryWithFallback,
-} from '../gallery/model.js';
+import { heldNavValues, loadRegistry } from '../gallery/model.js';
 import { labelActivity } from '../activity-model.js';
 import { projectHistory } from '../../../../../server/l1/history.js';
 import { discoverRegistry } from '../../../../../server/l1/navcoin-registry.js';
@@ -396,7 +390,7 @@ test('per-chain pinned pfUSDC ids cover family and all three testnet Solana seri
   assert.ok(history.rows.every(row => row.unit === 'PFUSDC' && !row.unverified_asset));
 });
 
-test('offline or slow registry never calls real NAVCoins Unverified coin, reuses last good registry, and never values unknown ids', async () => {
+test('offline or slow registry never calls real NAVCoins Unverified coin and never values unknown ids', async () => {
   const coins = liveRegistry();
   const b24 = coins.find(c => c.slug === 'b24');
   const bmnrc = coins.find(c => c.slug === 'bmnrc');
@@ -422,36 +416,19 @@ test('offline or slow registry never calls real NAVCoins Unverified coin, reuses
   const foreignOnlyPending = summarizePortfolio([lines[3]], null);
   assert.equal(foreignOnlyPending.total, null);
 
-  // State 2: last good registry is saved on success and reused when registry goes offline.
-  const store = new Map();
-  const storage = {
-    getItem: k => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => { store.set(k, String(v)); },
-    removeItem: k => { store.delete(k); },
-  };
-  clearLastGoodRegistry(storage);
-  assert.equal(lastGoodRegistry(storage), null);
-
-  const loaded = await loadRegistry(async () => Response.json({ coins }), { storage });
-  assert.equal(loaded.length, coins.length);
-  assert.equal(lastGoodRegistry(storage).length, coins.length);
-
-  // Simulate page reload (in-memory cleared) while registry endpoint is offline -> storage cache still serves last good registry.
-  clearLastGoodRegistry(null);
-  const recovered = await loadRegistryWithFallback(async () => { throw new Error('offline'); }, { storage });
-  assert.equal(recovered.length, coins.length);
-
-  const withCached = summarizePortfolio(lines, recovered);
-  assert.equal(withCached.registryAnswered, true);
-  assert.equal(withCached.navHoldings.find(h => h.coin.slug === 'b24').balance, 10_000_000n);
-  assert.equal(withCached.navHoldings.find(h => h.coin.slug === 'bmnrc').balance, 5_000_000n);
-  assert.equal(withCached.others.length, 1);
-  assert.equal(withCached.others[0].id, foreignId);
-  assert.equal(withCached.others[0].unverified, true);
-  assert.equal(withCached.others[0].statusLabel, 'Unverified coin');
-  assert.equal(withCached.total, 25_000_000n + 10_000_000n + 15_000_000n);
-
-  clearLastGoodRegistry(storage);
+  // State 2: once the registry answers, real NAVCoins are valued and only the unknown id is unverified.
+  // An offline registry throws; no earlier list is taken from browser storage.
+  await assert.rejects(loadRegistry(async () => { throw new Error('offline'); }));
+  const answered = await loadRegistry(async () => Response.json({ coins }));
+  const withAnswer = summarizePortfolio(lines, answered);
+  assert.equal(withAnswer.registryAnswered, true);
+  assert.equal(withAnswer.navHoldings.find(h => h.coin.slug === 'b24').balance, 10_000_000n);
+  assert.equal(withAnswer.navHoldings.find(h => h.coin.slug === 'bmnrc').balance, 5_000_000n);
+  assert.equal(withAnswer.others.length, 1);
+  assert.equal(withAnswer.others[0].id, foreignId);
+  assert.equal(withAnswer.others[0].unverified, true);
+  assert.equal(withAnswer.others[0].statusLabel, 'Unverified coin');
+  assert.equal(withAnswer.total, 25_000_000n + 10_000_000n + 15_000_000n);
 });
 
 test('activity keeps server labels offline and clears stale unverified flags once asset id is known', async () => {

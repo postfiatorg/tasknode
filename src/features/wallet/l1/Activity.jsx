@@ -1,5 +1,5 @@
 import { bridgeWallet, watchWallet } from './bridge/wallet-refresh.js';
-import { lastGoodRegistry, loadRegistry } from './gallery/model.js';
+import { loadRegistry } from './gallery/model.js';
 import { activityPage, labelActivity } from './activity-model.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, CircleX, History, RefreshCw } from 'lucide-react';
@@ -44,7 +44,7 @@ export function useActivity(client, limit = 100, fallbackCoins = null) {
         result = await response.json();
         if (!response.ok) throw Error(result.error || 'History recovery unavailable');
       }
-      const config = await loadRegistry().catch(() => fallbackRef.current ?? lastGoodRegistry());
+      const config = await loadRegistry().catch(() => fallbackRef.current);
       if (active()) {
         const page = activityPage(result, config);
         setRows(page.rows); setError('');
