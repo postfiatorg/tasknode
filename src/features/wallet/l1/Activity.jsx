@@ -1,7 +1,7 @@
 import { bridgeWallet, watchWallet } from './bridge/wallet-refresh.js';
 import { loadRegistry } from './gallery/model.js';
-import { activityPage } from './activity-model.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { activityPage, labelActivity } from './activity-model.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, CircleX, History, RefreshCw } from 'lucide-react';
 import { rpcResult } from './lib/rpc-client.js';
 import { Amount, Badge, Card, CopyButton, Empty, Mono, Notice, Skeleton, Spinner } from './ui.jsx';
@@ -15,7 +15,7 @@ export function titleFor(row, incoming) {
   const kind = String(row.kind || row.transaction_kind || 'transaction');
   if (['transfer', 'transparent_transfer', 'payment', 'payment_v2'].includes(kind)) return incoming ? 'Received PFT' : 'Sent PFT';
   if (TITLES[kind]) return `${TITLES[kind]}${row.unit ? ` · ${row.unit}` : ''}`;
-  if (kind === 'issued_payment') return incoming ? 'Asset deposit received' : 'Asset sent';
+  if (kind === 'issued_payment' || kind === 'issued_payment_v2') return incoming ? 'Asset deposit received' : 'Asset sent';
   if (kind === 'solana_deposit') return 'Deposit from Solana';
   if (kind === 'vault_bridge_burn_to_redeem') return `Withdrawal to ${row.withdraw_chain || 'another chain'}`;
   if (kind.startsWith('vault_bridge')) return 'Bridge deposit';
@@ -24,11 +24,13 @@ export function titleFor(row, incoming) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function useActivity(client, limit = 100) {
+export function useActivity(client, limit = 100, fallbackCoins = null) {
   const [rows, setRows] = useState(null), [error, setError] = useState(''), [loading, setLoading] = useState(false), [coverage, setCoverage] = useState('');
   const [limited, setLimited] = useState(false);
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision(value => value + 1), []);
+  const fallbackRef = useRef(fallbackCoins);
+  fallbackRef.current = fallbackCoins;
   const address = client.address;
   const unlocked = client.unlocked;
   const load = useCallback(async active => {
@@ -42,7 +44,7 @@ export function useActivity(client, limit = 100) {
         result = await response.json();
         if (!response.ok) throw Error(result.error || 'History recovery unavailable');
       }
-      const config = await loadRegistry().catch(() => null);
+      const config = await loadRegistry().catch(() => fallbackRef.current);
       if (active()) {
         const page = activityPage(result, config);
         setRows(page.rows); setError('');
@@ -57,7 +59,11 @@ export function useActivity(client, limit = 100) {
     void load(() => active);
     return () => { active = false; };
   }, [load, revision, unlocked]);
-  return { rows, error, loading, coverage, limited, reload };
+  const labeledRows = useMemo(
+    () => (rows && fallbackCoins ? labelActivity(rows, fallbackCoins) : rows),
+    [rows, fallbackCoins],
+  );
+  return { rows: labeledRows, error, loading, coverage, limited, reload };
 }
 
 export function ActivityRows({ rows, address }) {
@@ -75,21 +81,23 @@ export function ActivityRows({ rows, address }) {
       <div className="l1-tx-main">
         <b>{titleFor(row, incoming)}</b>
         <div className="l1-tx-meta">
+          {row.unverified_asset && <span>{row.asset_label || 'Asset'}{row.asset_short_id ? <> <span className="l1-mono">{row.asset_short_id}</span></> : ''} · Unverified coin</span>}
+          {!row.unverified_asset && row.asset_pending && <span>{row.asset_label || 'Asset'}{row.asset_short_id ? <> <span className="l1-mono">{row.asset_short_id}</span></> : ''} · Price not available right now</span>}
           {counterparty && <span>{incoming ? 'From' : 'To'} <Mono value={counterparty} /></span>}
           {row.tx_id && <span className="l1-row" style={{ gap: 2 }}><Mono value={row.tx_id} /><CopyButton value={row.tx_id} label="transaction id" /></span>}
         </div>
         {rejected && <span className="l1-small" style={{ color: 'var(--l1-danger)' }}>Rejected: {row.reject_reason || row.code || 'execution rejected'}</span>}
       </div>
       <div className="l1-tx-side">
-        {row.amount != null ? <span className={incoming ? 'is-in' : ''}>{incoming ? '+' : isTransfer || withdrawal ? '−' : ''}<Amount atoms={row.amount} unit={isTransfer ? 'PFT' : row.unit} /></span> : <span />}
+        {row.amount != null ? <span className={incoming ? 'is-in' : ''}>{incoming ? '+' : isTransfer || withdrawal ? '−' : ''}<Amount atoms={row.amount} unit={isTransfer ? 'PFT' : (row.unverified_asset || row.asset_pending) ? undefined : row.unit} /></span> : <span />}
         {row.accepted === true ? <Badge tone="success">Accepted</Badge> : rejected ? <Badge tone="danger">Rejected</Badge> : <Badge>Receipt unverified</Badge>}
       </div>
     </article>;
   })}</div>;
 }
 
-export default function Activity({ client }) {
-  const { rows, error, loading, coverage, limited, reload } = useActivity(client);
+export default function Activity({ client, gallery = null }) {
+  const { rows, error, loading, coverage, limited, reload } = useActivity(client, 100, gallery?.coins ?? null);
   const loadingRef = useRef(loading);
   useEffect(() => { loadingRef.current = loading; }, [loading]);
   const unlocked = client.unlocked;

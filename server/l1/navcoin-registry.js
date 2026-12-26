@@ -25,7 +25,7 @@ export async function discoverRegistry(rpc, metadata) {
     const markets = [];
     for (const source of sources) {
       const quote = (await rpc('asset_info', { asset_id: source.asset_id })).asset;
-      if (quote.asset_id !== source.asset_id || quote.asset_family_id !== pool.settlement_asset_id || quote.precision !== 6) continue;
+      if (!quote || quote.asset_id !== source.asset_id || quote.asset_family_id !== pool.settlement_asset_id || quote.precision !== 6) continue;
       const asks = await rpc('book_offers', { taker_gets_asset_id: asset.asset_id, taker_pays_asset_id: source.asset_id, limit: 100 });
       const bids = await rpc('book_offers', { taker_gets_asset_id: source.asset_id, taker_pays_asset_id: asset.asset_id, limit: 100 });
       if (asks.taker_gets_asset_id !== asset.asset_id || asks.taker_pays_asset_id !== source.asset_id || bids.taker_gets_asset_id !== source.asset_id || bids.taker_pays_asset_id !== asset.asset_id) throw Error('Registry book identity mismatch');
@@ -36,8 +36,8 @@ export async function discoverRegistry(rpc, metadata) {
     const ethereum = { available: false, chain_id: route?.ethereum_chain_id ?? null, wrapped_token: route?.wrapped_navcoin_token ?? null, controller: route?.handoff_controller ?? null,
       reason: route?.ethereum_chain_id === 1 ? 'An Ethereum token is registered on the native route. This wallet has not verified live pool liquidity or a supported Ethereum trade; use the token identifier to check its deployment.' : 'No mainnet Ethereum route is registered.' };
     const base = { nav_asset_id: asset.asset_id, symbol: asset.code, slug: entry.slug, description: entry.description || '', methodology: entry.methodology || '', retired: entry.retired === true,
-      issuer_address: asset.issuer, route_id: route?.route_id ?? null, pfusdc_asset_id: pool?.settlement_asset_id ?? null, market_quote_asset_id: market?.asset_id ?? null,
-      pfusdc_source_asset_ids: sources.map(s => s.asset_id), management_address: pool?.spread_recipient ?? null, proof_profile: proof.active_profile?.profile_id ?? null,
+      issuer_address: asset.issuer, route_id: route?.route_id ?? null, pfusdc_asset_id: markets.length ? (pool?.settlement_asset_id ?? null) : null, market_quote_asset_id: market?.asset_id ?? null,
+      pfusdc_source_asset_ids: markets.map(m => m.asset_id), management_address: pool?.spread_recipient ?? null, proof_profile: proof.active_profile?.profile_id ?? null,
       issue_multiplier_bps: pool?.issue_multiplier_bps ?? null, redeem_multiplier_bps: pool?.redeem_multiplier_bps ?? null, ethereum,
       // Native creation always releases this unused export entitlement; no export is signed.
       subscription_recipient: pool?.handoff_controller, creation_enabled: Boolean(pool && market?.enabled), redemption_mode: 'subscription', g1_passed: true,
