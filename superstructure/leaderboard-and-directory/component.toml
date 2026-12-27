@@ -40,6 +40,7 @@ paths = [
   "server/reinstatement.js",
   "server/repositories/directory-leaderboard.js",
   "server/repositories/directory-rewarded-tasks.js",
+  "server/restriction-route-policies.js",
   "src/features/directory",
 ]
 
