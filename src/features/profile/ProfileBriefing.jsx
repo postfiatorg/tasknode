@@ -225,9 +225,69 @@ const PAYOUT_STATUS_TEXT = {
   submitting: "Submitting",
   submit_unknown: "Needs reconciliation",
   cancelled: "Cancelled",
+  none: "No payout",
 };
 
-export function TodaysBriefing({ airdrop, error = "", loading = false, pftlExplorerUrl = "" }) {
+function payoutText(status, retryStopped) {
+  return retryStopped ? "Not paid, no automatic retry" : PAYOUT_STATUS_TEXT[status] || status.replaceAll("_", " ");
+}
+
+function TransactionLink({ hash, pftlExplorerUrl }) {
+  if (!hash) return null;
+  const href = transactionExplorerHref(hash, pftlExplorerUrl);
+  return href
+    ? <a className="tn-link" href={href} rel="noopener noreferrer" target="_blank">Tx {hash.slice(0, 8)}…</a>
+    : <span title={hash}>Tx {hash.slice(0, 8)}…</span>;
+}
+
+function AirdropFeedback({ columns }) {
+  return (
+    <div className="pf-feedback">
+      {columns.map(([label, text]) => (
+        <div key={label}>
+          <h3>{label}</h3>
+          <p>{text}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const nightLabel = (runDate) => new Date(`${runDate}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
+// Every scored night in the Alignment window, paid or not.
+function AirdropNights({ alignment, nights, pftlExplorerUrl }) {
+  if (nights === null) return <p className="pf-muted pf-feedback-notice">Past nights could not be loaded. Refresh to try again.</p>;
+  if (!nights?.length) return null;
+  const unpaid = nights.filter((night) => !["submitted", "none"].includes(night.payoutStatus)).length;
+  const score = alignment?.score0To100;
+  return (
+    <details className="pf-nights">
+      <summary>Last {alignment?.windowDays || 30} days · {nights.length} {nights.length === 1 ? "night" : "nights"}{unpaid > 0 && <span className="is-pending"> · {unpaid} not paid</span>}</summary>
+      {Number.isFinite(score) && <p className="pf-muted">Alignment {score} is the average work quality of the {alignment.scoredDays} {alignment.scoredDays === 1 ? "night" : "nights"} that count. Dates are UTC.</p>}
+      <ul>
+        {nights.map((night) => {
+          const { columns, notice } = airdropFeedbackView(night);
+          return (
+            <li key={night.runDate}>
+              <div className="pf-airdrop-meta">
+                <strong>{nightLabel(night.runDate)}</strong>
+                <span>{fmtPft(night.amountPft)} PFT</span>
+                <span className={night.payoutStatus === "submitted" ? "is-paid" : night.payoutStatus === "none" ? undefined : "is-pending"}>{payoutText(night.payoutStatus, night.retryStopped)}</span>
+                <span>Work quality {night.workQuality} / 100{night.countsInAlignment ? "" : ", not counted in Alignment"}</span>
+                <TransactionLink hash={night.txHash} pftlExplorerUrl={pftlExplorerUrl} />
+              </div>
+              {columns.length > 0 && <details><summary>Feedback</summary><AirdropFeedback columns={columns} /></details>}
+              {notice && <p className="pf-muted">{notice}</p>}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
+export function TodaysBriefing({ airdrop, alignment, error = "", loading = false, nights, pftlExplorerUrl = "" }) {
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const head = (
     <div className="pf-section-head">
@@ -258,7 +318,8 @@ export function TodaysBriefing({ airdrop, error = "", loading = false, pftlExplo
 
   const paidAirdrop = airdrop?.issuance?.status === "submitted" ? airdrop.issuance : null;
   const payoutStatus = airdrop?.issuance?.status || "scored";
-  const statusText = PAYOUT_STATUS_TEXT[payoutStatus] || payoutStatus.replaceAll("_", " ");
+  const latestNight = airdrop?.runMode === "production" ? nights?.find((night) => night.runDate === airdrop.runDate) : null;
+  const statusText = payoutText(latestNight?.payoutStatus || payoutStatus, latestNight?.retryStopped);
   const amount = Number(paidAirdrop?.amountPft || airdrop?.dailyAirdropPft || 0);
   const dateSource = paidAirdrop?.submittedAt || airdrop?.completedAt || airdrop?.runDate;
   const isToday = Boolean(dateSource) && dateKeyUtc(dateSource) === dateKeyUtc(new Date());
@@ -266,7 +327,6 @@ export function TodaysBriefing({ airdrop, error = "", loading = false, pftlExplo
   const workQuality = Number.isFinite(airdrop?.retentionValueScore)
     ? Math.round(Math.min(100, Math.max(0, airdrop.retentionValueScore)))
     : null;
-  const txHref = transactionExplorerHref(paidAirdrop?.txHash, pftlExplorerUrl);
   const { columns: feedback, reasoning, notice: feedbackNotice } = airdropFeedbackView(airdrop);
 
   return (
@@ -277,26 +337,16 @@ export function TodaysBriefing({ airdrop, error = "", loading = false, pftlExplo
           <div className="pf-airdrop-amount">{fmtPft(amount)}<small>PFT</small></div>
           <div className="pf-airdrop-meta">
             <span>{dateLabel ? `${isToday ? "" : "Latest · "}${dateLabel}` : "Latest"}</span>
-            <span className={paidAirdrop ? "is-paid" : "is-pending"}>{statusText}</span>
+            <span className={paidAirdrop ? "is-paid" : latestNight?.payoutStatus === "none" ? undefined : "is-pending"}>{statusText}</span>
             {workQuality !== null && <span>Work quality {workQuality} / 100</span>}
-            {paidAirdrop?.txHash && (txHref
-              ? <a className="tn-link" href={txHref} rel="noopener noreferrer" target="_blank">Tx {paidAirdrop.txHash.slice(0, 8)}…</a>
-              : <span title={paidAirdrop.txHash}>Tx {paidAirdrop.txHash.slice(0, 8)}…</span>)}
+            <TransactionLink hash={paidAirdrop?.txHash} pftlExplorerUrl={pftlExplorerUrl} />
           </div>
         </div>
       </div>
-      {feedback.length > 0 && (
-        <div className="pf-feedback">
-          {feedback.map(([label, text]) => (
-            <div key={label}>
-              <h3>{label}</h3>
-              <p>{text}</p>
-            </div>
-          ))}
-        </div>
-      )}
+      {feedback.length > 0 && <AirdropFeedback columns={feedback} />}
       {feedbackNotice && <p className="pf-muted pf-feedback-notice">{feedbackNotice} Your airdrop amount and payout are unaffected.</p>}
       {reasoningOpen && reasoning && <p className="pf-reasoning tn-fadeIn">{reasoning}</p>}
+      <AirdropNights alignment={alignment} nights={nights} pftlExplorerUrl={pftlExplorerUrl} />
     </section>
   );
 }

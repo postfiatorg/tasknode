@@ -3,9 +3,13 @@ import { databaseEnabled } from "../db/pool.js";
 import { query } from "../db/pool.js";
 import {
   canonicalRewardedTaskProjectionSql,
+  nonFixtureAirdropRunSql,
   nonFixtureTaskProjectionSql,
 } from "./task-projection-integrity.js";
+import { ALIGNMENT_WINDOW_DAYS } from "./alignment-score.js";
 import { dailyAirdropFeedbackNotice } from "../profile-daily-airdrop-feedback-notice.js";
+import { assertDailyAirdropPaymentAllowed } from "../profile-daily-airdrop-guard.js";
+import { dailyAirdropRetryStopped } from "../profile-daily-airdrop-issuance-state.js";
 
 function safeText(value = "", max = 4000) {
   return String(value || "").trim().slice(0, max);
@@ -304,6 +308,96 @@ export async function getLatestDailyAirdropRun({ accountId } = {}) {
     [normalizedAccount]
   );
   return normalizeDailyAirdropRun(result.rows[0] || null);
+}
+
+// True when the worker will not pay an unpaid night by itself: it is out of time or
+// attempts, has no recipient, or the worker's own payment guard refuses it. The reason
+// is not returned.
+async function payoutRetryStopped(row, status, { today, env }) {
+  const attemptCount = Number(row.issuance_attempt_count || 0);
+  if (dailyAirdropRetryStopped({ runDate: row.run_date, status, attemptCount }, { today, env })) return true;
+  if (!["scored", "pending", "failed_before_submit"].includes(status)) return false;
+  if (!row.recipient_wallet) return true;
+  try {
+    await assertDailyAirdropPaymentAllowed({ query }, {
+      run: { id: row.run_id, account_id: row.account_id },
+      issuance: {
+        source_cid: row.issuance_source_cid,
+        signed_tx_hash: row.issuance_signed_tx_hash,
+        submission_attempted_at: row.issuance_submission_attempted_at,
+        submitted_at: row.issuance_submitted_at,
+        tx_hash: row.issuance_tx_hash,
+      },
+      recipientWallet: row.recipient_wallet,
+    }, env);
+    return false;
+  } catch (error) {
+    if (!String(error?.message || "").startsWith("daily_airdrop_")) throw error;
+    return true;
+  }
+}
+
+/**
+ * The owner's scored nights in the Alignment window, newest first, paid or not. The
+ * nights with countsInAlignment average to the Alignment score. Returns only what the
+ * profile shows: no wallet, model output, input snapshot or internal error text.
+ */
+export async function listDailyAirdropNights({ accountId, env = process.env } = {}) {
+  const normalizedAccount = safeText(accountId, 180);
+  if (!normalizedAccount || !databaseEnabled()) return [];
+  const today = dateOnly();
+  const result = await query(
+    `SELECT r.id AS run_id,
+            r.account_id,
+            r.run_date::text AS run_date,
+            COALESCE(NULLIF(i.recipient_wallet, ''), r.input_snapshot->'airdrop_recipient'->>'wallet_address', '') AS recipient_wallet,
+            r.daily_airdrop_pft::text AS daily_airdrop_pft,
+            r.retention_value_score,
+            r.eligibility_status,
+            r.what_raised_today,
+            r.what_kept_it_lower,
+            r.to_improve_tomorrow,
+            r.output_json->'feedback_review' AS feedback_review,
+            i.id AS issuance_id,
+            i.status AS issuance_status,
+            i.amount_pft::text AS issuance_amount_pft,
+            i.tx_hash AS issuance_tx_hash,
+            i.attempt_count AS issuance_attempt_count,
+            i.source_cid AS issuance_source_cid,
+            i.signed_tx_hash AS issuance_signed_tx_hash,
+            i.submission_attempted_at AS issuance_submission_attempted_at,
+            i.submitted_at AS issuance_submitted_at
+       FROM profile_daily_airdrop_runs r
+       LEFT JOIN profile_daily_airdrop_issuances i
+         ON i.run_id = r.id
+      WHERE r.account_id = $1
+        AND r.run_mode = 'production'
+        AND r.status = 'completed'
+        AND r.run_date > $2::date - $3::integer
+        AND ${nonFixtureAirdropRunSql("r")}
+      ORDER BY r.run_date DESC`,
+    [normalizedAccount, today, ALIGNMENT_WINDOW_DAYS]
+  );
+  return Promise.all(result.rows.map(async (row) => {
+    const scoredPft = Number(row.daily_airdrop_pft || 0);
+    const payoutStatus = row.issuance_id ? normalizeIssuanceStatus(row) : scoredPft > 0 ? "scored" : "none";
+    const paid = payoutStatus === "submitted";
+    return {
+      runDate: row.run_date,
+      amountPft: paid ? Number(row.issuance_amount_pft || 0) : scoredPft,
+      workQuality: Number(row.retention_value_score || 0),
+      countsInAlignment: row.eligibility_status === "eligible",
+      whatRaisedToday: safeText(row.what_raised_today, 1000),
+      whatKeptItLower: safeText(row.what_kept_it_lower, 1000),
+      toImproveTomorrow: safeText(row.to_improve_tomorrow, 1000),
+      feedbackStatus: safeText(row.feedback_review?.status, 40),
+      feedbackNotice: dailyAirdropFeedbackNotice(row.feedback_review),
+      payoutStatus,
+      retryStopped: await payoutRetryStopped(row, payoutStatus, { today, env }),
+      txHash: paid ? row.issuance_tx_hash || "" : "",
+      paidAt: paid ? toIso(row.issuance_submitted_at) : null,
+    };
+  }));
 }
 
 export async function getProfileRewardHistory({ accountId, range = "28d" } = {}) {

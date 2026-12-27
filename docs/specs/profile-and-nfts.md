@@ -140,3 +140,5 @@ migration or that the entire collection has moved.
 - [`scripts/airdrop-payment-guard.test.mjs`](../../scripts/airdrop-payment-guard.test.mjs)
 - [`scripts/profile-daily-airdrop-worker-smoke.mjs`](../../scripts/profile-daily-airdrop-worker-smoke.mjs)
 - [`scripts/profile-daily-airdrop-issuance-smoke.mjs`](../../scripts/profile-daily-airdrop-issuance-smoke.mjs)
+- [`scripts/profile-daily-airdrop-nights-postgres-smoke.mjs`](../../scripts/profile-daily-airdrop-nights-postgres-smoke.mjs)
+- [`scripts/profile-daily-airdrop-nights-render-smoke.mjs`](../../scripts/profile-daily-airdrop-nights-render-smoke.mjs)

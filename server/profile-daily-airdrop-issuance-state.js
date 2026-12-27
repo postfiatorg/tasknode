@@ -42,6 +42,25 @@ export function dailyAirdropIssuanceBlocksRetry(rowOrStatus = {}) {
   return BLOCKING_ISSUANCE_STATUSES.has(normalizeDailyAirdropIssuanceStatus(rowOrStatus));
 }
 
+function boundedSetting(value, fallback, min, max) {
+  const parsed = Number(value || fallback);
+  return Number.isFinite(parsed) ? Math.min(max, Math.max(min, Math.round(parsed))) : fallback;
+}
+
+/**
+ * Whether the worker is switched off, or out of time or attempts for a payout. It retries today and the
+ * catch-up days before it, up to the attempt limit, and never a sent payment. Reads the
+ * same settings, defaults and bounds as profile-daily-airdrop-worker.js.
+ */
+export function dailyAirdropRetryStopped({ runDate, status, attemptCount = 0 }, { today = dailyAirdropDate(), env = process.env } = {}) {
+  if (status !== "scored" && !RETRYABLE_ISSUANCE_STATUSES.has(status)) return false;
+  const maxAttempts = boundedSetting(env.TASKNODE_DAILY_AIRDROP_MAX_ISSUANCE_ATTEMPTS, 5, 1, 100);
+  const catchupDays = boundedSetting(env.TASKNODE_DAILY_AIRDROP_CATCHUP_DAYS, 2, 0, 7);
+  const oldestRetried = dailyAirdropDate(new Date(Date.parse(`${today}T00:00:00Z`) - catchupDays * 86_400_000));
+  const switchedOff = env.TASKNODE_DAILY_AIRDROP_WORKER_ENABLED !== "true" || env.TASKNODE_DAILY_AIRDROP_AUTO_ISSUE === "false";
+  return switchedOff || attemptCount >= maxAttempts || runDate < oldestRetried;
+}
+
 export function normalizeDailyAirdropIssuance(row = null) {
   if (!row) return null;
   const status = normalizeDailyAirdropIssuanceStatus(row);
