@@ -13,6 +13,7 @@ import {
 } from "./inference-credits.js";
 import { createInferenceUsageMeter } from "./inference-usage-context.js";
 import { recordTaskgenInferenceSpend } from "./repositories/taskgen-inference-ledger.js";
+import { chargeTaskRequest } from "./task-request-charges.js";
 import {
   claimTaskGenerationRequests,
   saveTaskRequestContext,
@@ -871,6 +872,10 @@ async function runTaskGenerationQueueOnce({ limit = 1, logger = console } = {}) 
       }).catch((error) => {
         logger.warn?.("taskgen_inference_attribution_failed", { requestId: request.requestId, error: error?.message || String(error) });
       });
+      if (outcome === "proposed" && !isNetworkGeneratedRequest(request)) {
+        await chargeTaskRequest({ accountId: request.accountId, requestId: request.requestId, completions: inference.completions })
+          .catch((error) => logger.warn?.("task_request_charge_failed", { requestId: request.requestId, error: error?.message || String(error) }));
+      }
     }
   }
   return {

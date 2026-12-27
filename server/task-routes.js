@@ -8,6 +8,7 @@ import { conversationIdForSession } from "./runtime-store.js";
 import { taskLifecycleAction } from "./task-actions.js";
 import { taskRequestAction } from "./task-request.js";
 import { spamRequestLimit } from "./airdrop-spam.js";
+import { taskRequestAllowance, taskRequestPaymentGate } from "./task-request-charges.js";
 import { taskSubmissionAction } from "./task-submission.js";
 
 function safeText(value = "", max = 4000) {
@@ -266,11 +267,19 @@ export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req
     return true;
   }
 
+  if (url.pathname === "/api/tasks/request-allowance") {
+    if (req.method !== "GET") fail(405, "Method not allowed");
+    if (!session?.accountId) fail(401, "Sign in first");
+    res.setHeader("Cache-Control", "private, no-store");
+    json(res, 200, { ok: true, allowance: await taskRequestAllowance(session.accountId) });
+    return true;
+  }
+
   if (url.pathname === "/api/tasks/request") {
     const payload = req.method === "POST" ? await readJson(req, 8 * 1024 * 1024) : {};
     const conversationId = conversationIdForSession(session, payload?.conversationId || "");
     const limited = req.method === "POST" && !["retry", "dismiss"].includes(payload?.phase)
-      ? await spamRequestLimit(session?.accountId, payload?.requestId) : null;
+      ? await spamRequestLimit(session?.accountId, payload?.requestId) || await taskRequestPaymentGate(session?.accountId, payload?.requestId) : null;
     const result = limited || await taskRequestAction({ ...payload, conversationId }, req.method, session);
     const phase = safeText(payload?.phase || result?.body?.phase || "", 80);
     const eventType = result.body?.ok

@@ -144,7 +144,7 @@ function LedgerEntryRow({ entry }) {
 }
 
 function ledgerTitle(entry) {
-  if (entry.kind === "chat_debit") return "Chat response";
+  if (entry.kind === "chat_debit") return entry.source === "task_request" ? "Task request over the free 25" : "Chat response";
   if (entry.kind === "reward_credit") return "Task reward credit";
   if (entry.kind === "refund_credit") return "Refund";
   return "Account credit";

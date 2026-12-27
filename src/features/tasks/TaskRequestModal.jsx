@@ -5,6 +5,7 @@ import { newClientConversationId, newClientCorrelationId } from "../chat/chat-tu
 import { publishTaskRequest, taskRequestCanonicalText, taskRequestRecorded } from "./task-request-actions.js";
 import { evaluateTaskRequestUnlockPolicy, TASK_REQUEST_UNLOCK_STATES } from "./task-request-unlock-policy.js";
 import "./task-request.css";
+import { TaskRequestPrice } from "./TaskRequestPrice.jsx";
 
 export function TaskRequestModal({
   accountId = "",
@@ -168,6 +169,7 @@ export function TaskRequestModal({
           <div>
             <h2 id="task-request-title">Request task</h2>
             <p>Describe the kind of work you want generated.</p>
+            <TaskRequestPrice />
             {!linkedWalletAddress && <p className="task-request-wallet-note">A linked PFT wallet is required.</p>}
             {vaultMissing && (
               <p className="task-request-wallet-note">Restore the local vault to sign the request.</p>

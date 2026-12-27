@@ -13,6 +13,15 @@ The sidebar **Tasks** badge counts outstanding items from app state.
 
 [HYBRID · Task Node v2 · `582d97cd`](../../superstructure/tasks-and-rewards/component.toml)
 
+### Paid task requests
+
+The first 25 task requests in a UTC day are free. Each one after that costs what
+the model provider charged Task Node to generate it, taken from the member's
+deposited balance (`server/task-request-charges.js`). A request is refused with
+402 when the balance can't cover it. Failed generations and tasks the network
+assigns are never charged. The request window shows the price first, and the
+charge appears in Usage as "Task request over the free 25".
+
 ## What users can do
 
 Request personal work from the current conversation, Context and memory, or
