@@ -34,6 +34,34 @@ than `TASKNODE_DAILY_AIRDROP_SCORE_STALE_MINUTES` (default `45`) and a
 payout-tick state and do not flip the status row. Only rows older than those
 worker stale thresholds count as debt/blocked.
 
+## Spam Check
+
+Before scoring, the worker checks every account with 60 or more submissions in
+7 days, once a day (`server/airdrop-spam.js`). Code computes the pace, title
+repetition and outside links. The structured model (DeepSeek Flash) judges them
+with `prompts/profile/airdrop_spam_v1.md`. An account is flagged only when two
+separate runs both say spam with 80 or more confidence. A failed check flags
+nobody.
+
+A flagged account receives no airdrop and is not scored. It can still take
+tasks and earn task rewards, but can request only 5 new tasks in 24 hours. The
+flag ends when an appeal is accepted, a later
+check says `not_spam`, the volume drops below 60 a week, or an operator clears
+it. Airdrops scored before the flag are still paid.
+
+The member sees the reason in Tasks and can appeal there. A different model
+decides on the next worker tick. After a rejection they can appeal again in 7
+days. After an accepted appeal the account isn't checked for 14 days.
+
+Reviewers can reinstate a flagged account at any time from the top of the
+leaderboard. One reviewer is enough, and nobody can reinstate themselves. Set
+them with `node scripts/airdrop-spam.mjs reviewers add <accountId>`.
+
+`node scripts/airdrop-spam.mjs list | check <accountId> | clear <accountId>`
+is the operator command. `check` changes nothing. Set
+`TASKNODE_AIRDROP_SPAM_CHECK_ENABLED=false` to stop new checks and appeals;
+existing flags stay until cleared.
+
 ## Debug And Repair
 
 Candidate selection requires a recent positive task reward, no same-day

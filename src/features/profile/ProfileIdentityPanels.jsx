@@ -1,4 +1,5 @@
 import { ValidatorProfileBanner, ValidatorProfileCard } from "../research/ValidatorProfile.jsx";
+import { AirdropSpamCard } from "../tasks/AirdropSpamCard.jsx";
 import { useCallback, useEffect, useState } from "react";
 import { requestJson } from "../../api";
 import { ProfileIdentityCard } from "./ProfileIdentityCard.jsx";
@@ -684,6 +685,7 @@ export function PrivateProfile({
       <div className={isL1 && section === "Overview" ? "profile-overview" : undefined}>
         <div hidden={hidden("Overview")} className="profile-briefing">
           <ValidatorProfileBanner session={session} />
+          <AirdropSpamCard key={`spam-${session?.accountId || ""}`} />
           <TodaysBriefing
             airdrop={airdropState.latest}
             error={airdropState.error}

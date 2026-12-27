@@ -4,6 +4,7 @@ import { NetworkTaskEligibilityPanel } from "./NetworkTaskEligibilityPanel.jsx";
 import { firstActiveCapacityBlockerTaskId } from "./network-task-eligibility-state.js";
 import { TaskRequestQueue } from "./TaskRequestQueue.jsx";
 import { TaskRow } from "./TaskRow.jsx";
+import { AirdropSpamCard } from "./AirdropSpamCard.jsx";
 import { settledTaskRequestHasVisibleOutstanding, shouldRevealSettledOutstandingTask, shouldStartTaskRequestSettle, taskRequestSettleDeadline } from "./task-refresh-policy.js";
 import { findTaskById, outstandingTaskKindCounts, reconcileTaskVisibleState } from "./task-visible-state.js";
 import { EmptyState } from "../chat/AppChatDialogs.jsx";
@@ -291,6 +292,7 @@ export function TasksView({
   return (
     <div className="route-scroll">
       <div className="tasks-view tasks-copy-surface">
+        {accountId && <AirdropSpamCard key={accountId} />}
         <div className="tasks-copy-header">
           <div>
             <h1>Tasks</h1>

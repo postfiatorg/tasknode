@@ -72,11 +72,13 @@ export function ReinstatementCard({ view, navigate, onResolved }) {
   if (!entry && error && view === "tasks") return <p role="status">{error} <button onClick={load}>Retry status</button></p>;
   if (entry?.wallet_restricted && entry.status !== "active") return <section className="reinstatement-card" aria-label="Wallet restriction">
     <h2>Wallet restricted</h2><p role="status">Your linked wallet matches an active blacklist entry. An operator can review ownership in the blacklist directory.</p>
+    <p className="reinstatement-airdrop"><strong>Not eligible for the daily airdrop.</strong> Airdrops can’t be paid to this wallet while it is restricted.</p>
   </section>;
   if (!entry || (entry.stage === "resolved" && view !== "tasks")) return null;
   return <section className="reinstatement-card" aria-label="Account reinstatement">
     <h2>{entry.stage === "resolved" ? "Reinstated" : "Account blacklisted"}</h2>
     {entry.status === "active" && <p>{entry.reason} · Since {localTime(entry.created_at)}. Ordinary network tasks and task rewards are paused.</p>}
+    {entry.status === "active" && <p className="reinstatement-airdrop"><strong>Not eligible for the daily airdrop.</strong> No airdrop is paid while your account is blacklisted. You can receive airdrops again once access is restored.</p>}
     <p role="status">{message(entry)}</p>
     {entry.wallet_restricted && <p>This wallet has a separate restriction. You can complete your own reinstatement task.</p>}
     {entry.override_id && <p>Manual review · {entry.approvals} of 3 approvals</p>}

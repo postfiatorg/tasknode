@@ -55,6 +55,8 @@ can outlive a profile edit while its cached document refreshes.
 Operator actions use `/api/operator/blacklist` through
 `server/reinstatement-routes.js`. The member follows a case at
 `/api/me/reinstatement`. Viewing the list grants no override authority.
+The card tells a blacklisted member that they are not eligible for the daily
+airdrop. `server/profile-daily-airdrop-guard.js` enforces it at payment.
 
 `server/reinstatement.js` handles case progression. Migration 164 records
 reinstatement state. The task review and accountability paths enforce the

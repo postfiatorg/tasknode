@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { databaseEnabled, query } from "./db/pool.js";
 import { runDailyAirdropScore } from "./profile-daily-airdrop.js";
+import { runSpamChecks } from "./airdrop-spam.js";
 import {
   issueLatestDailyAirdrop,
   listDailyAirdropDebt,
@@ -360,6 +361,8 @@ export async function runDailyAirdropWorkerOnce({
     },
   };
   try {
+    // Before scoring, so a flagged account costs neither an airdrop nor a scoring call.
+    await runSpamChecks({ env, logger }).catch(error => logger.warn?.("[airdrop-spam] skipped", error?.message || error));
     recovered.scoring = await reclaimStaleDailyAirdropRuns({
       staleMinutes: scoringStaleMinutes,
       limit: safeBatchLimit,

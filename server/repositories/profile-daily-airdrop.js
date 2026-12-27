@@ -450,7 +450,8 @@ export async function listDailyAirdropCandidateAccounts({
             e.last_reward_at
        FROM eligible_accounts e
        CROSS JOIN bounds b
-      WHERE NOT EXISTS (
+      WHERE NOT EXISTS (SELECT 1 FROM airdrop_spam_reviews s WHERE s.account_id = e.account_id AND s.status = 'flagged')
+        AND NOT EXISTS (
               SELECT 1
                 FROM profile_daily_airdrop_issuances i
                WHERE i.account_id = e.account_id

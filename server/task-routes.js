@@ -7,6 +7,7 @@ import { listTaskRequests } from "./repositories/task-requests.js";
 import { conversationIdForSession } from "./runtime-store.js";
 import { taskLifecycleAction } from "./task-actions.js";
 import { taskRequestAction } from "./task-request.js";
+import { spamRequestLimit } from "./airdrop-spam.js";
 import { taskSubmissionAction } from "./task-submission.js";
 
 function safeText(value = "", max = 4000) {
@@ -268,7 +269,9 @@ export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req
   if (url.pathname === "/api/tasks/request") {
     const payload = req.method === "POST" ? await readJson(req, 8 * 1024 * 1024) : {};
     const conversationId = conversationIdForSession(session, payload?.conversationId || "");
-    const result = await taskRequestAction({ ...payload, conversationId }, req.method, session);
+    const limited = req.method === "POST" && !["retry", "dismiss"].includes(payload?.phase)
+      ? await spamRequestLimit(session?.accountId, payload?.requestId) : null;
+    const result = limited || await taskRequestAction({ ...payload, conversationId }, req.method, session);
     const phase = safeText(payload?.phase || result?.body?.phase || "", 80);
     const eventType = result.body?.ok
       ? phase === "submit"

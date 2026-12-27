@@ -5,6 +5,7 @@ import { requestJson } from "../../api";
 import { compactWallet, formatCompactPft } from "../hive/HiveView.jsx";
 import { ProfilePortrait } from "../profile/ProfilePortrait.jsx";
 import { ProfileArtTraits } from "../profile/ProfileArtTraits.jsx";
+import { AirdropSpamReview } from "./AirdropSpamReview.jsx";
 import "./directory.css";
 
 function sortColumns(windowDays = 30) {
@@ -223,6 +224,7 @@ export function DirectoryView({ isL1 = false }) {
           </div>
         </header>
 
+        <AirdropSpamReview />
         <section className="directory-board" aria-label="Operator leaderboard">
           <div className="directory-board-title">
             {!isL1 && <div>

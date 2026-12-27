@@ -26,6 +26,8 @@ resource membership, or other context beyond a generic identity class.
 | Policy | Path matcher | Methods | Authentication | Mutation body | Shared limit |
 | --- | --- | --- | --- | --- | --- |
 | `reinstatement_status` | `/api/me/reinstatement` | `GET` | `session` | — | — |
+| `airdrop_spam` | `/api/me/airdrop-spam` | `GET` `POST` | `session` | strict JSON ≤ 12000 bytes | 60 / 600s |
+| `airdrop_spam_review` | `/api/operator/airdrop-spam` | `GET` `POST` | `session` | strict JSON ≤ 2000 bytes | 60 / 600s |
 | `reinstatement_operator_queue` | `/api/operator/blacklist` | `GET` | `session` | — | — |
 | `reinstatement_override` | `/api/operator/blacklist//…` | `POST` | `session` | strict JSON ≤ 12000 bytes | 50 / 600s |
 | `prompt_key` | `/api/docs/prompts/key` | `GET` `POST` | `handler` | strict JSON ≤ 65536 bytes | 600 / 600s |
@@ -263,4 +265,4 @@ resource membership, or other context beyond a generic identity class.
 | `usage_admin_credit` | `/api/usage/credit/admin` | `POST` | `admin_bearer` | strict JSON ≤ 4096 bytes | 20 / 600s |
 | `usage_ledger` | `/api/usage/ledger` | `GET` | `session` | — | — |
 
-Total: **237 route policies** and **8 authentication modes**.
+Total: **239 route policies** and **8 authentication modes**.

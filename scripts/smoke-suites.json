@@ -217,6 +217,7 @@
   "db": [
     "scripts/solana-withdrawal-postgres-smoke.mjs",
     "scripts/reinstatement-smoke.mjs",
+    "scripts/airdrop-spam-smoke.mjs",
     "scripts/board-agent-reliability-smoke.mjs",
     "scripts/board-routing-staleness-smoke.mjs",
     "scripts/chat-billing-postgres-smoke.mjs",
