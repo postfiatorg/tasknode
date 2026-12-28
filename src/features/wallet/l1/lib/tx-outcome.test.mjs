@@ -149,6 +149,7 @@ test('moving PFT into FastPay: a lost answer ends as moved, once; too late for a
   }
   const c = chain(), s = await site(c, false), w = wallet(s.rpc, memoryStorage(), { deliverAgainMs: 60_000 });
   try {
+    c.down = true; await assert.rejects(w.wrap(), { code: 'l1_nothing_sent', message: /Nothing was moved/ }); assert.equal(c.deliveries.length, 0); assert.deepEqual(w.state(), []); c.down = false;
     c.delivery = 'never arrived'; const seen = over(w.wrap()); while (!c.deliveries.length) await wait(2); c.height = c.deliveries[0].last + 5; await wait(40); assert.equal(seen.ended, false, 'another validator may be a few blocks ahead');
     c.height += 1; while (!seen.ended) await wait(5); assert.equal(seen.error.code, 'l1_expired'); assert.deepEqual(w.state(), []); c.delivery = 'refused'; await assert.rejects(w.wrap(), /insufficient balance/); c.delivery = 'answered'; assert.equal((await w.wrap()).sequence, 5);
   } finally { s.close(); }

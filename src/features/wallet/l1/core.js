@@ -3,7 +3,7 @@ import { initWasm } from './lib/wasm-loader.js';
 import { encryptVault, decryptVault, loadVault, saveVault } from './lib/vault.js';
 import { TxBuilder } from './lib/tx-builder.js';
 import { TxOutcomes } from './lib/tx-outcome.js';
-import { RpcClient, isL1TransportError, isL1UnsupportedMethodError, l1ReadRetryDelayMs, rpcResult } from './lib/rpc-client.js';
+import { RpcClient, isL1TransportError, isL1UnsupportedMethodError, l1ReadError, l1ReadRetryDelayMs, rpcResult } from './lib/rpc-client.js';
 import { assertL1CallAllowed, L1_SUBMIT_METHODS } from './lib/rpc-methods.js';
 import {
   aggregateFastPayBalances,
@@ -141,7 +141,7 @@ export class L1WalletCore {
         const msg = String(error?.message || error);
         log.push({ method, ms: Date.now() - started, attempt, error: msg.slice(0, 120) }); if (log.length > 80) log.shift();
         const retryDelayMs = l1ReadRetryDelayMs({ method, attempt, error, submitMethods: L1_SUBMIT_METHODS });
-        if (retryDelayMs === null) throw error;
+        if (retryDelayMs === null) throw l1ReadError(error, method, L1_SUBMIT_METHODS);
         await new Promise(resolve => setTimeout(resolve, retryDelayMs));
         this.assertCurrent(generation);
       }

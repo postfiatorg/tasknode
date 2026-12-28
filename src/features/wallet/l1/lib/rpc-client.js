@@ -16,6 +16,13 @@ export function isL1TransportError(error) {
   return TRANSPORT_ERROR_RE.test(String(error?.message || error || ''));
 }
 
+// A question that got no answer has sent nothing, so its error must not speak of a receipt.
+export function l1ReadError(error, method, submitMethods) {
+  if (submitMethods.has(method) || !isL1TransportError(error)) return error;
+  const reason = String(error?.message || error).replace('; check receipt before resubmitting', '');
+  return Object.assign(new Error(`The chain cannot be reached just now (${reason}).`), { code: error?.code, requestId: error?.requestId });
+}
+
 export function isL1UnsupportedMethodError(error) {
   return UNSUPPORTED_METHOD_RE.test(String(error?.message || error || ''));
 }

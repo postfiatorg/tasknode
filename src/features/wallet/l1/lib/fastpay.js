@@ -1,6 +1,6 @@
 // Option D FastPay v3 client. Keep the signed order limit separate from RPC certificate JSON.
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
-import { rpcResult } from './rpc-client.js';
+import { isL1TransportError, rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
 import { FIRST_BLOCK, ON_HOLD, OTHER_ORDER, PFT_ONLY, PFT_ONLY_TEXT, voteNotLocked, voteSoon } from './fastpay-answers.js';
 import { depositBytes, transactionId } from './tx-id.js';
@@ -875,10 +875,12 @@ export async function executeWrapToFastPay({
   outcomes?.assertNothingOpen(address);
   const amount = toBigIntAtoms(amountAtoms, 'wrap amount');
   const fee = toBigIntAtoms(feeAtoms, 'wrap fee', { allowZero: true });
-  const [acctResp, statusResp] = await Promise.all([call('account', { address }), call('status', {})]);
-  const acctResult = rpcResult(acctResp);
+  const read = async (method, params) => rpcResult(await call(method, params));
+  const [acctResult, status] = await Promise.all([read('account', { address }), read('status', {})]).catch(error => {
+    if (!isL1TransportError(error)) throw error;
+    throw Object.assign(new Error('The chain cannot be reached just now. Nothing was moved. Please try again in a moment.'), { code: 'l1_nothing_sent' });
+  });
   const account = acctResult?.account || acctResult;
-  const status = rpcResult(statusResp);
   const balance = toBigIntAtoms(account?.balance ?? 0, 'account balance', { allowZero: true });
   if (balance < amount + fee) throw new Error('Insufficient L1 consensus PFT balance to wrap');
   const sequence = Number(account?.sequence ?? 0) + 1;
