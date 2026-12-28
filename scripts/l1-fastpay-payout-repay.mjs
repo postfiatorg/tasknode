@@ -19,9 +19,11 @@ export async function repayPayout({ payoutId, submit = false, driver, db, rpc, r
   if (row.status === "confirmed") {
     const receipt = await driver.paidOnChain({ payoutId, orderHash: row.orderHash });
     if (receipt) return { action: "none", reason: "paid, a block contains it", orderHash: row.orderHash, blockHeight: receipt.blockHeight };
-    const [found] = await auditPayouts({ db, rpc, listPayoutObjects: driver.listPayoutObjects, payouts: [payoutId] });
-    if (found?.plan !== "cancelled on the chain: pay once by hand") return { action: "refused", reason: found?.plan || "the audit does not know this payout" };
   } else if (!reopened) return { action: "refused", reason: `row is ${row.status}: the worker's business, not this tool's` };
+  // Asked in every run, also when an earlier one broke off after reopening the row: somebody may have paid meanwhile.
+  const [found] = await auditPayouts({ db, rpc, listPayoutObjects: driver.listPayoutObjects, payouts: [payoutId] });
+  const may = row.status === "confirmed" ? /^cancelled on the chain: pay once by hand$/ : /^(?:cancelled on the chain|wait: the order can still get into a block$|paid: the worker will mark it)/;
+  if (!may.test(found?.plan || "")) return { action: "refused", reason: found?.plan || "the audit does not know this payout" };
   const plan = { payoutId, receiver: row.recipientAccount, amountPft: Number(row.amountAtoms) / 1e6, oldOrder: row.cancelledOrders?.at?.(-1)?.orderHash || row.orderHash };
   if (!submit) return { action: "would_pay", ...plan };
   if (row.status === "confirmed") {

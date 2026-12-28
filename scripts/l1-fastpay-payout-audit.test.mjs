@@ -30,6 +30,11 @@ test("finds what no block has, and the payment on the old chain", { skip: !proce
     await db.query("INSERT INTO pftl_transactions (tx_hash, validated, account, destination, transaction_result, tx_json) VALUES ('AUDITOLD', true, 'rS', 'rR', 'tesSUCCESS', '{\"Amount\":\"3500000\"}')");
     await db.query("INSERT INTO pftl_pointer_memos (tx_hash, memo_index, pointer_kind, task_id, memo_data_hex) VALUES ('AUDITOLD', 0, 'REWARD', 'audit-old', '00')");
     for (const [id, hash] of [["audit-open", h("3")], ["audit-old", h("8")]]) await db.query("INSERT INTO task_projections (task_id, account_id, subject_wallet, status, metadata_json) VALUES ($1, 'acct', 'pfR', 'verification_response_submitted', $2)", [id, JSON.stringify({ reward_payment_guard: { status: "submit_unknown", order_hash: hash } })]);
+    for (const [guard, says] of [[{ status: "retry_wait", order_hash: h("3") }, /^yes/], [{ status: "failed_validated", order_hash: h("3"), reconciliation: { cancelled: true, paid: false } }, /^yes/], [{ status: "failed_validated", order_hash: h("3"), reconciliation: { paid: false } }, /^no/]]) {
+      await db.query("UPDATE task_projections SET metadata_json = $1 WHERE task_id = 'audit-open'", [JSON.stringify({ reward_payment_guard: guard })]);
+      const [row] = await auditPayouts({ db, rpc: async (method) => { if (method === "tx") throw new Error("rpc_tx_not_found"); return { rows: [] }; }, listPayoutObjects: async () => [], payouts: ["audit-open"] }); assert.match(row.worker_pays_after_cancel, says);
+    }
+    await db.query("UPDATE task_projections SET metadata_json = $1 WHERE task_id = 'audit-open'", [JSON.stringify({ reward_payment_guard: { status: "submit_unknown", order_hash: h("3") } })]);
     const asked = [], rpc = async (method, params) => { asked.push(method); if (method === "tx") { if (params.tx_id === h("1")) return { confirmed: true, block_height: 5 }; throw new Error("rpc_tx_not_found"); }
       if (method === "status") return { block_height: 100 }; if (method === "account_tx") return { rows: [{ from: "pfS", to: "pfR", tx_id: h("1") }, { from: "pfS", to: "pfR", tx_id: h("9") }] }; throw new Error(`asked ${method}`); };
     const report = await auditPayouts({ db, rpc, listPayoutObjects: async () => [], payouts: ["audit-paid", "audit-false", "audit-open", "audit-old"] }), of = (id) => report.find((row) => row.payout === id);

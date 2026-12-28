@@ -24,7 +24,7 @@ export async function auditPayouts({ db, rpc, listPayoutObjects, payouts = [] } 
   const rows = (await db.query(
     `SELECT payout_id, task_id, status, order_hash, object_id, object_version, last_error, created_at, updated_at, record_json
        FROM l1_fastpay_payouts WHERE status = ANY($1) AND (cardinality($2::text[]) = 0 OR payout_id = ANY($2)) ORDER BY created_at`,
-    [[...OPEN, "confirmed", "fallback_unknown"], payouts])).rows;
+    [[...OPEN, "confirmed", "fallback_unknown", ...(payouts.length ? ["cancelled"] : [])], payouts])).rows;
   const report = [];
   for (const row of rows) {
     const record = row.record_json || {}, block = await paymentInBlock(rpc, row.order_hash);
@@ -34,7 +34,7 @@ export async function auditPayouts({ db, rpc, listPayoutObjects, payouts = [] } 
     }
     const persisted = { ...record, orderHash: row.order_hash, objectId: row.object_id, objectVersion: Number(row.object_version) };
     const fate = await readStoredOrderFate({ persisted, rpc, listPayoutObjects });
-    const taskId = row.task_id || row.payout_id, other = await paidAnotherWay(db, { taskId, payoutId: row.payout_id, orderHash: row.order_hash });
+    const taskId = row.task_id || row.payout_id, other = await paidAnotherWay(db, { taskId, payoutId: row.payout_id, own: [row.order_hash, ...(record.cancelledOrders || []).map((old) => old.orderHash)] });
     const unknown = await unknownPayments(db, rpc, record);
     report.push({
       payout: row.payout_id, task: taskId, status: row.status, on_chain: false, created: row.created_at, last_error: row.last_error || "", amount_pft: Number(record.amountAtoms || 0) / 1e6,
@@ -47,7 +47,8 @@ export async function auditPayouts({ db, rpc, listPayoutObjects, payouts = [] } 
 
 // Everything Task Node knows about a payment for this task: a second payout row, the reward pointers of the old
 // chain, the hash its review was published with, and the payment guard of the task.
-async function paidAnotherWay(db, { taskId, payoutId, orderHash }) {
+// `own` are the orders of this payout row itself, those the chain has cancelled among them.
+async function paidAnotherWay(db, { taskId, payoutId, own }) {
   const found = [];
   const second = await db.query("SELECT payout_id, status, order_hash, fallback_tx_hash FROM l1_fastpay_payouts WHERE task_id = $1 AND payout_id <> $2", [taskId, payoutId]);
   for (const row of second.rows) found.push({ where: "second payout row", id: row.payout_id, status: row.status, hash: row.fallback_tx_hash || row.order_hash });
@@ -56,10 +57,10 @@ async function paidAnotherWay(db, { taskId, payoutId, orderHash }) {
        FROM pftl_pointer_memos m JOIN pftl_transactions t USING (tx_hash) WHERE m.task_id = $1 AND m.pointer_kind = 'REWARD'`, [taskId]);
   for (const row of old.rows) found.push({ where: "old chain", hash: row.tx_hash, to: row.destination, drops: row.drops, validated: row.validated === true, result: row.transaction_result, at: row.close_time });
   const publications = await db.query("SELECT source_tx_hash, status FROM task_review_publications WHERE task_id = $1 AND worker_name = 'reward_scoring' AND source_tx_hash <> ''", [taskId]);
-  for (const row of publications.rows) if (row.source_tx_hash !== orderHash) found.push({ where: "review publication", hash: row.source_tx_hash, status: row.status });
+  for (const row of publications.rows) if (!own.includes(row.source_tx_hash)) found.push({ where: "review publication", hash: row.source_tx_hash, status: row.status });
   const task = await db.query("SELECT status, metadata_json->'reward_payment_guard' AS guard FROM task_projections WHERE task_id = $1", [taskId]);
   for (const { status, guard } of task.rows) {
-    const hash = guard?.transaction_receipt?.tx_hash || (guard?.order_hash && guard.order_hash !== orderHash ? guard.order_hash : "");
+    const hash = guard?.transaction_receipt?.tx_hash || (guard?.order_hash && !own.includes(guard.order_hash) ? guard.order_hash : "");
     if (hash) found.push({ where: "task's payment guard", hash, status: guard.status });
     if (status === "rewarded") found.push({ where: "task", note: "shown to the user as rewarded", payment: false });
   }
@@ -70,9 +71,12 @@ async function paidAnotherWay(db, { taskId, payoutId, orderHash }) {
 async function workerPays(db, taskId, { status, order_hash: orderHash }) {
   const task = (await db.query("SELECT status, metadata_json->'reward_payment_guard' AS guard FROM task_projections WHERE task_id = $1", [taskId])).rows[0];
   if (!task) return "no: no such task";
-  if (!OPEN.includes(status)) return `no: the payout is ${status}`;
+  if (![...OPEN, "cancelled"].includes(status)) return `no: the payout is ${status}`;
   if (task.status !== "verification_response_submitted") return `no: the task is ${task.status}`;
-  if (!["submitting", "submitted", "submit_unknown"].includes(task.guard?.status)) return `no: the task's payment guard is ${task.guard?.status || "empty"}`;
+  const guard = task.guard?.status, ended = task.guard?.reconciliation;
+  if (guard === "retry_wait") return "yes, it is already back in the queue";
+  const waits = ["submitting", "submitted", "submit_unknown"].includes(guard) || (guard === "failed_validated" && ended?.cancelled === true && ended.paid === false);
+  if (!waits) return `no: the task's payment guard is ${guard || "empty"}`;
   return task.guard.order_hash === orderHash ? "yes, looked at every 15 minutes, two at a time" : "no: the task's payment guard holds another order";
 }
 

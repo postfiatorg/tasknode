@@ -5,6 +5,7 @@ import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { databaseEnabled } from "../db/pool.js";
 import { fetchOwnedObjectsPaged } from "./terminal-balance.js";
 import { noRecipientKeyError, readRecipientAccount, recipientKeyNotOnChain } from "./fastpay-pool-sync.js";
+import { readCoinViewFrom } from "./fastpay-payout-repair.js";
 import { readStoredOrderFate } from "./fastpay-stuck-orders.js";
 import { decidedByFiling, paymentInBlock, settleStoredOrder } from "./fastpay-order-settle.js";
 import { pinRawCidv1Block } from "../context-ipfs.js";
@@ -821,6 +822,7 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
     fastpayDomain,
     fastpayRecoveryWindow,
     listPayoutObjects,
+    readCoinView: overrides.readCoinView || (rpc && isOptionDSigner ? () => readCoinViewFrom(rpc, payoutSigner.publicKeyHex) : null),
     submitFastPayOrder,
     queryFastPayOrder,
     verifyFastPayCertificate,

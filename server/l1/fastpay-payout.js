@@ -228,6 +228,8 @@ export function createFastPayPayoutDriver({
   fastpayDomain = null,
   fastpayRecoveryWindow = null,
   listPayoutObjects = null,
+  readCoinView = null,
+  coinWait = {},
   signOwnedTransferOrder = null,
   readOrderFate = null,
   env = process.env,
@@ -539,18 +541,24 @@ export function createFastPayPayoutDriver({
 
         const probe = buildOrder({ objectId: "00".repeat(32), version: 0, nonce: 0 }, true);
         const leaseArgs = { payoutId: id, minAtoms: payAtoms + probe.minimum };
-        let leased = await leaseCoinOnChain({ store, leaseArgs, listPayoutObjects });
+        const lease = () => leaseCoinOnChain({ store, leaseArgs, listPayoutObjects, readCoinView, ...coinWait });
+        // Reading the chain takes time, so the order's heights are then read again before anything is signed.
+        const heightsAgain = async () => Object.assign(recoveryBase, sameCommitteeHeights(
+          await fastpayRecoveryWindow({ chainId: domain.chain_id }), { committeeEpoch, committeeSize, committeeQuorum }));
+        let leased = await lease();
         // A caller that names extra inputs manages those objects itself, so the pool is not filled around them.
         const namesOwnInputs = Array.isArray(extraInputs) && extraInputs.length > 0;
         if (!leased && !namesOwnInputs && typeof listPayoutObjects === "function"
             && typeof store.seedObjects === "function") {
           await addChainObjectsToPool({ store, listPayoutObjects, payoutAccount: senderAccount });
-          // Reading the chain took time, so the order's heights are read again before anything is leased or signed.
-          Object.assign(recoveryBase, sameCommitteeHeights(
-            await fastpayRecoveryWindow({ chainId: domain.chain_id }), { committeeEpoch, committeeSize, committeeQuorum }));
+          await heightsAgain();
           // Another worker may have added the same objects first, so the pool is asked again whatever this one added.
-          leased = await leaseCoinOnChain({ store, leaseArgs, listPayoutObjects });
+          leased = await lease();
         }
+        if (leased?.waited) await heightsAgain().catch(async (error) => {
+          await store.releaseObjectLease({ objectId: leased.objectId, objectVersion: leased.version, payoutId: id });
+          throw error;
+        });
         if (leased?.alreadyPersisted && leased.existingPayout) {
           persisted = leased.existingPayout;
         } else {
