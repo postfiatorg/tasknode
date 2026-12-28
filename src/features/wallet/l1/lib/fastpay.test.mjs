@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { installStorage } from './test-storage.mjs';
 import {
   FASTPAY_DEFAULT_QUORUM,
   OWNED_DEPOSIT_DEFAULT_FEE_ATOMS,
@@ -34,6 +35,7 @@ import {
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 import * as wasmModule from '../wasm/postfiat_wallet_wasm.js';
 
+installStorage();
 const wasmBytes = await readFile(new URL('../wasm/postfiat_wallet_wasm_bg.wasm', import.meta.url));
 wasmModule.initSync({ module: wasmBytes });
 
@@ -215,10 +217,12 @@ for (const [size, quorum] of [[6, 5], [7, 5], [25, 17]]) {
     const review = await quoteFastPayTransfer(args);
     assert.equal(review.quorum, quorum);
     assert.equal(review.inputs, inputs);
+    installStorage();
     await assert.rejects(executeFastPayTransfer({ ...args, maxFeeAtoms: 1 }), /fee increased/);
     assert.equal(requests, 0);
     // A session that ends while the fee is re-read: the quote forgives the failed read, signing must not follow.
     let ended = false;
+    installStorage();
     await assert.rejects(executeFastPayTransfer({
       ...args,
       call: async (method, params) => {
@@ -228,9 +232,11 @@ for (const [size, quorum] of [[6, 5], [7, 5], [25, 17]]) {
       assertCurrent: () => { if (ended) throw new Error('L1 account session changed or locked'); },
     }), /session changed or locked/);
     assert.equal(requests, 0);
+    installStorage();
     await assert.rejects(executeFastPayTransfer(args), err => err instanceof FastPayQuorumError && err.quorum === quorum);
     assert.equal(applies, 0);
     available++;
+    installStorage();
     const result = await executeFastPayTransfer({ ...args, maxFeeAtoms: review.minimum_fee });
     assert.equal(String(result.feeAtoms), review.minimum_fee);
     assert.equal(result.votes.length, quorum);
@@ -243,6 +249,7 @@ for (const [size, quorum] of [[6, 5], [7, 5], [25, 17]]) {
           owner_signature_hex: 'ab'.repeat(48_000),
         }),
       };
+      installStorage();
       await assert.rejects(executeFastPayTransfer({ ...args, wasm: oversizedSigner }), /signed fee budget/);
       assert.equal(applies, 1, 'never submit a certificate above the signed budget');
     }
@@ -271,8 +278,10 @@ test('25-validator merge and unwrap meter 64 inputs and 17 votes even without a 
       return { ok: true, result: { applied: true } };
     },
   };
+  installStorage();
   const merge = await executeFastPayMerge(args);
   assert.equal(merge.mergedAtoms + merge.feeAtoms, 6_400_000n);
+  installStorage();
   const unwrap = await executeUnwrapFromFastPay({ ...args, toAddress: alice.address, amountAtoms: 6_350_000n });
   assert.equal(unwrap.amountAtoms + unwrap.changeAtoms + unwrap.feeAtoms, 6_400_000n);
 });

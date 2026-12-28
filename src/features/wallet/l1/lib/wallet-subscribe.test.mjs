@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { installStorage } from './test-storage.mjs';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 
 const TEST_ADDRESS = 'pf' + 'a1'.repeat(32);
 const TEST_EVERYDAY_PUBKEY_HEX = 'cd'.repeat(64);
 const TEST_ROOT_PUBKEY_HEX = 'ef'.repeat(32);
 
+installStorage();
 const vaults = new Map();
 let nextPubkeyHex = TEST_EVERYDAY_PUBKEY_HEX;
 
@@ -45,6 +47,7 @@ const hooks = registerHooks({
                 root_backup_json: '{"k":"root-stub"}',
                 everyday_backup_json: '{"k":"everyday-stub"}',
               }),
+              wallet_fastpay_unwrap_lock_id: () => '7e'.repeat(48),
               root_wallet_sign_everyday_tx: (_backup, _epoch, family, payloadJson) => family === 'fastpay-unwrap' ? ({
                 order: JSON.parse(payloadJson),
                 owner_pubkey_hex: bridge.getNextPubkeyHex(),

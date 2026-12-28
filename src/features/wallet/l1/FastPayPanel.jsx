@@ -3,6 +3,7 @@ import { amount } from './format.js';
 import { pftInputAtoms } from './lib/tx-builder.js';
 import { estimateFastPayFeeAtoms, FASTPAY_MAX_INPUTS, OWNED_DEPOSIT_DEFAULT_FEE_ATOMS } from './lib/fastpay.js';
 import { Amount, Notice, Skeleton, Spinner } from './ui.jsx';
+import HeldPft from './HeldPft.jsx';
 
 export default function FastPayPanel({ client, balances, loading, syncing = false, onRefresh, children }) {
   const [mode, setMode] = useState(''); // '' | 'wrap' | 'unwrap'
@@ -189,6 +190,7 @@ export default function FastPayPanel({ client, balances, loading, syncing = fals
         </Notice>
       )}
 
+      <HeldPft client={client} balances={balances} />
       {!waiting && status && <Notice tone={status.tone} role={status.tone === 'danger' ? 'alert' : 'status'}>{status.text}</Notice>}
     </div>
   );

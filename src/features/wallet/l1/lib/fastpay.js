@@ -2,6 +2,8 @@
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
+import { FIRST_BLOCK, ON_HOLD, OTHER_ORDER, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { adoptOrder, dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
 import {
   FASTPAY_DEFAULT_QUORUM, FASTPAY_MAX_COMMITTEE_SIZE, FASTPAY_MAX_INPUTS,
@@ -32,6 +34,7 @@ export class FastPayQuorumError extends Error {
     this.quorum = details.quorum || 0;
     this.failures = details.failures || [];
     this.lockId = details.lockId || '';
+    this.answers = details.answers;
   }
 }
 
@@ -695,12 +698,19 @@ function serializeFastPayCertificate(built, votes, operation) {
   return { certificate, certJson };
 }
 
+const LAST_ANSWERS_MS = 3_000;
+// When some voted and others only wait for the next block, the same order is asked for again: a validator that already
+// voted gives its vote once more, and no second order ever exists for the coin.
+const ASK_AGAIN_MS = 2_000, ASK_AGAIN_TIMES = 3;
+const NO_ANSWERS = { clearNo: false, askAgain: false };
+
 async function collectValidatorVotes({ call, method, signedOrderJson, validators, quorum, lockId, verifyVote }) {
   const votes = [];
   const failures = [];
   const seen = new Set();
   const memberIds = new Set(validators.map(v => v.validatorId));
-  let remaining = validators.length;
+  let remaining = validators.length, clearNo = 0, soon = 0, yes = 0, allAnswered;
+  const everyAnswer = new Promise(resolve => { allAnswered = resolve; });
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -710,7 +720,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
       const detail = failures.slice(0, 3).map(f => `${f.validator_id}: ${f.message}`).join('; ');
       reject(new FastPayQuorumError(
         `FastPay collected ${votes.length}/${quorum} validator votes${detail ? ` (${detail})` : ''}`,
-        { votes, quorum, failures, lockId },
+        { votes, quorum, failures, lockId, answers: Promise.race([everyAnswer, new Promise(done => { setTimeout(done, LAST_ANSWERS_MS, NO_ANSWERS); })]) },
       ));
     };
     const maybeComplete = () => {
@@ -729,12 +739,19 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
       finishFailure();
       return;
     }
+    const answered = (ok, message) => {
+      if (ok) yes += 1;
+      else if (voteNotLocked(message)) clearNo += 1;
+      if (!ok && voteSoon(message)) soon += 1;
+      if (remaining === 0) allAnswered({ clearNo: clearNo === validators.length, askAgain: yes > 0 && yes + soon >= quorum });
+    };
 
     for (const validator of validators) {
       Promise.resolve()
         .then(() => call(method, { order_json: signedOrderJson, validator_id: validator.validatorId }))
         .then(resp => {
           remaining -= 1;
+          answered(resp?.ok === true, String(resp?.error?.message || ''));
           if (settled) return;
           const sig = String(resp?.result?.signature_hex || '').trim().toLowerCase();
           const voterId = String(resp?.result?.validator_id || validator.validatorId).trim();
@@ -748,12 +765,13 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
             const reason = resp?.ok
               ? 'invalid validator vote response'
               : (resp?.error?.message || resp?.error?.code || `${method} refused`);
-            failures.push({ validator_id: validator.validatorId, message: reason });
+            failures.push({ validator_id: validator.validatorId, message: reason, heldOrder: resp?.error?.held_order });
           }
           maybeComplete();
         })
         .catch(error => {
           remaining -= 1;
+          answered(false, String(error?.message || ''));
           if (settled) return;
           failures.push({ validator_id: validator.validatorId, message: error?.message || String(error) });
           maybeComplete();
@@ -778,7 +796,66 @@ async function fetchFastPayContext(call, { operation, ownerPublicKeyHex, inputsC
   const committee = rpcResult(committeeResp);
   const validated = validateCommitteeAndCapabilities({ committee, capabilities });
   const quoteFeeAtoms = quoteResp?.ok ? quoteFloorOrZero(quoteResp.result) : 0n;
-  return { ...validated, quoteFeeAtoms, durable: capabilities.durable_enqueue === true };
+  return { ...validated, quoteFeeAtoms, durable: capabilities.durable_enqueue === true, readAt: Date.now() };
+}
+
+const ORDER_READ_STALE_MS = 3_000;
+const ORDER_MIN_BLOCKS_LEFT = 3;
+// After signing, before anything is saved or sent: votes for an order that is about to expire would only lock the coin.
+async function requireOrderTime(call, context, order) {
+  if (Date.now() - context.readAt <= ORDER_READ_STALE_MS) return;
+  const response = await call('owned_recovery_capabilities', {});
+  const heights = [rpcResult(response)?.current_height, response.fleet_height].map(Number).filter(Number.isSafeInteger);
+  if (order.recovery.expires_at_height + 1 - Math.max(...heights) < ORDER_MIN_BLOCKS_LEFT) {
+    throw Object.assign(new Error('This took too long, so nothing was sent. Please try again.'), { code: 'fastpay_order_expiring' });
+  }
+}
+
+// From here on a coin may be locked. The saved order is what finishes the payment or frees the coin later.
+async function voteAndApply({ call, wasm, context, built, operation, kind, storage, verifyVote, apply }) {
+  await requireOrderTime(call, context, built.order);
+  const lockId = built.order?.recovery?.lock_id || '';
+  const saved = await saveOrder({ operation, kind, signedOrder: built.signedOrder, inputs: built.inputs, storage });
+  const unwrap = operation === 'unwrap';
+  let votes;
+  for (let again = 0; !votes; again += 1) try {
+    ({ votes } = await collectValidatorVotes({
+      call, method: unwrap ? 'owned_unwrap_sign_v3' : 'owned_sign_v3', verifyVote,
+      signedOrderJson: built.signedOrderJson, validators: context.validators, quorum: context.quorum, lockId,
+    }));
+  } catch (error) {
+    const answers = await error.answers ?? NO_ANSWERS;
+    if (answers.askAgain && again < ASK_AGAIN_TIMES) { await new Promise(resolve => { setTimeout(resolve, ASK_AGAIN_MS); }); continue; }
+    if (error instanceof FastPayQuorumError && answers.clearNo && !again) {
+      dropOrder(saved, storage);
+      const reason = error.failures[0]?.message || 'no answer', held = error.failures.find(failure => failure.heldOrder)?.heldOrder;
+      if (held && adoptOrder(held, built.signedOrder, storage)) error.message = 'This PFT is held by another payment of this wallet, from another device, browser or an earlier visit. Nothing was sent. This wallet now settles that payment too; the rest of your PFT can be used at once.';
+      else if (error.failures.some(failure => ON_HOLD.test(failure.message))) error.message = 'FastPay is paused for maintenance. Nothing was sent. Normal payments (L1 Consensus) work.';
+      else error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))
+        ? 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.'
+        : `The validators did not accept the payment (${reason}). Nothing was sent.`;
+    } else if (error instanceof FastPayQuorumError && error.failures.filter(failure => OTHER_ORDER.test(failure.message)).length > context.validators.length - context.quorum) {
+      // An earlier order for this coin that this browser does not know. Neither of the two can get enough votes any more.
+      error.message = 'This PFT is still held by an earlier payment that never finished, so nothing was paid. It stays set aside. Send again and the wallet uses your other PFT.';
+    } else if (error instanceof FastPayQuorumError) {
+      error.message = `The payment did not go through (${error.votes.length}/${error.quorum} validator votes). No PFT was paid. The PFT for it stays set aside until about block ${built.order.recovery.recovery_closes_at_height}, then this wallet gets it back by itself. Do not try again from another device or browser before that block: it could lock the PFT for good.`;
+    }
+    throw error;
+  }
+  const { certificate, certJson } = serializeFastPayCertificate(built, votes, kind);
+  noteOrder(saved, { certificate }, storage);
+  const digest = unwrap ? wasm?.wallet_fastpay_unwrap_certificate_digest : wasm?.wallet_fastpay_transfer_certificate_digest;
+  const txId = typeof digest === 'function' ? digest(certJson) : lockId;
+  let outcome;
+  try {
+    outcome = apply ? await apply({ certificate, certJson, txId })
+      : { status: 'finalized', applyResult: rpcResult(await call(unwrap ? 'owned_unwrap_apply_v3' : 'owned_apply_v3', { cert_json: certJson })) };
+  } catch (error) {
+    throw Object.assign(new Error('The validators agreed to the payment, but their last answer did not arrive. Do not send it again. This wallet finishes it by itself in the next blocks.'),
+      { code: 'fastpay_finishing', lockId, txId, cause: error });
+  }
+  if (outcome.status === 'finalized') noteOrder(saved, { applied: true }, storage);
+  return { ...outcome, lane: 'fastpay', txId, lockId, votes, certificate, feeAtoms: built.feeAtoms };
 }
 
 export async function executeWrapToFastPay({
@@ -960,40 +1037,19 @@ export async function executeFastPayTransfer(args) {
   // The fee quote above forgives a failed read, so a session that ended during it is caught here, before signing.
   args.assertCurrent?.();
   const built = buildFastPayTransfer({ ...options, everydayBackup, wasm, maxFeeAtoms });
-  const lockId = built.order?.recovery?.lock_id || '';
   const verifyVote = finality?.voteVerifier(built.order, context);
-  if (finality && context.durable) {
+  const durable = Boolean(finality && context.durable);
+  if (durable) {
     if (typeof wasm.wallet_fastpay_transfer_certificate_digest !== 'function'
         || typeof wasm.wallet_verify_fastpay_apply_ack !== 'function'
         || typeof wasm.wallet_fastpay_transfer_lock_id !== 'function') throw Error('FastPay verifier unavailable');
     finality.checkRecoveryStorage(built.signedOrder.owner_pubkey_hex, built.bytes + context.quorum * VOTE_OVERHEAD, args.storage);
   }
-  const { votes } = await collectValidatorVotes({
-    call,
-    method: 'owned_sign_v3', verifyVote,
-    signedOrderJson: built.signedOrderJson,
-    validators: context.validators,
-    quorum: context.quorum,
-    lockId,
+  const result = await voteAndApply({
+    call, wasm, context, built, operation: 'transfer', kind: 'transfer', storage: args.storage, verifyVote,
+    apply: durable ? certified => finality.enqueueTransfer({ call, wasm, context, storage: args.storage, ...certified }) : null,
   });
-  const { certificate, certJson } = serializeFastPayCertificate(built, votes, 'transfer');
-  const txId = typeof wasm?.wallet_fastpay_transfer_certificate_digest === 'function'
-    ? wasm.wallet_fastpay_transfer_certificate_digest(certJson)
-    : lockId;
-  const outcome = finality && context.durable
-    ? await finality.enqueueTransfer({ call, wasm, context, certificate, certJson, txId, storage: args.storage })
-    : { status: 'finalized', applyResult: rpcResult(await call('owned_apply_v3', { cert_json: certJson })) };
-  return {
-    ...outcome,
-    lane: 'fastpay',
-    txId,
-    lockId,
-    amountAtoms: built.amountAtoms,
-    feeAtoms: built.feeAtoms,
-    changeAtoms: built.changeAtoms,
-    votes,
-    certificate,
-  };
+  return { ...result, amountAtoms: built.amountAtoms, changeAtoms: built.changeAtoms };
 }
 
 export async function executeFastPayMerge({
@@ -1003,6 +1059,7 @@ export async function executeFastPayMerge({
   everydayBackup,
   keyEpoch = 1,
   wasm,
+  storage,
 }) {
   const mergeCount = Math.min(FASTPAY_MAX_INPUTS, normalizeOwnedObjects(ownedObjects).length);
   const context = await fetchFastPayContext(call, {
@@ -1022,32 +1079,8 @@ export async function executeFastPayMerge({
     keyEpoch,
     wasm,
   });
-  const lockId = built.order?.recovery?.lock_id || '';
-  const { votes } = await collectValidatorVotes({
-    call,
-    method: 'owned_sign_v3',
-    signedOrderJson: built.signedOrderJson,
-    validators: context.validators,
-    quorum: context.quorum,
-    lockId,
-  });
-  const { certificate, certJson } = serializeFastPayCertificate(built, votes, 'merge');
-  const applyResult = rpcResult(await call('owned_apply_v3', { cert_json: certJson }));
-  const txId = typeof wasm?.wallet_fastpay_transfer_certificate_digest === 'function'
-    ? wasm.wallet_fastpay_transfer_certificate_digest(certJson)
-    : lockId;
-  return {
-    status: 'finalized',
-    lane: 'fastpay',
-    txId,
-    lockId,
-    mergedCount: built.inputs.length,
-    mergedAtoms: built.mergedAtoms,
-    feeAtoms: built.feeAtoms,
-    votes,
-    certificate,
-    applyResult,
-  };
+  const result = await voteAndApply({ call, wasm, context, built, operation: 'transfer', kind: 'merge', storage });
+  return { ...result, mergedCount: built.inputs.length, mergedAtoms: built.mergedAtoms };
 }
 
 export async function executeUnwrapFromFastPay({
@@ -1060,6 +1093,7 @@ export async function executeUnwrapFromFastPay({
   everydayBackup,
   keyEpoch = 1,
   wasm,
+  storage,
 }) {
   const memos = normalizeMemos(memo);
   const memoBytes = memos.reduce((sum, item) => sum + item.memo_data.length / 2, 0);
@@ -1084,30 +1118,6 @@ export async function executeUnwrapFromFastPay({
     keyEpoch,
     wasm,
   });
-  const lockId = built.order?.recovery?.lock_id || '';
-  const { votes } = await collectValidatorVotes({
-    call,
-    method: 'owned_unwrap_sign_v3',
-    signedOrderJson: built.signedOrderJson,
-    validators: context.validators,
-    quorum: context.quorum,
-    lockId,
-  });
-  const { certificate, certJson } = serializeFastPayCertificate(built, votes, 'unwrap');
-  const applyResult = rpcResult(await call('owned_unwrap_apply_v3', { cert_json: certJson }));
-  const txId = typeof wasm?.wallet_fastpay_unwrap_certificate_digest === 'function'
-    ? wasm.wallet_fastpay_unwrap_certificate_digest(certJson)
-    : lockId;
-  return {
-    status: 'finalized',
-    lane: 'fastpay',
-    txId,
-    lockId,
-    amountAtoms: built.amountAtoms,
-    feeAtoms: built.feeAtoms,
-    changeAtoms: built.changeAtoms,
-    votes,
-    certificate,
-    applyResult,
-  };
+  const result = await voteAndApply({ call, wasm, context, built, operation: 'unwrap', kind: 'unwrap', storage });
+  return { ...result, amountAtoms: built.amountAtoms, changeAtoms: built.changeAtoms };
 }

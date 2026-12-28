@@ -12,6 +12,7 @@ import { createSubmitRecovery } from './submit-recovery.js';
 import { createProfileHandler } from './navcoin-profile.js';
 
 import { L1_READ_METHODS, L1_SUBMIT_METHODS } from '../../src/features/wallet/l1/lib/rpc-methods.js';
+import { COIN_IN_USE, REFUSALS, isVote, neverLocked, readOrder } from './fastpay-coin-guard.js';
 import { signedIn, socketSession } from './gateway-session.js';
 
 const MAX_BYTES = 1024 * 1024;
@@ -59,7 +60,7 @@ function validateRequest(request) {
   return fastPayPayloadError(request.method, request.params);
 }
 export function registerL1Gateway(server, { getSession, getTerminalSession = null, sessionCookieName, cookieValue, json, readJson, env = process.env, recoverSubmit = createSubmitRecovery(env),
-  now = () => performance.now(), relayCredential = '', getWithdrawalStore, timing = values => console.info(JSON.stringify(values)) }) {
+  now = () => performance.now(), relayCredential = '', coinGuard = null, getWithdrawalStore, timing = values => console.info(JSON.stringify(values)) }) {
   const parallel = env.L1_GATEWAY_PARALLEL === 'true';
   const debug = env.L1_LATENCY_DEBUG === 'true';
   const ttl = parallel ? Math.max(0, Math.min(5000, Number(env.L1_GATEWAY_SESSION_TTL_MS ?? 5000) || 0)) : 0;
@@ -198,13 +199,35 @@ export function registerL1Gateway(server, { getSession, getTerminalSession = nul
             }
             if (entry) {
               pending.delete(response.id);
-              if (entry.group && --entry.group.count === 0) submissions.delete(entry.group.key);
-              else entry.group?.targets.delete(entry.target);
+              ended(entry, neverLocked(response));
             }
             respond(payload, lease);
           })().catch(() => client.close(1011, 'L1 session unavailable'));
         });
 
+        function ended(entry, unlocked) {
+          const { group, target } = entry;
+          if (!group) return;
+          if (!unlocked) group.maybeLocked = true;
+          if (--group.count) { group.targets.delete(target); return; }
+          submissions.delete(group.key);
+          if (group.read && !group.maybeLocked) void group.admitted.then(held => { if (held === null) return coinGuard.release(group.read); }).catch(() => {});
+        }
+        // Remembered before the first validator is asked: this order, and no other, may use these coins.
+        async function refusedByGuard(request, group) {
+          if (!coinGuard || !group || !isVote(request.method) || typeof request.params.order_json !== 'string') return null;
+          if (!group.admitted) {
+            group.read = readOrder(request.method, request.params.order_json);
+            group.admitted = group.read ? coinGuard.admit(group.read) : Promise.resolve(null);
+          }
+          try {
+            const held = await group.admitted;
+            return held && { code: COIN_IN_USE, message: REFUSALS[COIN_IN_USE], held_order: { operation: held.operation, signed_order: held.signed_order } };
+          } catch (error) {
+            console.error('l1_fastpay_coin_guard_failed', error?.code || error?.message);
+            return { code: 'l1_fastpay_guard_unavailable', message: REFUSALS.l1_fastpay_guard_unavailable };
+          }
+        }
         // A signed order is one submission. Only distinct validator targets
         // for those exact bytes may share its slot. Every frame owns an id.
         function reserve(request, entry) {
@@ -254,12 +277,19 @@ export function registerL1Gateway(server, { getSession, getTerminalSession = nul
                 queued--; reserved = true;
                 await opened;
               }
+              const refused = error ? null : await refusedByGuard(request, entry.group);
               const authStart = performance.now();
               const lease = await auth.check();
               authMs += performance.now() - authStart;
               if (error) {
                 const id = ['string', 'number'].includes(typeof request?.id) ? request.id : null;
                 respond(JSON.stringify({ version: 'postfiat-local-rpc-v1', id, ok: false, error: { code: error, message: error } }), lease);
+                return;
+              }
+              if (refused) {
+                pending.delete(request.id);
+                ended(entry, true);
+                respond(JSON.stringify({ version: 'postfiat-local-rpc-v1', id: request.id, ok: false, error: refused }), lease);
                 return;
               }
               const payload = JSON.stringify({ version: request.version, id: request.id, method: request.method, params: request.params,

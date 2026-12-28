@@ -3,10 +3,10 @@ import { sha3_384 } from '@noble/hashes/sha3.js';
 import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { assertNoCustodyMaterial } from './custody-boundary.js';
 import { rpcResult } from './rpc-client.js';
+import { concat, number, ownerSigningBytes, transferSigningBytes, utf8 } from './fastpay-signing-bytes.js';
 import { CHAIN_ID, GENESIS_HASH } from './utils.js';
+export { transferSigningBytes };
 
-const encoder = new TextEncoder();
-const utf8 = text => encoder.encode(text);
 const voteContext = utf8('postfiat-l1-v2/owned-transfer/v3');
 const digestPattern = /^[0-9a-f]{96}$/;
 const applyTimeout = 15000;
@@ -17,47 +17,15 @@ function bytes(hex, length) {
   for (let i = 0; i < length; i++) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
   return out;
 }
-function concat(...parts) {
-  const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
-  let offset = 0;
-  for (const part of parts) { out.set(part, offset); offset += part.length; }
-  return out;
-}
-function number(value, size = 8, little = true) {
-  if (!Number.isSafeInteger(value) || value < 0 || (size === 4 && value > 0xffffffff)) throw Error('Invalid FastPay signing integer');
-  const out = new Uint8Array(size);
-  if (size === 8) new DataView(out.buffer).setBigUint64(0, BigInt(value), little);
-  else new DataView(out.buffer).setUint32(0, value, little);
-  return out;
-}
-function text(value) {
-  if (typeof value !== 'string') throw Error('Invalid FastPay signing text');
-  const data = utf8(value);
-  return concat(number(data.length), data);
-}
-
-// Browser equivalent of server/l1/fastpay-order.js ownedTransferV3SigningBytes.
-// Bind the exact order and lock locally. Never trust proxy-supplied signing bytes.
-export function transferSigningBytes({ domain: d, recovery: r, inputs, outputs, fee, nonce, memos = [] }) {
-  const preimage = concat(
-    utf8('postfiat.fastpay.transfer-lock-preimage.v1\0'),
-    text(d.schema), text(d.chain_id), text(d.genesis_hash), number(d.protocol_version, 4), text(d.registry_id),
-    number(r.committee_epoch), number(r.valid_from_height), number(r.expires_at_height), number(r.recovery_closes_at_height),
-    number(inputs.length), ...inputs.flatMap(i => [text(i.id), number(i.version)]),
-    number(outputs.length), ...outputs.flatMap(o => [text(o.owner_pubkey_hex), number(o.value), text(o.asset)]),
-    number(fee), number(nonce), number(memos.length),
-    ...memos.flatMap(m => [text(m.memo_type), text(m.memo_format), text(m.memo_data)]),
-    utf8('postfiat.fastpay.owner-epoch.v1\0'), number(r.owner_key_epoch),
-  );
-  return concat(utf8('postfiat.owned-transfer.v3\0'), number(preimage.length), preimage, text(r.lock_id));
-}
-
 // Browser equivalent of server/l1/fastpay-order.js fastpayTransferOrderDigestV3. The chain files a FastPay payment
 // under this digest: `tx` finds the payment by it, not by the certificate digest the wallet shows as the payment id.
-export function transferOrderDigest(order) {
-  const digest = sha3_384(concat(utf8('postfiat.fastpay.transfer-order.v3'), new Uint8Array(1), transferSigningBytes(order)));
+// An unwrap is filed the same way under its own name.
+export function orderDigest(operation, order) {
+  const message = ownerSigningBytes(operation, order);
+  const digest = sha3_384(concat(utf8(`postfiat.fastpay.${operation}-order.v3`), new Uint8Array(1), message));
   return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }
+export const transferOrderDigest = order => orderDigest('transfer', order);
 
 export function voteVerifier(order, { validators }) {
   const message = transferSigningBytes(order);

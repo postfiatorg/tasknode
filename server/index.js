@@ -967,7 +967,8 @@ const server = createServer((req, res) => {
 });
 
 const { getTerminalSessionByToken } = await import("./repositories/terminal-auth.js");
-(await import("./l1/gateway.js")).registerL1Gateway(server, { getSession, getTerminalSession: getTerminalSessionByToken, sessionCookieName, cookieValue, json, readJson });
+const { coinGuardFromEnv } = await import("./l1/fastpay-coin-guard.js");
+(await import("./l1/gateway.js")).registerL1Gateway(server, { coinGuard: coinGuardFromEnv(), getSession, getTerminalSession: getTerminalSessionByToken, sessionCookieName, cookieValue, json, readJson });
 
 const processRole = tasknodeProcessRole();
 if (shouldStartBackgroundWorkers(processRole) || !shouldStartHttpServer(processRole)) {

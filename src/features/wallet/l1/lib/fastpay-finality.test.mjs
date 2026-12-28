@@ -33,6 +33,9 @@ function signedAck(order, digest, index, algorithm, keys) {
   return ack;
 }
 
+// The saved order (fastpay-orders.js) lies in the same storage and stays until the payment is in a block.
+const certificates = rows => [...rows].filter(([key]) => key.startsWith('fastpay:apply:')).map(([, value]) => value);
+
 function fixture({ size = 6, algorithm = ml_dsa65, durable = true, badVotes = false, badEnqueue = false, modifyAcks, wait } = {}) {
   const keys = algorithm === ml_dsa65 ? legacyKeys : Array.from({ length: size }, () => algorithm.keygen());
   const members = keys.map(({ publicKey }, i) => ({ validator_id: 'v' + i, public_key_hex: hex(publicKey) }));
@@ -59,7 +62,7 @@ function fixture({ size = 6, algorithm = ml_dsa65, durable = true, badVotes = fa
     assert.equal(timeout, 15000);
     const digest = wasm.wallet_fastpay_transfer_certificate_digest(params.cert_json);
     assert.deepEqual(pendingTransfers(owner, storage), [digest]);
-    assert.equal([...rows.values()][0], params.cert_json);
+    assert.equal(certificates(rows)[0], params.cert_json);
     if (params.return_on_durable_enqueue) {
       return ok({ durable_enqueued: true, certificate_digest: badEnqueue ? 'aa'.repeat(48) : digest });
     }
@@ -85,13 +88,13 @@ for (const size of [6, 25]) {
     assert.equal(result.votes.length, size === 6 ? 5 : 17);
     assert.equal(f.signs.length, size);
     assert.deepEqual(Buffer.from(transferSigningBytes(result.certificate.order)), ownedTransferV3SigningBytes(result.certificate.order));
-    assert.equal(f.rows.size, 1);
+    assert.equal(certificates(f.rows).length, 1);
     assert.deepEqual(pendingTransfers('other', f.args.storage), []);
     assert.equal(f.applies[0].return_on_durable_enqueue, true);
     assert.deepEqual(f.applies[1], { cert_json: f.applies[0].cert_json });
     resume();
     assert.equal((await result.applyCompletion).status, 'applied');
-    assert.equal(f.rows.size, 0);
+    assert.equal(certificates(f.rows).length, 0);
   });
 }
 
@@ -99,14 +102,14 @@ test('forged vote and substituted voter leave four of six', async () => {
   const f = fixture({ badVotes: true });
   await assert.rejects(f.send, /4\/5 validator votes/);
   assert.equal(f.applies.length, 0);
-  assert.equal(f.rows.size, 0);
+  assert.equal(certificates(f.rows).length, 0);
 });
 test('ambiguous enqueue retains recovery without announcing finality', async () => {
   const f = fixture({ badEnqueue: true });
   const result = await f.send();
   assert.equal(result.status, 'stalled');
   assert.equal(f.applies.length, 1);
-  assert.equal(f.rows.size, 1);
+  assert.equal(certificates(f.rows).length, 1);
 });
 test('local storage failure blocks enqueue', async () => {
   const f = fixture();
@@ -127,7 +130,7 @@ test('stalled recovery survives reload and retries identical bytes without anoth
   assert.equal(f.signs.length, 6);
   assert.equal(f.applies.length, 3);
   assert.equal(new Set(f.applies.map(p => p.cert_json)).size, 1);
-  assert.equal(f.rows.size, 0);
+  assert.equal(certificates(f.rows).length, 0);
 });
 for (const [name, modifyAcks] of [
   ['duplicate signer', acks => { acks[4] = acks[0]; }],
@@ -139,7 +142,7 @@ for (const [name, modifyAcks] of [
     const f = fixture({ modifyAcks });
     const result = await f.send();
     assert.equal((await result.applyCompletion).status, 'stalled');
-    assert.equal(f.rows.size, 1);
+    assert.equal(certificates(f.rows).length, 1);
   });
 }
 test('older proxy receives only standard two-round apply', async () => {
@@ -147,7 +150,7 @@ test('older proxy receives only standard two-round apply', async () => {
   assert.equal((await f.send()).status, 'finalized');
   assert.equal(f.applies.length, 1);
   assert.deepEqual(Object.keys(f.applies[0]), ['cert_json']);
-  assert.equal(f.rows.size, 0);
+  assert.equal(certificates(f.rows).length, 0);
 });
 
 test('an apply that never answers stalls after 15 seconds and keeps its certificate', async t => {
@@ -157,19 +160,19 @@ test('an apply that never answers stalls after 15 seconds and keeps its certific
   assert.equal(result.status, 'certified');
   t.mock.timers.tick(15000);
   assert.equal((await result.applyCompletion).status, 'stalled');
-  assert.equal(f.rows.size, 1);
+  assert.equal(certificates(f.rows).length, 1);
 });
 
 test('recovery rejects tampered local bytes before replay', async () => {
   const f = fixture({ badEnqueue: true });
   const { txId } = await f.send();
-  const [[key, value]] = f.rows;
+  const [key, value] = [...f.rows].find(([name]) => name.startsWith('fastpay:apply:'));
   const cert = JSON.parse(value);
   cert.votes[0] = cert.votes[1];
   f.rows.set(key, JSON.stringify(cert));
   await assert.rejects(retryFastPayApply({ ...f.args, txId }));
   assert.equal(f.applies.length, 1);
-  assert.equal(f.rows.size, 1);
+  assert.equal(certificates(f.rows).length, 1);
 });
 
 test('disabled certificate mode ignores durable advertisement', async () => {
@@ -182,7 +185,7 @@ test('disabled certificate mode ignores durable advertisement', async () => {
     return ok({ applied: true });
   };
   assert.equal((await f.send()).status, 'finalized');
-  assert.equal(f.rows.size, 0);
+  assert.equal(certificates(f.rows).length, 0);
 });
 
 test('17 ML-DSA-87 votes survive durable enqueue and signed apply acknowledgement checks', async () => {
@@ -192,13 +195,13 @@ test('17 ML-DSA-87 votes survive durable enqueue and signed apply acknowledgemen
   assert.equal(result.votes.length, 17);
   assert.ok(Buffer.byteLength(f.applies[0].cert_json) > 131_072);
   assert.equal((await result.applyCompletion).status, 'applied');
-  assert.equal(f.rows.size, 0);
+  assert.equal(certificates(f.rows).length, 0);
 });
 
 test('recovery accepts all 25 distinct, verified votes for a 17-vote threshold', async () => {
   const f = fixture({ size: 25, algorithm: ml_dsa87, badEnqueue: true });
   const { txId, certificate } = await f.send();
-  const [[key]] = f.rows;
+  const key = [...f.rows.keys()].find(name => name.startsWith('fastpay:apply:'));
   const bytes = transferSigningBytes(certificate.order);
   certificate.votes = f.keys.map((key, index) => ({
     validator_id: 'v' + index,
