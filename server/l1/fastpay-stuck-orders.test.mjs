@@ -759,7 +759,7 @@ function decidingChain() {
   return chain;
 }
 
-function payoutDriver(chain, { store = new InMemoryFastPayPayoutStore(), blockWaitMs = 0, settle } = {}) {
+function payoutDriver(chain, { store = new InMemoryFastPayPayoutStore(), blockWaitMs = 0, settle, decision = null } = {}) {
   store.seedObjects?.([chain.object]);
   const digest = "d1".repeat(48);
   const driver = createFastPayPayoutDriver({
@@ -777,7 +777,7 @@ function payoutDriver(chain, { store = new InMemoryFastPayPayoutStore(), blockWa
     readPaymentInBlock: async (row) => ({ inBlock: chain.blocks.has(row.orderHash), blockHeight: chain.blocks.get(row.orderHash) || 0 }),
     readOrderFate: async (row) => (chain.object.version > row.objectVersion
       ? { state: STORED_ORDER_STATES.CANCELLED, recoveredObject: { ...chain.object, valueAtoms: String(chain.object.valueAtoms) } } : { state: STORED_ORDER_STATES.EXPIRED_UNANCHORED }),
-    settleOrderOnChain: settle, blockWaitMs, blockPollMs: 5, env: { TASKNODE_FASTPAY_PAYOUTS_ENABLED: "true" }, pinEnvelope: async () => ({ ok: true }),
+    settleOrderOnChain: settle, readFilingDecision: decision, blockWaitMs, blockPollMs: 5, env: { TASKNODE_FASTPAY_PAYOUTS_ENABLED: "true" }, pinEnvelope: async () => ({ ok: true }),
   });
   const pay = (id = "task-po1") => driver.executePayout({ payoutId: id, recipientAccount: recipient.account, recipientPubkeyHex: recipient.publicKeyHex, recipientXWingPublicKey: recipientKem.publicKey, amountAtoms: 3_500_000n, allowPerAccountOptIn: true });
   return { driver, store, pay };
@@ -843,6 +843,16 @@ test("PO-1: a receiver without a payment key is told apart by the validators' re
     const outcome = await settleStoredOrder({ rpc, persisted: row, listPayoutObjects: async () => [{ objectId: row.objectId, version: row.objectVersion, valueAtoms: OBJECT_VALUE }] });
     assert.equal(outcome.state, "receiver_without_key", JSON.stringify(outcome));
   } finally { rpc.close?.(); for (const ws of server.clients) ws.terminate(); server.close(); }
+});
+
+test("PO-1: a payment the chain confirmed by a decision counts as paid, with the receipt of that filing as proof", async () => {
+  const chain = decidingChain(), filing = "cd".repeat(48); let decided = "";
+  const { driver, store, pay } = payoutDriver(chain, { settle: async (row, note) => { await note(filing); decided = "paid"; return { state: "paid" }; }, decision: async (row) => (row.filings?.includes(filing) ? decided : "") });
+  await assert.rejects(pay());
+  const digest = "d1".repeat(48), before = await store.getPayout("task-po1"); await store.savePayout("task-po1", { ...before, certificate: { ...before.signedOrder, votes: [] } });
+  const outcome = await driver.settlePayout({ payoutId: "task-po1" }), row = await store.getPayout("task-po1");
+  assert.deepEqual([outcome.state, outcome.reconciled, row.status], ["paid", "confirmed", "confirmed"]); assert.equal(row.receipt.certificateDigest, digest); assert.deepEqual(row.filings, [filing]);
+  assert.equal((await pay()).orderHash, before.orderHash); assert.equal(new Set(chain.log).size, 1, "nothing is sent a second time");
 });
 
 // Found on real validators: votes in the order they had arrived were refused by the chain, and the payment was lost.
