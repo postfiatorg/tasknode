@@ -179,6 +179,15 @@ test('the place is used by a move into FastPay, which leaves no row: over after 
   } finally { s.close(); }
 });
 
+test('a payment that agrees in everything one can see is ours, whatever its id', async () => {
+  const c = chain(), s = await site(c, false), w = wallet(s.rpc, memoryStorage(), { deliverAgainMs: 60_000 });
+  try {
+    c.delivery = 'never arrived'; const seen = over(w.pay()); while (!c.deliveries.length) await wait(2);
+    c.sequence = 5; c.height += 1; c.rows.push({ tx_id: 'by another rule', from: me, to: you, amount: 1000000, fee: 1, sequence: 5, transaction_kind: 'transparent_transfer', block_height: c.height, accepted: true });
+    while (!seen.ended) await wait(5); assert.equal(seen.value?.txId, 'by another rule', seen.error?.message);
+  } finally { s.close(); }
+});
+
 test('a full page of history is asked for again in halves', async () => {
   const c = chain(), s = await site(c, false), w = wallet(s.rpc, memoryStorage());
   try {
@@ -209,6 +218,11 @@ test('two tabs: what one has under way blocks the other at once, is shown there,
     // Both follow the same one: whoever is second leaves it closed.
     const x = wallet(s.rpc, storage), y = wallet(s.rpc, storage, { foreignMs: 0 }); c.delivery = 'waiting for a block, answer lost'; const paid = x.pay('5'); while (c.deliveries.length < 2) await wait(2); await wait(10); const other = y.outcomes.resume(me); await wait(20); c.block(); await other; await paid.catch(error => assert.equal(error.code, 'l1_closed_elsewhere')); await wait(40); assert.equal(c.paid(), 2); assert.ok(storage.length <= 1, 'at most the news'); assert.ok(!x.state().includes('unknown'));
   } finally { s.close(); }
+});
+
+test('refused, then the very same payment again: one payment and no false alarm afterwards', async () => {
+  const c = chain(), s = await site(c, false), w = wallet(s.rpc, memoryStorage());
+  try { c.delivery = 'refused'; await assert.rejects(w.pay('5')); c.delivery = 'answered'; await w.pay('5'); assert.equal(c.paid(), 1); await w.outcomes.assertPlace(me, null); await w.pay('6'); assert.equal(c.paid(), 2); } finally { s.close(); }
 });
 
 test('after a refusal the FastPay lane waits for one block', async () => {

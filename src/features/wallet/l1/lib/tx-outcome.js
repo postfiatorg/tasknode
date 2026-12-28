@@ -28,11 +28,11 @@ const fallback = { get length() { return memory.size; }, key: i => [...memory.ke
 // The rows of an account name sender, place, receiver, amount and fee. A row in this place that shows anything else than
 // this transaction is another one; where a row leaves something out, it counts as this one, never as "not made".
 function sameTransaction(record, row) {
-  if (record.txId) return row.tx_id === record.txId;
+  if (record.txId && row.tx_id === record.txId) return true;
   const { unsigned } = record, operation = unsigned.operation ?? unsigned;
   const differs = (mine, theirs) => mine !== undefined && theirs !== undefined && theirs !== null && theirs !== '' && String(mine) !== String(theirs);
   if (differs(unsigned.fee, row.fee) || differs(unsigned.transaction_kind, row.transaction_kind)) return false;
-  if (unsigned.transaction_kind !== 'issued_payment') return true;
+  if (!['transparent_transfer', 'issued_payment'].includes(unsigned.transaction_kind)) return true;
   return !differs(operation.to, row.to) && !differs(operation.amount, row.amount) && !differs(operation.asset_id, row.asset_id);
 }
 
@@ -79,6 +79,8 @@ export class TxOutcomes {
     assertNoCustodyMaterial(record, 'Saved L1 transaction');
     record.key = `${prefix(address)}${sequence}:${record.savedAt}:${Math.random().toString(36).slice(2, 8)}`;
     const news = this.#all(address).filter(row => row.state === 'news'); for (const old of news.slice(0, Math.max(0, news.length - KEEP_NEWS))) this.#drop(old);
+    // It takes the place of one that was refused, and from now on it is the one that is followed there.
+    for (const refused of this.#all(address).filter(row => row.state === 'refused' && row.sequence === sequence)) this.#drop(refused);
     this.#own.add(record.key);
     this.#write(record);
     return record;
