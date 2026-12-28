@@ -137,7 +137,13 @@ export function withNormalPayment(driver, { rpc, send = rpc, signer, domain, key
     if (row?.status === "confirmed" || (row?.lane === LANE && row.status === OPEN && row.transfer?.mayGoOut)) return { may: false, row, reason: `row is ${row.status}, ${row.lane}` };
     if (!await orderIsOver(row)) return { may: false, row, reason: "its FastPay order is not past its close, or its state cannot be read" };
     if (row?.lane !== LANE && !await hasNoPaymentKey(rpc, to)) return { may: false, row, reason: "the receiver has a payment key" };
-    const payer = await account(), quote = await rpc("transfer_fee_quote", { from: senderAccount, to, amount: Number(amount) });
+    // Account and quote may come from two validators, one of them a moment behind after the last payment.
+    let payer, quote;
+    for (let again = 0; ; again += 1) {
+      payer = await account(); quote = await rpc("transfer_fee_quote", { from: senderAccount, to, amount: Number(amount) });
+      if (again >= 5 || (quote?.sequence === payer.sequence + 1 && !quote.mempool_pending_for_sender)) break;
+      await new Promise((resolve) => { setTimeout(resolve, pollMs); });
+    }
     const same = quote?.chain_id === domain.chain_id && quote.genesis_hash === domain.genesis_hash && quote.protocol_version === domain.protocol_version && quote.from === senderAccount && quote.to === to && BigInt(quote.amount ?? -1) === amount;
     if (!same || !Number.isSafeInteger(quote.minimum_fee) || quote.minimum_fee < 1 || quote.minimum_fee > 1_000_000 || !Number.isSafeInteger(quote.quote_height)) return { may: false, row, reason: "the chain's fee quote does not fit this payment" };
     const facts = { row, to, amount, fee: quote.minimum_fee, sequence: payer.sequence + 1, quoteHeight: quote.quote_height, payer: senderAccount, payerBalance: payer.balance };
