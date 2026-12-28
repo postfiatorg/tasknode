@@ -163,6 +163,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
     call: (method, params) => core.call(method, params),
     subscribe: handler => core.subscribe(handler),
     openTransactions: () => core.openTransactions(),
+    transactionChecked: key => core.transactionChecked(key),
     transactionSeen: key => core.transactionSeen(key),
     onTransactions: handler => core.onTransactions(handler),
   }), [accountId, address, core]);

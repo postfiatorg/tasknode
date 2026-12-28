@@ -175,9 +175,10 @@ export class L1WalletCore {
   }
   // Normal transactions whose outcome is not known yet, and news of those that ended while nobody waited.
   openTransactions() { return this.unlocked ? this.#txOutcomes().list(this.address) : []; }
+  transactionChecked(key) { this.requireUnlocked(); this.#txOutcomes().checked(this.address, key); }
   transactionSeen(key) { this.requireUnlocked(); this.#txOutcomes().seen(this.address, key); }
   onTransactions(handler) { this.#outcomeHandlers.add(handler); const off = this.#outcomes?.onChange(handler); return () => { this.#outcomeHandlers.delete(handler); off?.(); }; }
-  resumeTransactions() { return this.#txOutcomes().resume(this.address); }
+  resumeTransactions(options) { return this.#txOutcomes().resume(this.address, options); }
   // Coins the wallet may spend, and what saved orders still hold. Every FastPay action chooses from `free` only.
   async #fastPayCoins(call = (method, params) => this.call(method, params)) {
     const ownerPublicKeyHex = this.#everydayPublicKeyHex || '';
@@ -225,12 +226,11 @@ export class L1WalletCore {
     return outcomes;
   }
   #startSettling() {
-    void this.resumeTransactions().catch(() => {});
     clearInterval(this.#settleTimer);
-    const pass = () => { if (this.unlocked) void this.settleFastPayOrders().catch(() => {}); };
-    this.#settleTimer = setInterval(pass, SETTLE_INTERVAL_MS);
+    const pass = (first = false) => { if (this.unlocked) { void this.settleFastPayOrders().catch(() => {}); void this.resumeTransactions({ all: first }).catch(() => {}); } };
+    this.#settleTimer = setInterval(() => pass(), SETTLE_INTERVAL_MS);
     this.#settleTimer?.unref?.();
-    pass();
+    pass(true);
   }
   async getFastPayBalance() {
     this.requireUnlocked();
@@ -501,7 +501,8 @@ export class L1WalletCore {
     this.requireUnlocked();
     const generation = this.#generation;
     const call = (method, params) => this.call(method, params);
-    if (!toSelf) this.#txOutcomes().assertNothingOpen(this.address); // the same payment by the other lane would be a second one
+    // The same payment by the other lane would be a second one.
+    if (!toSelf) { this.#txOutcomes().assertNothingOpen(this.address); await this.#txOutcomes().assertPlace(this.address, null); this.assertCurrent(generation); }
     const ownerPublicKeyHex = this.#everydayPublicKeyHex;
     const { free: ownedObjects } = await this.#fastPayCoins(call);
     this.assertCurrent(generation);

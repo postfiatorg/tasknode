@@ -21,6 +21,6 @@ export default function OpenTransactions({ client }) {
   return rows.map(row => <div key={row.key} style={{ marginBottom: 16 }}>
     {row.state === 'news' && row.outcome === 'accepted' ? <Notice tone="success" role="status" title="Your transaction went through" action={<button type="button" className="l1-btn is-sm" onClick={() => client.transactionSeen(row.key)}>OK</button>}><What show={row.show} />. Do not send it again.</Notice>
       : ['news', 'refused'].includes(row.state) ? <Notice tone="warning" role="alert" title="Your transaction was not carried out" action={<button type="button" className="l1-btn is-sm" onClick={() => client.transactionSeen(row.key)}>OK</button>}><What show={row.show} />. {row.outcome === 'rejected' ? 'The chain rejected it; only the network fee was charged.' : 'Nothing was moved.'}</Notice>
-        : <Notice tone="info" role="status" title="Outcome not known yet"><Spinner size={13} /> <What show={row.show} />. {UNKNOWN}</Notice>}
+        : <Notice tone="info" role="status" title="Outcome not known yet" action={row.mayCheck ? <button type="button" className="l1-btn is-sm" onClick={() => client.transactionChecked(row.key)}>I have checked</button> : null}><Spinner size={13} /> <What show={row.show} />. {UNKNOWN}{row.mayCheck && ` The chain gives no clear answer (place ${row.sequence} of your account). Look at Activity and ask the recipient. If it did not go through, press the button and you can send again.`}</Notice>}
   </div>);
 }

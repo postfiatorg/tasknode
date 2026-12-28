@@ -3,6 +3,7 @@ import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './util
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
 import { FIRST_BLOCK, ON_HOLD, OTHER_ORDER, PFT_ONLY, PFT_ONLY_TEXT, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { depositBytes, transactionId } from './tx-id.js';
 import { WRAP } from './tx-outcome.js';
 import { adoptOrder, dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
@@ -893,7 +894,7 @@ export async function executeWrapToFastPay({
     keyEpoch,
     wasm,
   });
-  const saved = outcomes?.save({ address, method: built.method, params: built.params, quoteHeight: built.deposit.valid_through_height - 100, validThrough: built.deposit.valid_through_height,
+  const saved = outcomes?.save({ address, method: built.method, params: built.params, quoteHeight: built.deposit.valid_through_height - 100, validThrough: built.deposit.valid_through_height, txId: transactionId(depositBytes(built.deposit, keyEpoch), keyEpoch),
     signed: { unsigned: { transaction_kind: WRAP, sequence, fee: Number(fee), amount: Number(amount) } }, intent: { kind: 'wrap', amount } });
   const lost = async error => {
     if (!saved) throw error;

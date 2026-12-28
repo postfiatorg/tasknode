@@ -2,6 +2,7 @@
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
 import { FASTPAY_MAX_PAYLOAD_BYTES } from '../../../../../shared/fastpay-protocol.js';
 import { rpcResult } from './rpc-client.js';
+import { transactionId, transferBytes } from './tx-id.js';
 const integerKeys = new Set(['amount', 'sequence', 'fee', 'epoch', 'limit', 'mint_amount', 'mint_amount_atoms', 'nav_epoch', 'redeem_amount', 'redeem_amount_atoms', 'settlement_amount', 'settlement_amount_atoms']);
 function canonical(value, key = '') {
   if (integerKeys.has(key) && /^(0|[1-9][0-9]*)$/.test(String(value))) return JSON.stringify(String(value));
@@ -123,7 +124,7 @@ export class TxBuilder {
     }
     this.#quotes.delete(quote);
     const handle = Object.freeze({ kind: intent.kind });
-    this.#signed.set(handle, { method, params: { [field]: JSON.stringify(signed) }, signed, address, intent: structuredClone(intent), quoteHeight: quote.quote_height });
+    this.#signed.set(handle, { method, params: { [field]: JSON.stringify(signed) }, signed, address, intent: structuredClone(intent), txId: isRootOptionD && intent.kind === 'transfer' ? transactionId(transferBytes(signed.unsigned, keyEpoch), keyEpoch, signed.algorithm_id) : undefined, quoteHeight: quote.quote_height });
     return handle;
   }
   // guard (optional): see RpcClient.call; a refused guard means the transaction was never sent.
