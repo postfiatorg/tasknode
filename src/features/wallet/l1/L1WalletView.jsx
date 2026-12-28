@@ -1,3 +1,4 @@
+import OpenTransactions from "./OpenTransactions.jsx";
 import { useGallery } from "./gallery/useGallery.js";
 import Profile, { useProfileLocation } from './profile/index.jsx';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -160,6 +161,9 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
     submit: (signed, options) => core.submit(signed, options),
     call: (method, params) => core.call(method, params),
     subscribe: handler => core.subscribe(handler),
+    openTransactions: () => core.openTransactions(),
+    transactionSeen: key => core.transactionSeen(key),
+    onTransactions: handler => core.onTransactions(handler),
   }), [accountId, address, core]);
   const gallery = useGallery(client);
   const assetConfig = gallery.coins?.find(coin => coin.asset_id === selectedAssetId) || null;
@@ -187,6 +191,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
     {error && <div style={{ marginBottom: 16 }}><Notice tone="danger" role="alert">{error}</Notice></div>}
     {!address ? <Gate {...{ exists, busy, passphrase, setPassphrase, seed, setSeed, openWallet, restoreBackup }} /> : <>
       {backupDue && <div style={{ marginBottom: 18 }}><Notice tone="warning" title="Back up this wallet before adding funds" action={<button type="button" className="l1-btn is-sm" onClick={downloadBackup}><Download size={14} aria-hidden />Back up now</button>}>Download the encrypted backup and keep your passphrase somewhere safe. Without both, a lost browser means lost funds.</Notice></div>}
+      <OpenTransactions client={client} />
       <nav aria-label="L1 wallet tabs" className="l1-tabs">
         <div className="l1-tabs-main">{VIEWS.map(item => <button key={item.id} type="button" className="l1-tab" aria-pressed={tab === item.id} onClick={() => onNavigate(item.id)}><item.icon size={16} aria-hidden />{item.label}</button>)}</div>
         {/* Issuer actions live on the CLI; the consumer wallet does not link to the issuer desk. */}

@@ -71,9 +71,11 @@ export function requireAccepted(txId, receipt) {
 export class TxBuilder {
   #quotes = new WeakMap();
   #signed = new WeakMap();
-  constructor(rpc, assertCurrent = () => {}) { this.rpc = rpc; this.assertCurrent = assertCurrent; }
+  // outcomes (TxOutcomes): saves what is sent and finds out what became of it when the answer is lost.
+  constructor(rpc, assertCurrent = () => {}, outcomes = null) { this.rpc = rpc; this.assertCurrent = assertCurrent; this.outcomes = outcomes; }
   async quote(intent, address) {
     this.assertCurrent();
+    this.outcomes?.assertNothingOpen(address);
     const snapshot = structuredClone(intent);
     let method, params;
     if (snapshot.kind === 'transfer') {
@@ -84,6 +86,7 @@ export class TxBuilder {
     } else throw new Error('Unsupported transaction intent');
     const quote = rpcResult(await this.rpc.call(method, params));
     this.assertCurrent(); validateQuote(snapshot, quote, address);
+    await this.outcomes?.assertPlace(address, Number(quote.sequence)); this.assertCurrent();
     this.#quotes.set(quote, { intent: canonical(snapshot), snapshot: canonical(quote), address });
     return quote;
   }
@@ -120,7 +123,7 @@ export class TxBuilder {
     }
     this.#quotes.delete(quote);
     const handle = Object.freeze({ kind: intent.kind });
-    this.#signed.set(handle, { method, params: { [field]: JSON.stringify(signed) } });
+    this.#signed.set(handle, { method, params: { [field]: JSON.stringify(signed) }, signed, address, intent: structuredClone(intent), quoteHeight: quote.quote_height });
     return handle;
   }
   // guard (optional): see RpcClient.call; a refused guard means the transaction was never sent.
@@ -128,12 +131,25 @@ export class TxBuilder {
     this.assertCurrent();
     const signed = this.#signed.get(handle);
     if (!signed) throw new Error('Signed transaction is stale or already submitted');
-    this.#signed.delete(handle); // Never replay automatically after transport uncertainty.
-    // Allow finality plus bounded read-only recovery after a proxy error. This
-    // handle has already been consumed; neither layer retries the submission.
-    const result = rpcResult(await (guard ? this.rpc.call(signed.method, signed.params, 180000, guard) : this.rpc.call(signed.method, signed.params, 180000)));
+    this.#signed.delete(handle);
+    this.outcomes?.assertNothingOpen(signed.address);
+    const saved = this.outcomes?.save(signed);
+    // An answer that is missing or says no is no outcome: see tx-outcome.js. Without it, nothing is ever sent again.
+    const outcomeOf = async error => {
+      if (!saved || error.code === 'l1_not_dispatched') { if (saved) this.outcomes.done(saved); throw error; }
+      const outcome = await this.outcomes.settle(saved, error);
+      this.outcomes.close(saved, outcome);
+      if (outcome.state === 'refused') throw outcome.error;
+      if (outcome.state === 'replaced') throw Object.assign(new Error('This transaction was not carried out: another one of this wallet took its place. Review it again if you still want it.'), { code: 'l1_replaced' });
+      onTxId?.(outcome.txId);
+      return { txId: outcome.txId, receipt: requireAccepted(outcome.txId, outcome.receipt), finality: null };
+    };
+    // Allow finality plus bounded read-only recovery after a proxy error.
+    let result;
+    try { result = rpcResult(await (guard ? this.rpc.call(signed.method, signed.params, 180000, guard) : this.rpc.call(signed.method, signed.params, 180000))); }
+    catch (error) { return outcomeOf(error); }
     const txId = result?.tx_id;
-    if (typeof txId !== 'string' || !txId) throw new Error('Submission returned no transaction id; check activity before retrying');
+    if (typeof txId !== 'string' || !txId) return outcomeOf(new Error('L1 RPC timed out: submission returned no transaction id; check activity before retrying'));
     onTxId?.(txId); // Let the caller keep the id before the receipt wait, which can time out.
     const deadline = Date.now() + timeoutMs;
     let receipt = explicitReceipt(txId, result);
@@ -141,8 +157,11 @@ export class TxBuilder {
       this.assertCurrent();
       await new Promise(resolve => setTimeout(resolve, pollMs));
       this.assertCurrent();
-      receipt = explicitReceipt(txId, rpcResult(await this.rpc.call('receipts', { tx_id: txId })));
+      try { receipt = explicitReceipt(txId, rpcResult(await this.rpc.call('receipts', { tx_id: txId }))); }
+      catch (error) { if (!saved) throw error; }
     }
+    if (!receipt && saved) return outcomeOf(new Error('L1 RPC timed out: no receipt yet'));
+    if (saved && receipt) this.outcomes.done(saved);
     this.assertCurrent();
     return { txId, receipt: requireAccepted(txId, receipt), finality: result.finality || null };
   }

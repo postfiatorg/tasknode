@@ -61,7 +61,7 @@ export function withNormalPayment(driver, { rpc, send = rpc, signer, domain, key
     if ((await account()).sequence < sequence) return { state: seen.state === "refused" ? "unclear" : "open" };
     if (seen.state === "refused") return seen;      // refused in a block, and its place is used up
     const history = await rpc("account_tx", { address: senderAccount, from_height: Math.max(1, quoteHeight - 1), limit: 512 });
-    const other = (history?.rows || []).find((row) => row.from === senderAccount && Number(row.sequence) === sequence && row.tx_id !== txId && !/owned|fastpay|fast_pay/i.test(row.transaction_kind || ""));
+    const other = (history?.rows || []).find((row) => row.from === senderAccount && Number(row.sequence) === sequence && row.tx_id !== txId && !/^owned_(transfer|unwrap)/.test(row.transaction_kind || ""));
     const again = await lookUp(txId);
     if (again.state !== "absent") return again;
     return other ? { state: "dead", takenBy: other.tx_id } : { state: "unclear" };

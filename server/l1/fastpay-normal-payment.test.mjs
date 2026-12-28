@@ -80,7 +80,7 @@ test("signed anew only when the chain proves the old one dead", options, async (
   // Its place is used up but nobody shows by whom: perhaps a validator that lags. Nothing is signed.
   c.sequence += 1; await assert.rejects(d.executePayout(a), { code: "fastpay_waiting_for_block" }); assert.equal((await d.store.getPayout(a.payoutId)).transfer.txId, first.txId);
   c.history.push({ from: wallet.address, sequence: c.sequence, tx_id: "other", transaction_kind: "owned_transfer_v3" }); await assert.rejects(d.executePayout(a), { code: "fastpay_waiting_for_block" }, "a FastPay row has no place in the sequence");
-  c.history.push({ from: wallet.address, sequence: c.sequence, tx_id: "other", transaction_kind: "asset_create" }); c.mood = "block";
+  c.history.push({ from: wallet.address, sequence: c.sequence, tx_id: "other", transaction_kind: "fastlane_owned_deposit" }); c.mood = "block";
   const paid = await d.executePayout(a); assert.notEqual(paid.txHash, first.txId); assert.equal(c.paid(a.recipientAccount), 1); const row = await d.store.getPayout(a.payoutId); assert.equal(row.endedTransfers[0].txId, first.txId); assert.equal(row.orderHash, first.txId, "the task finds it under the first id");
   // Refused in a block: known, not paid, and a new one next time.
   const b = reward("r"); c.mood = "refuse"; await assert.rejects(d.executePayout(b), /normal_payment_refused/); assert.equal((await d.store.getPayout(b.payoutId)).status, "cancelled"); c.mood = "block"; c.keyed.add(b.recipientAccount);
