@@ -10,11 +10,14 @@
 // it again never pays twice: the signed transfer is stored first, and the same one is looked up and sent again.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRewardHeld } from "../server/reward-hold.js";
 import { auditPayouts } from "./l1-fastpay-payout-audit.mjs";
 
-export async function normalPayment({ payoutId, submit = false, driver, db, rpc } = {}) {
+export async function normalPayment({ payoutId, submit = false, driver, db, rpc, env = process.env } = {}) {
   const row = await driver.store.getPayout(payoutId);
   if (!row) return { action: "refused", reason: "no such payout" };
+  const owner = (await db.query("SELECT account_id FROM task_projections WHERE task_id = $1", [row.taskId])).rows[0]?.account_id;
+  if (row.status !== "confirmed" && isRewardHeld(owner, env)) return { action: "refused", payoutId, reason: "the account is on hold (TASKNODE_REWARD_HOLD_ACCOUNTS)" };
   if (row.status === "confirmed") return row.receipt?.lane === "consensus_pft" ? { action: "none", reason: "paid, a block contains it", txId: row.receipt.txHash, blockHeight: row.receipt.blockHeight } : { action: "refused", reason: "row is confirmed: the closed payout has its own tool" };
   const sent = row.lane === "consensus_pft" && row.transfer?.mayGoOut === true && row.status === "fallback_unknown";
   if (!sent) {

@@ -10,11 +10,14 @@
 // the old one is cancelled on the chain, and once it holds a new order this tool only continues with that one.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRewardHeld } from "../server/reward-hold.js";
 import { auditPayouts } from "./l1-fastpay-payout-audit.mjs";
 
-export async function repayPayout({ payoutId, submit = false, driver, db, rpc, recipientOf } = {}) {
+export async function repayPayout({ payoutId, submit = false, driver, db, rpc, recipientOf, env = process.env } = {}) {
   const store = driver.store, row = await store.getPayout(payoutId);
   if (!row) return { action: "refused", reason: "no such payout" };
+  const owner = (await db.query("SELECT account_id FROM task_projections WHERE task_id = $1", [row.taskId])).rows[0]?.account_id;
+  if (isRewardHeld(owner, env)) return { action: "refused", payoutId, reason: "the account is on hold (TASKNODE_REWARD_HOLD_ACCOUNTS)" };
   const reopened = Boolean(row.receiptWithoutBlock || row.cancelledOrders?.some?.((old) => old.receiptWithoutBlock));       // an earlier run of this tool has begun
   if (row.status === "confirmed") {
     const receipt = await driver.paidOnChain({ payoutId, orderHash: row.orderHash });

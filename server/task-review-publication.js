@@ -1,3 +1,4 @@
+import { heldRewardAccounts } from "./reward-hold.js";
 import { CHAIN_ID as L1_CHAIN_ID } from "../shared/l1-domain.js";
 import { pinContextIpfsJson } from "./context-ipfs.js";
 import { runPftlCacheReducerOnce } from "./pftl-cache-reducer.js";
@@ -480,7 +481,7 @@ export function isAccountBlacklistedError(error) {
   return String(error.message || error).startsWith("account_blacklisted");
 }
 
-export async function claimVerificationResponses({ limit = 1 } = {}) {
+export async function claimVerificationResponses({ limit = 1, env = process.env } = {}) {
   const staleSeconds = workerClaimStaleSeconds();
   return transaction(async (client) => {
     const result = await client.query(
@@ -491,6 +492,7 @@ export async function claimVerificationResponses({ limit = 1 } = {}) {
           AND COALESCE(metadata_json->'workers'->'reward_scoring'->>'published', '') <> 'true'
           AND NOT EXISTS (SELECT FROM reinstatement_cases rc WHERE rc.task_id=task_projections.task_id)
           ${REWARD_CLAIM_BLACKLIST_EXCLUSION_SQL}
+          AND COALESCE(account_id, '') <> ALL($3::text[]) -- on hold: not even scored
           AND NOT EXISTS (
             SELECT 1
             FROM task_review_publications pub
@@ -524,7 +526,7 @@ export async function claimVerificationResponses({ limit = 1 } = {}) {
         LIMIT $2
         FOR UPDATE SKIP LOCKED
       `,
-      [staleSeconds, Math.min(Math.max(Number(limit) || 1, 1), 3)]
+      [staleSeconds, Math.min(Math.max(Number(limit) || 1, 1), 3), heldRewardAccounts(env)]
     );
     for (const row of result.rows) {
       await client.query(

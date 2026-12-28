@@ -1,3 +1,4 @@
+import { isRewardHeld } from "./reward-hold.js";
 import { dailyAirdropDigest, dailyAirdropPftToDrops } from "./profile-daily-airdrop-payload.js";
 
 export function dailyAirdropRecoveryDigest(run, issuance) {
@@ -17,6 +18,8 @@ export function dailyAirdropHasSubmissionEvidence(row = {}) {
 export async function assertDailyAirdropPaymentAllowed(client, { run, issuance = {}, recipientWallet }, env = process.env) {
   const heldRuns = String(env.TASKNODE_DAILY_AIRDROP_HELD_RUN_IDS || "").split(",").map(id => id.trim());
   if (heldRuns.includes(run.id)) throw new Error("daily_airdrop_run_operator_held");
+  // Before anything is claimed, so no try is used up and the scored day stays payable.
+  if (isRewardHeld(run.account_id, env)) throw new Error("daily_airdrop_account_on_hold");
   if (dailyAirdropHasSubmissionEvidence(issuance)) {
     throw new Error("daily_airdrop_submission_evidence_requires_reconciliation");
   }

@@ -141,6 +141,36 @@ test("the daily airdrop: no key means a transfer, stored under the issuance and 
   assert.equal([...c.txs.values()][0].amount, 750_000_000); await issue(); assert.equal(c.paid(a.recipientAccount), 1); await clean();
 });
 
+test("an account on hold gets nothing by review, tool or airdrop while another is paid; off the list it goes on by itself", options, async () => {
+  await clean(); const c = chain(), d = { ...lane(c), rpc: c.rpc, chainId: domain.chain_id }, who = { held: reward("h"), free: reward("f") }, id = (k) => who[k].payoutId, kept = process.env.TASKNODE_REWARD_HOLD_ACCOUNTS, runs = {};
+  const { claimVerificationResponses } = await import("../task-review-publication.js"), { processVerificationResponse } = await import("../task-review-reward.js"), { noteHeldRewards, REWARD_HOLD } = await import("../reward-hold.js");
+  const { executeTaskRewardFastPayPayout, resolveTaskRewardPayoutLane } = await import("./fastpay-reward-lane.js"), { issueLatestDailyAirdrop } = await import("../profile-daily-airdrop-issuance.js"), { normalPayment } = await import("../../scripts/l1-normal-payment.mjs"), { repayPayout } = await import("../../scripts/l1-fastpay-payout-repay.mjs");
+  const none = async () => null, task = async (k) => (await query("SELECT * FROM task_projections WHERE task_id = $1", [id(k)])).rows[0], ours = async () => (await claimVerificationResponses({ limit: 3 })).filter((row) => [id("held"), id("free")].includes(row.task_id)).map((row) => row.task_id);
+  const pay = async (k) => { const row = await task(k), { fastpayRecipient } = await resolveTaskRewardPayoutLane({ row, fastpayDriver: d, env: { TASKNODE_L1_ENABLED: "true" }, getLinkedL1WalletFn: none, findLinkedL1WalletOwnerFn: none }); return executeTaskRewardFastPayPayout({ row, fastpayDriver: d, fastpayRecipient, rewardAmountDrops: "5000000", taskIsL1: true, updateRewardPaymentGuardFn: none }); };
+  const airdrop = (k) => issueLatestDailyAirdrop({ accountId: id(k), runId: runs[k], fastpayDriver: d, env: { ...process.env, TASKNODE_L1_ENABLED: "true" }, deps: { getAccountNetworkModeFn: async () => "l1_testnet_1", getLinkedL1WalletFn: none, findLinkedL1WalletOwnerFn: none, recordObservability: none } });
+  try {
+    await query("UPDATE task_projections SET status = 'cancelled' WHERE status = 'verification_response_submitted'");
+    for (const k of ["held", "free"]) {
+      await query("INSERT INTO task_projections (task_id, account_id, subject_wallet, status, updated_at) VALUES ($1, $1, $2, 'verification_response_submitted', now() - interval '9 days')", [id(k), who[k].recipientAccount]);
+      runs[k] = `airdrop-${id(k)}`; await query("INSERT INTO profile_daily_airdrop_runs (id, account_id, run_date, run_mode, is_canonical, status, daily_airdrop_pft, retention_value_score, input_hash, input_snapshot, provider, model, prompt_version, prompt_digest, completed_at) VALUES ($1, $2, timezone('UTC', now())::date, 'production', true, 'completed', 7, 80, 'x', $3, 'x', 'x', 'x', 'x', now())", [runs[k], id(k), JSON.stringify({ airdrop_recipient: { l1_address: who[k].recipientAccount, wallet_address: who[k].recipientAccount } })]);
+    }
+    process.env.TASKNODE_REWARD_HOLD_ACCOUNTS = ` somebody-else , ${id("held")} `;
+    assert.equal(await noteHeldRewards(), 1); assert.equal(await noteHeldRewards(), 0, "said once"); const waiting = await task("held"); assert.equal(waiting.status, "verification_response_submitted"); assert.equal(waiting.metadata_json.workers.reward_scoring.last_error, REWARD_HOLD);
+    assert.deepEqual(await ours(), [id("free")], "the held one is not even taken up for scoring"); await assert.rejects(processVerificationResponse(waiting, { fastpayDriver: d }), { code: REWARD_HOLD, submissionAttempted: false });
+    assert.equal((await pay("free")).lane, "consensus_pft"); await assert.rejects(airdrop("held"), /account_on_hold/); assert.equal((await airdrop("free")).issuance.status, "submitted");
+    assert.equal((await query("SELECT count(*)::int AS n FROM profile_daily_airdrop_issuances WHERE run_id = $1", [runs.held])).rows[0].n, 0, "no try is used up");
+    await query("INSERT INTO l1_fastpay_payouts (payout_id, task_id, lane, status, object_id, object_version, order_hash, record_json) VALUES ($1, $1, 'fastpay', 'submit_unknown', $1, 1, $2, $3)", [id("held"), `${run}99`.padStart(96, "e"), JSON.stringify({ recipientAccount: who.held.recipientAccount, amountAtoms: "5000000" })]);
+    for (const tool of [normalPayment, repayPayout]) { const said = await tool({ payoutId: id("held"), submit: true, driver: d, db: { query }, rpc: c.rpc }); assert.equal(said.action, "refused"); assert.match(said.reason, /on hold/); }
+    assert.equal(c.paid(who.held.recipientAccount), 0); assert.equal(c.paid(who.free.recipientAccount), 2);
+    process.env.TASKNODE_REWARD_HOLD_ACCOUNTS = "somebody-else"; await query("DELETE FROM l1_fastpay_payouts WHERE payout_id = $1", [id("held")]);
+    assert.deepEqual(await ours(), [id("held")], "taken up at once, nobody touched it"); await pay("held"); assert.equal((await airdrop("held")).issuance.status, "submitted"); assert.equal(c.paid(who.held.recipientAccount), 2);
+  } finally {
+    if (kept === undefined) delete process.env.TASKNODE_REWARD_HOLD_ACCOUNTS; else process.env.TASKNODE_REWARD_HOLD_ACCOUNTS = kept;
+    for (const k of ["held", "free"]) { await query("DELETE FROM l1_fastpay_payouts WHERE payout_id IN (SELECT id FROM profile_daily_airdrop_issuances WHERE run_id = $1)", [runs[k] || ""]).catch(() => null); for (const table of ["profile_daily_airdrop_issuances", "profile_daily_airdrop_runs", "task_projections"]) await query(`DELETE FROM ${table} WHERE account_id = $1`, [id(k)]).catch(() => null); }
+    await clean();
+  }
+});
+
 test("only the chain's plain word counts as no key", async () => {
   const say = (more) => hasNoPaymentKey(async () => ({ address: address("n"), ...more }), address("n"));
   assert.equal(await say({ public_key_hex: null }), true); assert.equal(await say({}), false); assert.equal(await say({ public_key_hex: null, root_authority: {} }), false); assert.equal(await say({ public_key_hex: "aa" }), false);

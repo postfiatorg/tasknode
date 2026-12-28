@@ -336,6 +336,7 @@ paths = [
   "server/task-review-worker.js",
   "server/task-reward-outcome.js",
   "server/task-reward-reconciliation.js",
+  "server/reward-hold.js",
   "server/task-routes.js",
   "server/task-submission.js",
   "server/task-transition-signatures-v2.test.mjs",
