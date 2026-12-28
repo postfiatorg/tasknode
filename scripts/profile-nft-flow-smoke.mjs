@@ -104,6 +104,8 @@ const oldWalletNft = await createGeneratedProfileNft({
   title: "Old Wallet NFT",
   imageCid: "QmOldWalletProfileNftImageCid111111111111111",
 });
+// The list sorts by creation time in milliseconds, so the newest row needs a time of its own.
+await new Promise((resolve) => setTimeout(resolve, 50));
 const walletlessDraft = await createGeneratedProfileNft({
   accountId,
   title: "Walletless Draft",
