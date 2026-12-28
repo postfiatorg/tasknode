@@ -2,7 +2,7 @@
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
-import { FIRST_BLOCK, ON_HOLD, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { FIRST_BLOCK, ON_HOLD, OTHER_ORDER, voteNotLocked, voteSoon } from './fastpay-answers.js';
 import { adoptOrder, dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
 import {
@@ -834,6 +834,9 @@ async function voteAndApply({ call, wasm, context, built, operation, kind, stora
       else error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))
         ? 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.'
         : `The validators did not accept the payment (${reason}). Nothing was sent.`;
+    } else if (error instanceof FastPayQuorumError && error.failures.filter(failure => OTHER_ORDER.test(failure.message)).length > context.validators.length - context.quorum) {
+      // An earlier order for this coin that this browser does not know. Neither of the two can get enough votes any more.
+      error.message = 'This PFT is still held by an earlier payment that never finished, so nothing was paid. It stays set aside. Send again and the wallet uses your other PFT.';
     } else if (error instanceof FastPayQuorumError) {
       error.message = `The payment did not go through (${error.votes.length}/${error.quorum} validator votes). No PFT was paid. The PFT for it stays set aside until about block ${built.order.recovery.recovery_closes_at_height}, then this wallet gets it back by itself. Do not try again from another device or browser before that block: it could lock the PFT for good.`;
     }

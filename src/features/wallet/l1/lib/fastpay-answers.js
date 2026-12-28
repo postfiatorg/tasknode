@@ -10,3 +10,5 @@ const NOT_LOCKED = [FIRST_BLOCK, GATEWAY, ON_HOLD, /^FastPay v3 (transfer|unwrap
 export const voteNotLocked = message => NOT_LOCKED.some(pattern => pattern.test(message));
 // Answers that change with the next block or status read.
 export const voteSoon = message => FIRST_BLOCK.test(message) || NOT_ROUTED.test(message);
+// The validator has already signed another order for this coin.
+export const OTHER_ORDER = /validator_signer_double_sign|is locked by a different order|is reserved by an acknowledged payment/;

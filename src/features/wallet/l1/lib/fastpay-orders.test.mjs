@@ -75,6 +75,8 @@ test('a payment that every validator refused before locking sets nothing aside; 
   assert.match((await kept({ votes: 0, refusal: () => 'FastPay v3 transfer admission failed: NotOwner' }))[1], /did not accept the payment .+NotOwner.+Nothing was sent/);
   assert.equal((await kept({ votes: 0, refusal: i => (i === 5 ? 'could not connect to RPC server' : early) }))[0], 1);
   assert.equal((await kept({ votes: 1, refusal: () => early }))[0], 1, 'one validator voted');
+  // A coin of an order that is lost: set aside, and no promise that it comes back.
+  const [n, said] = await kept({ votes: 0, refusal: () => 'validator_signer_sign_failed: validator_signer_double_sign: input aa v1 already has a vote' }); assert.equal(n, 1); assert.match(said, /earlier payment that never finished/); assert.doesNotMatch(said, /gets it back/);
 });
 
 test('some validators vote and others still wait for the block: the same order is asked for again and gets through', async () => {
