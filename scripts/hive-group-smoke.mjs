@@ -161,6 +161,8 @@ try {
   received.set(outsider.id, outsider); received.set(forged.id, forged);
   let composed = 0, classified = 0;
   await reopenBot();
+  // With the automatic answers off, a waiting message is delivered and no model is called.
+  assert.deepEqual((await runHiveGroupWorkerOnce({ env: { ...process.env, TASKNODE_HIVE_BOARD_BOT_ENABLED: "false" }, deps: { decide: async () => { throw new Error("The bot is off"); } } })).bot, { processed: false });
   const result = await runHiveGroupWorkerOnce({ deps: {
     decide: async ({ context }) => {
       classified++;

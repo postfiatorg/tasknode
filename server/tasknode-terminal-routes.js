@@ -30,7 +30,7 @@ import {
   decorateTerminalReward,
   guardTerminalTaskWrite,
   handleTerminalNetworkModeRoute,
-  l1WalletNotLinkedBody,
+  l1WalletNotLinkedBody, workOnOtherNetwork,
   mapTerminalWalletError,
 } from "./l1/terminal-l1-parity.js";
 import {
@@ -479,6 +479,7 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
         signingRequiredForActions: wallet.isL1 ? false : !terminalTaskActionsEnabled(),
       },
       counts: projection.counts,
+      otherNetwork: await workOnOtherNetwork({ accountId: session.accountId, isL1: wallet.isL1, counts: projection.counts, listCounts: listCountsFn }).catch(() => null),
       sync: projection.sync,
       server: {
         offchainTaskLifecycle: offchainTaskLifecycleEnabled(),

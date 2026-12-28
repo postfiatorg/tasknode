@@ -196,6 +196,7 @@ paths = [
   "scripts/terminal-task-request-smoke.mjs",
   "scripts/url-evidence-extraction-smoke.mjs",
   "scripts/agent-evidence-smoke.mjs",
+  "scripts/l1-task-details-smoke.mjs",
   "scripts/terminal-reward-outcome-postgres-smoke.mjs",
   "scripts/value-accountability.mjs",
   "scripts/verification-request-status.test.mjs",

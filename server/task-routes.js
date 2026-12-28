@@ -10,6 +10,7 @@ import { taskRequestAction } from "./task-request.js";
 import { spamRequestLimit } from "./airdrop-spam.js";
 import { taskRequestAllowance, taskRequestPaymentGate } from "./task-request-charges.js";
 import { taskSubmissionAction } from "./task-submission.js";
+import { taskWalletsForAccount } from "./l1/task-wallets.js";
 
 function safeText(value = "", max = 4000) {
   return String(value || "").trim().slice(0, max);
@@ -114,14 +115,14 @@ async function handleReinstatementTask({ json, res, payload, session, submission
   return true;
 }
 
-export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req, res, session, url }) {
+export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req, res, session, url, getTaskDetailFn = getTaskDetail, getTaskWallets = taskWalletsForAccount }) {
   if (url.pathname === "/api/tasks") {
-    const linkedWallet = await getLinkedWallet({ accountId: session?.accountId || "" });
-    const walletAddress = linkedWallet.status === "linked" ? linkedWallet.address || "" : "";
-    if (url.searchParams.get("refreshProjection") === "1" && walletAddress) {
+    const wallets = await getTaskWallets({ accountId: session?.accountId || "", getLinkedWallet });
+    const walletAddress = wallets.active;
+    if (url.searchParams.get("refreshProjection") === "1" && wallets.legacy) {
       scheduleLinkedWalletTaskProjectionRefresh({
         accountId: session?.accountId || "",
-        walletAddress,
+        walletAddress: wallets.legacy,
         syncKind: "task_list_refresh",
       });
     }
@@ -132,17 +133,17 @@ export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req
   }
 
   if (url.pathname === "/api/tasks/requests") {
-    const linkedWallet = await getLinkedWallet({ accountId: session?.accountId || "" });
+    const wallets = await getTaskWallets({ accountId: session?.accountId || "", getLinkedWallet });
     json(res, 200, await listTaskRequests({
       accountId: session?.accountId || "",
-      walletAddress: linkedWallet.status === "linked" ? linkedWallet.address || "" : "",
+      walletAddress: wallets.active,
     }));
     return true;
   }
 
   if (url.pathname === "/api/tasks/detail") {
-    const linkedWallet = await getLinkedWallet({ accountId: session?.accountId || "" });
-    const walletAddress = linkedWallet.status === "linked" ? linkedWallet.address || "" : "";
+    const wallets = await getTaskWallets({ accountId: session?.accountId || "", getLinkedWallet });
+    const walletAddress = wallets.active;
     const taskId = url.searchParams.get("taskId") || "";
     if (!taskId.trim()) {
       json(res, 400, {
@@ -152,24 +153,25 @@ export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req
       });
       return true;
     }
-    if (url.searchParams.get("refreshProjection") === "1" && walletAddress) {
+    if (url.searchParams.get("refreshProjection") === "1" && wallets.legacy) {
       scheduleLinkedWalletTaskProjectionRefresh({
         accountId: session?.accountId || "",
-        walletAddress,
+        walletAddress: wallets.legacy,
         syncKind: "task_detail_refresh",
       });
     }
 
-    const detail = await getTaskDetail({
-      accountId: session?.accountId || "",
-      walletAddress,
-      taskId,
-    });
+    // The task may be on the network the account is not on now, for example when it is opened from a link.
+    let detail = null;
+    for (const address of [walletAddress, wallets.other].filter(Boolean)) {
+      detail = await getTaskDetailFn({ accountId: session?.accountId || "", walletAddress: address, taskId });
+      if (detail) break;
+    }
     if (!detail) {
       json(res, 404, {
         ok: false,
         error: "task_not_found",
-        message: "No indexed task projection was found for the linked wallet.",
+        message: "No task with this ID was found for your account on either network.",
       });
       return true;
     }

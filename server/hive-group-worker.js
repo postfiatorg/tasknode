@@ -13,6 +13,9 @@ let timer;
 let running = false;
 let botRunning = null;
 
+// The automatic @hive-board answers. The room, delivery and agents' posts work without them.
+export const hiveBoardBotEnabled = (env = process.env) => env.TASKNODE_HIVE_BOARD_BOT_ENABLED !== "false";
+
 function publishWithoutReceipts(event, relays, readRelays) {
   return publishHiveEvent(event, relays, { readRelays });
 }
@@ -230,7 +233,7 @@ export async function runHiveGroupWorkerOnce({ env = process.env, deps = {}, wai
       owned: vettedOnly, profile: vettedOnly ? profiles.get(room.bot_pubkey) : room.metadata_event });
   }
   let bot = { processed: false };
-  if (channel.relays.length && channel.publishRelays.length && (inferenceConfigured(env) || deps.decide)) {
+  if (hiveBoardBotEnabled(env) && channel.relays.length && channel.publishRelays.length && (inferenceConfigured(env) || deps.decide)) {
     if (waitForBot) bot = await runHiveGroupBotOnce({ channel, members, env, deps });
     else if (!botRunning) {
       botRunning = runHiveGroupBotOnce({ channel, members, env, deps })

@@ -73,6 +73,7 @@ paths = [
   "server/db/migrations/151_agent_device_sessions.sql",
   "server/l1/cli-mcp-l1-parity.test.mjs",
   "server/l1/terminal-balance.js",
+  "server/l1/task-wallets.js",
   "server/l1/terminal-l1-parity.js",
   "server/repositories/agent-rate-limits.js",
   "server/repositories/telegram-bot-events.js",

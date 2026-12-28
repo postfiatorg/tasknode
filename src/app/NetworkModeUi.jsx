@@ -49,6 +49,7 @@ export function NetworkModeBanner({
           <strong>Post Fiat L1 · {chainId}</strong>
           {saving && " · Switching…"}
           {!l1WalletLinked && " · Link a wallet for signing and FastPay rewards."}
+          {" · Tasks and wallet from the old network are under Legacy."}
         </span>
         {!saving && !l1WalletLinked && typeof onOpenWallet === "function" && (
           <button className="is-accent" onClick={() => onOpenWallet()} type="button">

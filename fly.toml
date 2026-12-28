@@ -56,6 +56,8 @@ kill_timeout = "45s"
   TASKNODE_TEAM_ENABLED = "true"
   TASKNODE_MESSAGES_ENABLED = "true"
   TASKNODE_HIVE_GROUP_ENABLED = "true"
+  # Founder 2026-12-28: people answer the room, not the automatic bot.
+  TASKNODE_HIVE_BOARD_BOT_ENABLED = "false"
   TASKNODE_HIVE_GROUP_BOT_INTERVAL_SECONDS = "60"
   TASKNODE_NOSTR_NIP05_DOMAIN = "tasknode.postfiat.org"
   TASKNODE_PFDOCS_EDITOR_ENABLED = "true"

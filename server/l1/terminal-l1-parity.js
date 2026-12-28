@@ -14,6 +14,8 @@ import {
   setAccountNetworkMode,
 } from "./account-network-mode.js";
 
+export { workOnOtherNetwork } from "./task-wallets.js";
+
 function safeText(value = "", max = 500) {
   return String(value || "").trim().slice(0, max);
 }
