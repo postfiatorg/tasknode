@@ -158,6 +158,7 @@ export function cancelledOrderHistory(cancelled = null) {
         objectId: cancelled.objectId,
         objectVersion: cancelled.objectVersion,
         cancellation: typeof cancelled.cancellation === "string" ? cancelled.cancellation : cancelled.cancellation?.kind || "cancelled",
+        ...(cancelled.receiptWithoutBlock ? { receiptWithoutBlock: cancelled.receiptWithoutBlock } : {}),
       },
     ],
   };

@@ -15,7 +15,7 @@ import { auditPayouts } from "./l1-fastpay-payout-audit.mjs";
 export async function repayPayout({ payoutId, submit = false, driver, db, rpc, recipientOf } = {}) {
   const store = driver.store, row = await store.getPayout(payoutId);
   if (!row) return { action: "refused", reason: "no such payout" };
-  const reopened = Boolean(row.receiptWithoutBlock);       // an earlier run of this tool has begun
+  const reopened = Boolean(row.receiptWithoutBlock || row.cancelledOrders?.some?.((old) => old.receiptWithoutBlock));       // an earlier run of this tool has begun
   if (row.status === "confirmed") {
     const receipt = await driver.paidOnChain({ payoutId, orderHash: row.orderHash });
     if (receipt) return { action: "none", reason: "paid, a block contains it", orderHash: row.orderHash, blockHeight: receipt.blockHeight };
@@ -30,7 +30,7 @@ export async function repayPayout({ payoutId, submit = false, driver, db, rpc, r
   }
   const recipient = await recipientOf(row);
   if (recipient.recipientAccount !== row.recipientAccount) return { action: "refused", ...plan, reason: "the receiver's wallet is another one now" };
-  const receipt = await driver.executePayout({ ...recipient, payoutId, taskId: row.taskId, amountAtoms: row.amountAtoms, summary: "Task Node reward payout", allowPerAccountOptIn: true });
+  const receipt = await driver.executePayout({ ...recipient, payoutId, taskId: row.taskId, amountAtoms: row.amountAtoms, summary: "Task Node reward payout", allowPerAccountOptIn: true, awaitPin: true });
   return { action: "paid", ...plan, orderHash: receipt.orderHash, blockHeight: receipt.blockHeight };
 }
 
