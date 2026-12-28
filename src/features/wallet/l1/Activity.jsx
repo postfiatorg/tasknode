@@ -116,12 +116,10 @@ export default function Activity({ client, gallery = null }) {
   }, [client, unlocked, reload]);
   // Payments no block holds yet are not in the chain's history; the wallet knows them from its saved orders.
   const [onTheWay, setOnTheWay] = useState([]);
-  useEffect(() => {
-    const read = () => setOnTheWay(client.fastPayOnTheWay?.() ?? []);
-    read();
-    const timer = setInterval(read, 5000), stop = client.onFastPaySettled?.(() => { read(); reload(); });
-    return () => { clearInterval(timer); stop?.(); };
-  }, [client, unlocked, reload]);
+  const readOnTheWay = useCallback(() => setOnTheWay(client.fastPayOnTheWay?.() ?? []), [client]);
+  // Read again with every load of the history: one timer serves both.
+  useEffect(() => { readOnTheWay(); }, [readOnTheWay, unlocked, loading]);
+  useEffect(() => client.onFastPaySettled?.(() => { readOnTheWay(); reload(); }), [client, readOnTheWay, reload]);
   if (!client.unlocked) return <p>Unlock your L1 wallet to see activity.</p>;
   return <div className="l1-view l1-stack">
     <div className="l1-toolbar">
