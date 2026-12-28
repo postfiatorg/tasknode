@@ -34,6 +34,18 @@ await check("a task opens from the other network too", async () => {
 await check("a task that is not the account's stays closed", async () => {
   assert.equal((await open("task_of_someone_else", "l1_testnet_1")).status, 404);
 });
+await check("a failed read of the new wallet keeps the old list, and does not call a task missing", async () => {
+  const getSnapshot = async () => { throw Object.assign(new Error("l1_wallet_storage_unavailable"), { status: 503 }); };
+  const wallets = await taskWalletsForAccount({ accountId: "a", getLinkedWallet, getSnapshot });
+  assert.equal(wallets.active, old); assert.ok(wallets.notice.message.includes("Legacy tasks are shown"));
+  const answer = async (taskId) => {
+    let status;
+    await handleTaskReadRoute({ getLinkedWallet, session: { accountId: "a" }, req: { method: "GET" }, res: {}, readJson: async () => ({}), url: new URL(`https://fixture.invalid/api/tasks/detail?taskId=${taskId}`),
+      json: (_, code) => { status = code; }, getTaskWallets: async () => wallets, getTaskDetailFn: async ({ walletAddress }) => (tasks[walletAddress] === taskId ? { ok: true, task: {} } : null) });
+    return status;
+  };
+  assert.deepEqual([await answer("task_old"), await answer("task_new")], [200, 503]);
+});
 const listCounts = (n) => async ({ walletAddress }) => ({ counts: walletAddress === old ? { outstanding: 0, rewarded: n } : { outstanding: 0, rewarded: 0 } });
 const none = { outstanding: 0, rewarded: 0 };
 await check("an empty new network points to the work on the old one", async () => {

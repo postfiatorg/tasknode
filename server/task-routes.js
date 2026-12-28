@@ -128,16 +128,17 @@ export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req
     }
     const state = await listTaskState({ accountId: session?.accountId || "", walletAddress });
     const reinstatement = session?.accountId ? await personalStatus(session.accountId) : null;
-    json(res, 200, { ...state, reinstatement });
+    json(res, 200, { ...state, reinstatement, ...(wallets.notice ? { notice: wallets.notice } : {}) });
     return true;
   }
 
   if (url.pathname === "/api/tasks/requests") {
     const wallets = await getTaskWallets({ accountId: session?.accountId || "", getLinkedWallet });
-    json(res, 200, await listTaskRequests({
+    const requests = await listTaskRequests({
       accountId: session?.accountId || "",
       walletAddress: wallets.active,
-    }));
+    });
+    json(res, 200, { ...requests, ...(wallets.notice ? { notice: wallets.notice } : {}) });
     return true;
   }
 
@@ -166,6 +167,10 @@ export async function handleTaskReadRoute({ getLinkedWallet, json, readJson, req
     for (const address of [walletAddress, wallets.other].filter(Boolean)) {
       detail = await getTaskDetailFn({ accountId: session?.accountId || "", walletAddress: address, taskId });
       if (detail) break;
+    }
+    if (!detail && wallets.notice) {
+      json(res, 503, { ok: false, error: wallets.notice.code, message: "This task can't be loaded right now. Try again in a minute." });
+      return true;
     }
     if (!detail) {
       json(res, 404, {
