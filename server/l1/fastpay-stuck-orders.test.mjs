@@ -827,3 +827,20 @@ test("PO-1: the sweep ends open orders only when it is switched on, certificates
   await sweepUnsettledFastPayPayouts({ fastpayDriver, memory: { lastRunAt: 0 } }); assert.deepEqual(asked, []);
   await sweepUnsettledFastPayPayouts({ fastpayDriver, memory: { lastRunAt: 0 }, settle: true }); assert.deepEqual(asked, ["b", "a"]);
 });
+
+test("PO-1: a receiver without a payment key is told apart by the validators' reason, as the chain client gives it", async () => {
+  const { createFastPayL1RpcClient } = await import("./fastpay-rpc-client.js"), { WebSocketServer, WebSocket } = await import("ws");
+  const signed = (await (async () => { const chain = decidingChain(), { store, pay } = payoutDriver(chain); await assert.rejects(pay()); return store.getPayout("task-po1"); })());
+  const committee = makeTestCommittee(6), server = new WebSocketServer({ port: 0, host: "127.0.0.1" }); await new Promise((done) => { server.once("listening", done); });
+  server.on("connection", (ws) => ws.on("message", (data) => { const r = JSON.parse(data), send = (row) => ws.send(JSON.stringify({ id: r.id, ...row }));
+    if (r.method === "status") return send({ ok: true, result: { block_height: 5000 } });
+    if (r.method === "tx") return send({ ok: false, error: { code: "rpc_tx_not_found", message: "x" } });
+    if (r.method === "fastpay_recovery_committee") return send({ ok: true, result: { committee: { committee_epoch: 1, quorum: 5, registry_root: fastpayDomain.registry_id, chain_id: fastpayDomain.chain_id, genesis_hash: fastpayDomain.genesis_hash, validators: committee.validators || Array.from({ length: 6 }, (_, i) => ({ validator_id: `v${i}`, public_key_hex: "aa" })) } } });
+    return send({ ok: false, error: { code: "owned_cancel_attest_v3_failed", message: "FastPay cancel attestation refused: NotOwner" } }); }));
+  const rpc = createFastPayL1RpcClient({ TASKNODE_FASTPAY_RPC_URL: `ws://127.0.0.1:${server.address().port}` }, { WebSocketImpl: WebSocket });
+  try {
+    const row = { ...signed, orderHash: fastpayTransferOrderDigestV3(signed.order) };
+    const outcome = await settleStoredOrder({ rpc, persisted: row, listPayoutObjects: async () => [{ objectId: row.objectId, version: row.objectVersion, valueAtoms: OBJECT_VALUE }] });
+    assert.equal(outcome.state, "receiver_without_key", JSON.stringify(outcome));
+  } finally { rpc.close?.(); for (const ws of server.clients) ws.terminate(); server.close(); }
+});

@@ -169,7 +169,7 @@ function createFastPayWebSocketRpcClient({
         pending.delete(body.id);
         scheduleIdleClose();
         if (body.ok === false || (body.error && body.ok !== true)) {
-          entry.reject(new Error(safeText(body.error?.code || body.error?.message || body.error || "fastpay_l1_rpc_error", 160)));
+          entry.reject(Object.assign(new Error(safeText(body.error?.code || body.error?.message || body.error || "fastpay_l1_rpc_error", 160)), { detail: safeText(body.error?.message, 400) }));
           return;
         }
         entry.resolve("result" in body ? body.result : body);

@@ -287,7 +287,7 @@ export async function collectCancelAttestations({ rpc, signedOrder, committeeRep
         validator_id: validatorId, order_json: orderJson, attesting_epoch: Number(attestingEpoch || committee.committee_epoch),
       });
     } catch (error) {
-      refusals.push({ validatorId, error: safeText(error?.message || error, 300) });
+      refusals.push({ validatorId, error: safeText([error?.message || error, error?.detail].filter(Boolean).join(": "), 300) });
       continue;
     }
     const form = answer?.validator_id === validatorId
