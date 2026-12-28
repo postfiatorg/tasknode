@@ -79,6 +79,6 @@ export function noRecipientKeyError(answer, recipientAccount) {
   const account = answer?.account && typeof answer.account === "object" ? answer.account : answer;
   const statesNoKey = account?.public_key_hex === null && !account.everyday_public_key_hex && !account.root_authority;
   return statesNoKey
-    ? recipientKeyNotOnChain(recipientAccount)
+    ? Object.assign(recipientKeyNotOnChain(recipientAccount), { statesNoKey })
     : recipientError("fastpay_recipient_onchain_key_unavailable", recipientAccount, true);
 }

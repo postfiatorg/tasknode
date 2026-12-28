@@ -36,6 +36,7 @@ RUN npm run build \
       --entry scripts/l1-fastpay-payout-audit.mjs \
       --entry scripts/l1-fastpay-cancel-order.mjs \
       --entry scripts/l1-fastpay-payout-repay.mjs \
+      --entry scripts/l1-normal-payment.mjs \
       --include server/db/migrations \
       --include prompts \
       --exclude prompts/non_production \

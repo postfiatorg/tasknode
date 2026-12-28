@@ -66,6 +66,7 @@ export async function issueDailyAirdropViaFastPay({
     },
     chainId: fastpayDriver.chainId || DEFAULT_FASTPAY_CHAIN_ID,
     env,
+    allowNoKey: fastpayDriver.paysWithoutKey === true,
     ...(getLinkedL1WalletFn ? { getLinkedL1WalletFn } : {}),
     ...(findLinkedL1WalletOwnerFn ? { findLinkedL1WalletOwnerFn } : {}),
   });
@@ -87,6 +88,7 @@ export async function issueDailyAirdropViaFastPay({
     recipientPubkeyHex: recipient.recipientPubkeyHex,
     recipientXWingPublicKey: recipient.recipientXWingPublicKey,
     serviceXWingPublicKey: recipient.serviceXWingPublicKey,
+    recipientHasNoKey: recipient.recipientHasNoKey === true,
     amountAtoms,
     summary: safeText(claim.run.what_raised_today || "Post Fiat daily airdrop payout", 500),
     allowPerAccountOptIn: Boolean(accountOnL1),

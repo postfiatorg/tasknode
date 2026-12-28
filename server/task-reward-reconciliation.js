@@ -3,7 +3,9 @@ import { readPftlTransaction } from "./pftl-submit.js";
 import { fetchAndDecryptTasknodePayload } from "./task-payloads.js";
 import { extractPointerMemosFromTransaction, storePftlAccountTransactions } from "./repositories/pftl-cache.js";
 import { runPftlCacheReducerOnce } from "./pftl-cache-reducer.js";
-import { pftToDrops, sha256 } from "./task-review-core.js";
+import { markRewardPaymentSubmitted, pftToDrops, sha256, updateRewardPaymentGuard } from "./task-review-core.js";
+import { directWriteReviewTransition, markReviewPublicationPublished, markWorkerPublished } from "./task-review-publication.js";
+import { tryReconcileSubmitUnknownFastPayReward } from "./l1/fastpay-reward-lane.js";
 import {
   isL1Address,
   isL1OnlyMode,
@@ -194,10 +196,12 @@ async function decidedPayoutEvidence({ fastpayDriver, row, guard, orderHash, loc
   if (typeof fastpayDriver?.paidOnChain !== "function") return null;
   if (apply) await fastpayDriver.reconcilePayout({ payoutId: row.task_id, orderHash });
   const receipt = await fastpayDriver.paidOnChain({ payoutId: row.task_id, orderHash });
-  if (!receipt || receipt.lane !== "fastpay" || !isLowerHexOfLength(receipt.certificateDigest || "", 96)) return null;
+  // An ordinary transfer to somebody without a payment key: its proof is its own transaction, there is no certificate.
+  const normal = receipt?.lane === "consensus_pft" && isLowerHexOfLength(receipt.txHash || "", 96);
+  if (!receipt || !(normal || (receipt.lane === "fastpay" && isLowerHexOfLength(receipt.certificateDigest || "", 96)))) return null;
   return {
-    lane: "fastpay", orderHash, txHash: orderHash, certificateDigest: receipt.certificateDigest, lockId, cid: safeText(receipt.cid || guard?.cid, 240),
-    blockHeight: Number(receipt.blockHeight || 0), validated: true, paid: true, result: "fastpay_certified", source: "fastpay_payout_store", changeObject: null,
+    lane: receipt.lane, orderHash, txHash: normal ? receipt.txHash : orderHash, certificateDigest: receipt.certificateDigest, lockId, cid: safeText(receipt.cid || guard?.cid, 240),
+    blockHeight: Number(receipt.blockHeight || 0), validated: true, paid: true, result: normal ? "consensus_validated" : "fastpay_certified", source: "fastpay_payout_store", changeObject: null,
   };
 }
 
@@ -304,7 +308,7 @@ async function defaultApplyFastPayReconciliation({ row, guard, evidence }) {
   return transaction(async (client) => {
     const next = {
       ...guard,
-      lane: "fastpay",
+      lane: evidence.lane || "fastpay",
       order_hash: evidence.orderHash,
       certificate_digest: evidence.certificateDigest || guard.certificate_digest || "",
       status: evidence.paid ? "submitted" : "failed_validated",
@@ -319,19 +323,33 @@ async function defaultApplyFastPayReconciliation({ row, guard, evidence }) {
     if (!updated.rowCount) return false;
     await client.query(
       `UPDATE task_review_publications SET status=$2,error=$3,source_tx_hash=$4,source_cid=$5,
-      metadata_json=metadata_json||jsonb_build_object('reconciliation',$6::jsonb,'order_hash',$4::text,'payment_lane','fastpay'),updated_at=now()
+      metadata_json=metadata_json||jsonb_build_object('reconciliation',$6::jsonb,'order_hash',$7::text,'payment_lane',$8::text),updated_at=now()
       WHERE task_id=$1 AND worker_name='reward_scoring'`,
       [
         row.task_id,
         evidence.paid ? "published" : "error",
         evidence.paid ? "" : `reward_payment_failed:${evidence.result}`,
-        evidence.orderHash,
+        evidence.txHash || evidence.orderHash,
         evidence.cid || "",
         JSON.stringify(evidence),
+        evidence.orderHash,
+        evidence.lane || "fastpay",
       ]
     );
     return true;
   });
+}
+
+// The payment is on the chain; now the task is told, with the amount of the receipt. Without this it stood open for good.
+async function closePaidTask({ row, fastpayDriver }) {
+  const full = (await query("SELECT * FROM task_projections WHERE task_id=$1 AND status='verification_response_submitted'", [row.task_id])).rows[0];
+  if (!full || typeof fastpayDriver?.reconcilePayout !== "function") return false;
+  const closed = await tryReconcileSubmitUnknownFastPayReward({
+    row: full, workerName: "reward_scoring", existingPaymentGuard: full.metadata_json?.reward_payment_guard || {}, fastpayDriver,
+    updateRewardPaymentGuardFn: updateRewardPaymentGuard, markRewardPaymentSubmittedFn: markRewardPaymentSubmitted,
+    directWriteReviewTransitionFn: directWriteReviewTransition, markReviewPublicationPublishedFn: markReviewPublicationPublished, markWorkerPublishedFn: markWorkerPublished,
+  });
+  return closed?.reconciled === true;
 }
 
 async function defaultTouchReconciliationTimestamp(taskId, guard) {
@@ -360,6 +378,7 @@ export async function reconcileRewardPayments(
     applyFastPayUpdate = defaultApplyFastPayReconciliation,
     touchReconciliationTimestamp = defaultTouchReconciliationTimestamp,
     requeueCancelledReward = retryReconciledReward,
+    closeTask = closePaidTask,
   } = {}
 ) {
   const rows = await loadPendingRows({ taskId, limit });
@@ -408,12 +427,14 @@ export async function reconcileRewardPayments(
         const storeCancelled = !evidence.paid && evidence.cancelled && (evidence.source === "fastpay_payout_store"
           || Boolean(await cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply })));
         let changed = false;
-        let requeued = false;
+        let requeued = false, closed = false;
         if (apply) {
           // A guard already marked failed for this cancelled order is a pass that stopped before its requeue.
           changed = (storeCancelled && requeueStillOwed(guard, evidence)) || await applyFastPayUpdate({ row, guard, evidence });
           if (evidence.paid) {
             await syncConfirmedFastPayStore({ store: activeStore, taskId: row.task_id, evidence });
+            // Not closed now: the guard stays among the rows of the next pass.
+            closed = await closeTask({ row, fastpayDriver }).catch((error) => { console.warn("task_reward_close_failed", { taskId: row.task_id, error: safeText(error?.message, 200) }); return false; });
           } else if (changed && storeCancelled) {
             // The cancelled order can never pay, so the reward goes back into the queue. The requeue itself takes
             // the guard only in the failed state and moves it on, so it happens once per cancelled order.
@@ -426,6 +447,7 @@ export async function reconcileRewardPayments(
           orderHash: evidence.orderHash,
           state: evidence.paid ? "paid_reconciled" : requeued ? "cancelled_requeued" : "failed_payment_requires_retry",
           applied: changed,
+          ...(closed ? { closed } : {}),
           evidence,
         });
         continue;
