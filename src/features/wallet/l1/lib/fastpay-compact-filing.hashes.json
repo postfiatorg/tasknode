@@ -1,1 +1,6 @@
-null
+{
+  "cancel a transfer": "5a853f5930d92c23044f7a926aabb04e5857ba385073fa18d27a49d92e1220cf",
+  "cancel a transfer with a memo and 64 coins": "11c206be2f47f6068c88695abc834bd738201583596990bc3868cbb5337a56ef",
+  "cancel an unwrap": "72d3ce0295208ba23c4428e856f201ef8a013a002123f2fcb1a56749eac92d0f",
+  "cancel after the validators changed": "6b0bf61cac7a79e2439f4b85b2f7bff6801814c7e0d41341e88f1614b7a6dc1a"
+}
