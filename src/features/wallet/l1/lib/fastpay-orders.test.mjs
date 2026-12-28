@@ -1,0 +1,120 @@
+// The order is signed by the wallet's real module here. What real validators do with it is proved in the
+// rehearsal on a six-seat network; these tests hold the rules of the browser side.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { executeFastPayMerge, executeFastPayTransfer, executeUnwrapFromFastPay } from './fastpay.js';
+import { saveOrder, savedOrders, settleOrder, splitHeldCoins } from './fastpay-orders.js';
+import { memoryStorage } from './test-storage.mjs';
+import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
+import * as wasm from '../wasm/postfiat_wallet_wasm.js';
+
+await wasm.default({ module_or_path: await readFile(new URL('../wasm/postfiat_wallet_wasm_bg.wasm', import.meta.url)) });
+const wallet = wasm.root_wallet_keygen(CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, '11'.repeat(32), '22'.repeat(32));
+const owner = wallet.everyday_public_key_hex, ok = result => ({ ok: true, result });
+const domain = { schema: 'postfiat-owned-certificate-domain-v3', chain_id: CHAIN_ID, genesis_hash: GENESIS_HASH, protocol_version: PROTOCOL_VERSION, registry_id: 'ab'.repeat(48) };
+const validators = Array.from({ length: 6 }, (_, i) => ({ validator_id: `v${i}`, public_key_hex: '' }));
+const coins = [{ id: '12'.repeat(48), version: 3, value: '9000000', asset: 'PFT' }, { id: '34'.repeat(48), version: 1, value: '5000000', asset: 'PFT' }];
+
+function wire({ votes = 6, height = 150, later = height, applyFails = false } = {}) {
+  const storage = memoryStorage(), asked = [];
+  let reads = 0;
+  const call = async (method, params) => {
+    asked.push({ method, savedBefore: savedOrders(owner, storage).length, params });
+    if (method === 'owned_recovery_capabilities') return { ...ok({ domain, committee_epoch: 1, current_height: height, expires_at_height: height + 10, recovery_closes_at_height: height + 20 }), fleet_height: reads++ ? later : height };
+    if (method === 'fastpay_recovery_committee') return ok({ active: true, committee_epoch: 1, validators });
+    if (method === 'fastpay_fee_quote') return ok({ minimum_fee: 0 });
+    if (method.endsWith('_sign_v3')) return Number(params.validator_id.slice(1)) < votes
+      ? ok({ validator_id: params.validator_id, signature_hex: 'ab'.repeat(4627) }) : { ok: false, error: { message: 'away' } };
+    if (method.endsWith('_apply_v3')) { if (applyFails) throw new Error('L1 RPC timed out'); return ok({ applied: true }); }
+    throw new Error(`unexpected ${method}`);
+  };
+  const args = { call, wasm, storage, ownerPublicKeyHex: owner, everydayBackup: wallet.everyday_backup_json, ownedObjects: coins };
+  return { storage, asked, args };
+}
+const send = args => executeFastPayTransfer({ ...args, recipientPubkeyHex: owner, amountAtoms: 1000000n });
+const actions = {
+  transfer: send, merge: executeFastPayMerge,
+  unwrap: args => executeUnwrapFromFastPay({ ...args, toAddress: wallet.address, amountAtoms: 1000000n }),
+};
+
+for (const [name, action] of Object.entries(actions)) {
+  test(`${name}: the signed order is saved before the first validator is asked, and kept when votes are missing`, async () => {
+    const w = wire({ votes: 4 });
+    await assert.rejects(action(w.args), error => error.code === 'fastpay_quorum_failed' && /4\/5 validator votes/.test(error.message) && /around block 170/.test(error.message));
+    const votes = w.asked.filter(row => row.method.endsWith('_sign_v3'));
+    assert.equal(votes.length, 6);
+    assert.ok(votes.every(row => row.savedBefore === 1));
+    const [record] = savedOrders(owner, w.storage);
+    // The same order that the validators saw, byte for byte in its fields. Only that one can be cancelled.
+    assert.deepEqual(record.signed_order, JSON.parse(votes[0].params.order_json));
+    assert.equal(record.operation, name === 'unwrap' ? 'unwrap' : 'transfer');
+    assert.ok(!/backup|seed|private/i.test(JSON.stringify(record)));
+  });
+  test(`${name}: nothing is asked of a validator when the browser cannot save`, async () => {
+    const w = wire();
+    w.storage.setItem = () => { throw new Error('quota'); };
+    await assert.rejects(action(w.args), error => error.code === 'fastpay_order_not_saved');
+    assert.ok(!w.asked.some(row => row.method.endsWith('_sign_v3')));
+  });
+  test(`${name}: a lost answer keeps the certificate and does not say failed`, async () => {
+    const w = wire({ applyFails: true });
+    await assert.rejects(action(w.args), error => error.code === 'fastpay_finishing' && /Do not send it again/.test(error.message));
+    assert.equal(savedOrders(owner, w.storage)[0].certificate.votes.length, 5);
+  });
+}
+
+test('coins of a saved order are neither offered nor counted, the next version is free again', async () => {
+  const w = wire({ votes: 2 });
+  await assert.rejects(send(w.args));
+  const split = splitHeldCoins(owner, coins, w.storage);
+  assert.deepEqual(split.free.map(coin => coin.id), [coins[0].id]);   // the smallest that fits was taken
+  assert.equal(split.heldAtoms, 5000000n);
+  assert.equal(split.heldUntilHeight, 170);
+  assert.equal(splitHeldCoins(owner, coins.map(coin => ({ ...coin, version: coin.version + 1 })), w.storage).free.length, 2);
+  assert.equal(splitHeldCoins('cd'.repeat(2592), coins, w.storage).free.length, 2, 'another wallet in this browser');
+});
+
+test('an order that took too long to sign is neither saved nor sent', async t => {
+  const w = wire({ later: 159 });
+  const now = Date.now(); let calls = 0;
+  t.mock.method(Date, 'now', () => now + (calls++ ? 4000 * calls : 0));
+  await assert.rejects(send(w.args), error => error.code === 'fastpay_order_expiring');
+  assert.equal(savedOrders(owner, w.storage).length, 0);
+  assert.ok(!w.asked.some(row => row.method.endsWith('_sign_v3')));
+});
+
+test('reads survive a browser without storage; an unreadable record is left alone', () => {
+  assert.deepEqual(savedOrders(owner, null), []);
+  const storage = memoryStorage();
+  const key = `fastpay:order:v1:${CHAIN_ID}:${GENESIS_HASH}:${owner}:${'ef'.repeat(48)}`;
+  storage.setItem(key, '{broken');
+  assert.deepEqual(savedOrders(owner, storage), []);
+  assert.equal(storage.getItem(key), '{broken');
+});
+
+test('an order is forgotten only when the chain has decided', async () => {
+  const signedOrder = { order: { recovery: { lock_id: 'cd'.repeat(48), committee_epoch: 1, owner_key_epoch: 1, valid_from_height: 150, expires_at_height: 160, recovery_closes_at_height: 170 },
+    domain, inputs: [{ id: coins[0].id, version: 3 }], outputs: [], fee: 1, nonce: 1, memos: [] }, owner_pubkey_hex: owner, owner_signature_hex: 'aa' };
+  const step = async (answers, record = {}) => {
+    const storage = memoryStorage(), asked = [];
+    Object.assign(record, saveOrder({ operation: 'transfer', kind: 'transfer', signedOrder, inputs: [coins[0]], storage }), record);
+    const call = async method => { asked.push(method); return answers[method] ?? { ok: false, error: { code: 'x', message: 'x' } }; };
+    const result = await settleOrder({ call, wasm, record, storage, listCoins: answers.coins });
+    return { outcome: result.outcome, reason: result.reason, kept: savedOrders(owner, storage).length, asked };
+  };
+  const none = { tx: { ok: false, error: { code: 'rpc_tx_not_found' } }, owned_recovery_status: ok({ status: 'open_or_unknown' }) };
+  const at = height => ok({ block_height: height });
+  assert.deepEqual(await step({ ...none, status: at(155) }).then(r => [r.outcome, r.reason, r.kept]), ['waiting', 'order_open', 1]);
+  assert.deepEqual(await step({ ...none, status: at(155), tx: ok({ confirmed: true }) }).then(r => [r.outcome, r.kept]), ['paid', 0]);
+  // Seats that applied the payment without a block can still roll it back.
+  assert.deepEqual(await step({ ...none, status: at(155), owned_recovery_status: ok({ status: 'confirmed', fence: { origin: 'consensusless' } }) }).then(r => [r.outcome, r.kept]), ['waiting', 1]);
+  assert.deepEqual(await step({ ...none, status: at(175), owned_recovery_status: ok({ status: 'cancelled' }) }).then(r => [r.outcome, r.kept]), ['freed', 0]);
+  const early = await step({ ...none, status: at(168) });
+  assert.deepEqual([early.outcome, early.reason, early.kept, early.asked.includes('owned_cancel_attest_v3')], ['waiting', 'closing', 1, false]);
+  // Validators do not answer: keep the order. Much later the coin itself tells.
+  assert.deepEqual(await step({ ...none, status: at(171), coins: async () => [] }).then(r => [r.outcome, r.reason, r.kept]), ['waiting', 'attestations', 1]);
+  assert.deepEqual(await step({ ...none, status: at(195), coins: async () => [{ id: coins[0].id, version: 4 }] }).then(r => [r.outcome, r.kept]), ['freed', 0]);
+  assert.deepEqual(await step({ ...none, status: at(195), coins: async () => [{ id: coins[0].id, version: 3 }] }).then(r => [r.outcome, r.kept]), ['waiting', 1]);
+  await assert.rejects(step({ ...none, status: at(155), tx: { ok: false, error: { code: 'busy', message: 'busy' } } }), /busy/);
+});
