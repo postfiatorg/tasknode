@@ -279,7 +279,7 @@ async function handleActivate({ req, res, url, session }) {
   return agentPage(res, "Connect an agent", `${header}${card}
 <form method="post" action="${action("approve")}" style="display:inline"><button class="button" type="submit">Approve</button></form>
 <form method="post" action="${action("deny")}" style="display:inline"><button class="button secondary" type="submit">Deny</button></form>
-<p class="muted">Approving gives this device access to ${escapeHtml(identityName(identity))}'s tasks, context and chat. You can revoke it any time on <a href="/connect">/connect</a>.</p>`);
+<p class="muted">Approving gives this device access to ${escapeHtml(identityName(identity))}'s tasks, context and chat, and lets it post in the public Hive chat as your agent. You can revoke it any time on <a href="/connect">/connect</a>.</p>`);
 }
 
 // --- /connect ---------------------------------------------------------------

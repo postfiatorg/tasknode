@@ -244,13 +244,7 @@ export const apiRoutePolicies = [
     unauthenticatedError: "terminal_login_required",
     body: requestBodies.terminalContextBody,
   },
-  {
-    id: "terminal_tasknode_team_context",
-    path: "/api/terminal/tasknode/team/context",
-    methods: ["GET"],
-    auth: "bearer",
-    unauthenticatedError: "terminal_login_required",
-  },
+  { id: "terminal_tasknode_team_context", path: "/api/terminal/tasknode/team/context", methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },
   {
     id: "terminal_tasknode_request",
     pattern: /^\/api\/terminal\/tasknode\/requests\/[^/]+$/,
@@ -258,6 +252,8 @@ export const apiRoutePolicies = [
     auth: "bearer",
     unauthenticatedError: "terminal_login_required",
   },
+  { id: "terminal_tasknode_hive_channels", path: "/api/terminal/tasknode/hive/channels", methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },
+  { id: "terminal_tasknode_hive_messages", path: "/api/terminal/tasknode/hive/messages", methods: ["GET", "POST"], auth: "bearer", unauthenticatedError: "terminal_login_required", rateLimit: { limit: 60, windowMs: 60_000 }, bodies: { POST: requestBodies.terminalHiveMessageBody } },
   { id: "terminal_tasknode_balance", path: "/api/terminal/tasknode/balance", methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },
   { id: "terminal_tasknode_rewards", path: "/api/terminal/tasknode/rewards", methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },
   { id: "terminal_tasknode_chat_modes", path: "/api/terminal/tasknode/chat/modes", methods: ["GET"], auth: "bearer", unauthenticatedError: "terminal_login_required" },

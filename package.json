@@ -178,6 +178,7 @@
     "inference-failover-smoke": "node scripts/inference-failover-smoke.mjs && node scripts/inference-flash-rollback-smoke.mjs",
     "inference-no-regex-check": "node scripts/inference-no-regex-check.mjs",
     "hive-group-smoke": "node scripts/hive-group-smoke.mjs",
+    "hive-agent-chat-smoke": "node scripts/hive-agent-chat-smoke.mjs",
     "campaign-tracker-body-smoke": "node scripts/campaign-tracker-body-smoke.mjs",
     "test:smoke": "node scripts/run-smokes.mjs verify && node scripts/run-smokes.mjs unit",
     "test:db": "node scripts/run-smokes.mjs db",

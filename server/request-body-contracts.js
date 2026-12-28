@@ -405,6 +405,9 @@ export const hiveGroupMessageBody = strictBody(64 * KiB, {
     tags:{type:"array",maxItems:32,items:{type:"array",maxItems:5,items:text(500)}},
   } },
 },{required:["event"]});
+export const terminalHiveMessageBody = strictBody(64 * KiB, {
+  message: text(4000, 1), replyTo: text(64, 0), channelId: text(64, 0),
+}, { required: ["message"] });
 export const hiveGroupReadBody = strictBody(4 * KiB,{channelId:text(64,0),sequence:integer()},{required:["sequence"]});
 export const hiveGovernanceScheduleBody = strictBody(512 * KiB, {
   sessionId: text(120, 0),

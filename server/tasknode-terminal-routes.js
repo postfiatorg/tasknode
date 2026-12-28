@@ -7,6 +7,7 @@ import { authStart, chatModes, chatSend, chatStreamStart } from "./product-contr
 import { executeChatStream, logChatProviderError } from "./chat-router.js";
 import { startChatStreamHeartbeat } from "./chat-stream-heartbeat.js";
 import { conversationIdForChatWrite, explicitConversationId } from "./chat-conversation-ids.js";
+import { handleHiveAgentRoute } from "./hive-agent-chat.js";
 import { fetchPftBalance } from "./pftl-balance.js";
 import { resolveTerminalBalance } from "./l1/terminal-balance.js";
 import { getContextDocument, saveContextDocument } from "./repositories/context.js";
@@ -445,6 +446,8 @@ async function handleTerminalTaskNodeRoute({ json, readJson, req, res, url, orig
     teamUrl.pathname = "/api/team/context";
     return handleCollaborationRoute({ json, readJson, req, res, url: teamUrl, session });
   }
+
+  if (await handleHiveAgentRoute({ json, readJson, req, res, url, session })) return true;
 
   if (url.pathname === "/api/terminal/tasknode/network-mode") {
     return handleTerminalNetworkModeRoute({ json, readJson, req, res, session, env: deps.env });

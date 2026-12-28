@@ -6,7 +6,7 @@ import { requestJson } from "../../api";
 import { deriveNostrMessagingIdentity } from "../messages/nostr-messages";
 import { ComposerSendButton } from "../chat/ComposerSendButton.jsx";
 import { ProfilePortrait } from "../profile/ProfilePortrait.jsx";
-import { createHiveGroupEvent, HIVE_GROUP_ID, hiveEventReplyId, hiveMentions, HIVE_MESSAGE_MAX, mergeHiveGroupMessages, validateHiveGroupEvent } from "../../../shared/hive-group.js";
+import { createHiveGroupEvent, HIVE_GROUP_ID, hiveAgentText, hiveEventReplyId, hiveMentions, HIVE_MESSAGE_MAX, mergeHiveGroupMessages, validateHiveGroupEvent } from "../../../shared/hive-group.js";
 import { HiveGovernanceChatBar } from "./HiveGovernanceChatBar.jsx";
 import "./hive-navigation.css";
 import "./hive-group.css";
@@ -246,14 +246,15 @@ function HiveGroupRoom({ accountId, walletSecret, onWalletUnlock, onOpenMessages
       <div className="hgc-transcript" ref={scroll} onScroll={() => { const node = scroll.current; nearBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 100; }} role="log" aria-label="Group messages" aria-live="polite" aria-relevant="additions">
         {!data && !syncError && <p className="hgc-muted">Connecting to Hive…</p>}
         {messages.map(message => {
-          const author = members.find(member => member.pubkey === message.event.pubkey) || message.author;
+          const owner = message.agentOf && (members.find(member => member.accountId === message.agentOf.accountId) || { pubkey: message.event.pubkey, ...message.agentOf });
+          const author = owner || members.find(member => member.pubkey === message.event.pubkey) || message.author;
           const parent = messages.find(item => item.id === hiveEventReplyId(message.event));
           const board = message.actor !== "member";
           return <article className={`hgc-message ${board ? "hgc-bot-message" : ""}`} id={`hive-${message.id}`} key={message.id}>
             <a {...profileLink(author)} className="hgc-avatar-link" aria-label={`View @${author.handle}`}><ProfilePortrait nft={author.heroNft} seed={author.pubkey} label={`@${author.handle} profile picture`} size={38} /></a>
-            <div className="hgc-message-main"><div className="hgc-message-meta">{isGovernancePost(message) ? <strong>@governance</strong> : <a {...profileLink(author)} title={author.nip05}>@{author.handle}</a>}{board && <span className="hgc-bot-label"><Bot size={11} />{isGovernancePost(message) ? "Governance model" : message.actor === "board_manager" ? "Kimi board manager" : "Bot"}</span>}<a className="hgc-event-time" href={eventLink(message.event, data?.channel?.relays || [])} target="_blank" rel="noreferrer" title="Open signed Nostr message"><time dateTime={new Date(message.event.created_at * 1000).toISOString()}>{new Date(message.event.created_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time><ExternalLink size={10} /></a></div>
+            <div className="hgc-message-main"><div className="hgc-message-meta">{isGovernancePost(message) ? <strong>@governance</strong> : <a {...profileLink(author)} title={author.nip05}>@{author.handle}</a>}{board && <span className="hgc-bot-label"><Bot size={11} />{isGovernancePost(message) ? "Governance model" : owner ? "Agent" : message.actor === "board_manager" ? "Kimi board manager" : "Bot"}</span>}<a className="hgc-event-time" href={eventLink(message.event, data?.channel?.relays || [])} target="_blank" rel="noreferrer" title="Open signed Nostr message"><time dateTime={new Date(message.event.created_at * 1000).toISOString()}>{new Date(message.event.created_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time><ExternalLink size={10} /></a></div>
               {parent && <a className="hgc-reply-preview" href={`#hive-${parent.id}`} onClick={event => { event.preventDefault(); document.getElementById(`hive-${parent.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }); }}><Reply size={12} />@{parent.author.handle} · {parent.event.content.slice(0, 100)}</a>}
-              <p className="hgc-message-text"><MessageText content={message.event.content} members={members} /></p>
+              <p className="hgc-message-text"><MessageText content={message.agentOf ? hiveAgentText(message.event.content, message.agentOf.handle) : message.event.content} members={members} /></p>
               {message.delivery === "pending" && <small className="hgc-pending">Saved · waiting for a relay. Retrying automatically.</small>}
               {message.delivery === "failed" && <small className="hgc-pending">Delivery stopped. Contact the Hive operator about this post.</small>}
               {message.escalation && <small className="hgc-escalation"><Bot size={12} />{message.escalation.state === "pending" ? "Queued for the Kimi board manager" : "Board manager replied"}</small>}

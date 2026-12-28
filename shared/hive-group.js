@@ -11,6 +11,7 @@ import { signGuardedNostrEvent } from "./nostr-signing-guard.js";
 export const HIVE_GROUP_ID = "tasknode-hive-v1";
 export const HIVE_BOARD_HANDLE = "hive-board";
 export const HIVE_MESSAGE_MAX = 8000;
+export const HIVE_AGENT_MESSAGE_MAX = 4000;
 export const HIVE_CHANNEL_KINDS = Object.freeze({
   GENERAL: "general",
   GOVERNANCE: "governance",
@@ -113,6 +114,14 @@ export function validateHiveGroupEvent(event, { rootId, authorPubkey = "", now =
     throw Object.assign(new Error("hive_group_signature_or_room_invalid"), { status: 400 });
   }
   return event;
+}
+
+// An agent's post opens with the member it speaks for. Only the room's server key writes this line for a recorded agentOf.
+export const hiveAgentLabel = (handle) => `🤖 @${handle}'s agent:\n`;
+
+export function hiveAgentText(content, handle) {
+  const label = hiveAgentLabel(handle);
+  return String(content || "").startsWith(label) ? content.slice(label.length) : content;
 }
 
 export function hiveEventReplyId(event) {

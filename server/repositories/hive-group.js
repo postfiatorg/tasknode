@@ -166,6 +166,7 @@ export function publicHiveGroupChannel(channel) {
 export function publicHiveGroupMessage(row, members = []) {
   return { id: row.id, channelId: row.channel_id || HIVE_GROUP_ID, sequence: Number(row.sequence || 0), event: row.event_json,
     author: members.find(member => member.pubkey === row.author_pubkey) || row.author_json,
+    ...(row.actor === "board" && row.author_json?.agentOf ? { agentOf: row.author_json.agentOf } : {}),
     actor: row.actor, delivery: row.delivery_state, escalation: row.escalation || null };
 }
 

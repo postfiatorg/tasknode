@@ -172,6 +172,7 @@ jobs:
         run: |
           psql postgres://tasknodeofficial:tasknodeofficial@127.0.0.1:5432/postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE tasknode_hive_20260906'
           npm run hive-group-smoke
+          npm run hive-agent-chat-smoke
         env:
           DATABASE_URL: postgres://tasknodeofficial:tasknodeofficial@127.0.0.1:5432/tasknode_hive_20260906
           TASKNODE_DATABASE_ENABLED: "true"

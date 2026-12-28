@@ -104,6 +104,8 @@ resource membership, or other context beyond a generic identity class.
 | `terminal_tasknode_context` | `/api/terminal/tasknode/context` | `GET` `POST` `PATCH` | `bearer` | strict JSON ≤ 262144 bytes | — |
 | `terminal_tasknode_team_context` | `/api/terminal/tasknode/team/context` | `GET` | `bearer` | — | — |
 | `terminal_tasknode_request` | `/^\/api\/terminal\/tasknode\/requests\/[^/]+$/` | `GET` | `bearer` | — | — |
+| `terminal_tasknode_hive_channels` | `/api/terminal/tasknode/hive/channels` | `GET` | `bearer` | — | — |
+| `terminal_tasknode_hive_messages` | `/api/terminal/tasknode/hive/messages` | `GET` `POST` | `bearer` | POST: strict JSON ≤ 65536 bytes | 60 / 60s |
 | `terminal_tasknode_balance` | `/api/terminal/tasknode/balance` | `GET` | `bearer` | — | — |
 | `terminal_tasknode_rewards` | `/api/terminal/tasknode/rewards` | `GET` | `bearer` | — | — |
 | `terminal_tasknode_chat_modes` | `/api/terminal/tasknode/chat/modes` | `GET` | `bearer` | — | — |
@@ -266,4 +268,4 @@ resource membership, or other context beyond a generic identity class.
 | `usage_admin_credit` | `/api/usage/credit/admin` | `POST` | `admin_bearer` | strict JSON ≤ 4096 bytes | 20 / 600s |
 | `usage_ledger` | `/api/usage/ledger` | `GET` | `session` | — | — |
 
-Total: **240 route policies** and **8 authentication modes**.
+Total: **242 route policies** and **8 authentication modes**.
