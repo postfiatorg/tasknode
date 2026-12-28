@@ -2,6 +2,7 @@
 // signs a cancellation only for the same order. So the signed order is kept from before the first vote until
 // the chain has the payment or has given the coin back. A saved order holds no key material.
 import { assertNoCustodyMaterial } from './custody-boundary.js';
+import { compactFiling } from './fastpay-compact-filing.js';
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt } from './tx-builder.js';
 import { CHAIN_ID, GENESIS_HASH } from './utils.js';
@@ -146,10 +147,12 @@ async function file(call, filing) {
   return receipt;
 }
 
-const compactAt = (status, next) => {
+// The signing module verifies the witnesses and picks the quorum. The chain names the form it takes from a height on.
+function buildFiling(wasm, committee, operation, status, next) {
   const from = status.fastpay_compact_recovery_activation_height;
-  return from != null && next >= Number(from);
-};
+  const text = wasm.wallet_build_fastpay_recovery_filing(JSON.stringify(committee), JSON.stringify({ operation }));
+  return from != null && next >= Number(from) ? compactFiling(text) : text;
+}
 const wireOrder = record => ({ operation: record.operation, signed_order: record.signed_order });
 
 // One step for one saved order. Returns 'paid' or 'freed' when the chain has decided, else what it waits for.
@@ -178,8 +181,8 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
   if (record.certificate && tip + 1 > expires && tip + 1 < closes && decided.status !== 'certificate_revealed') {
     // Enough votes, but no block has it: hand the certificate to the chain itself, in time.
     const committee = await committeeFor(call, recovery.committee_epoch);
-    const reveal = { operation: { kind: 'fast_pay_recovery_reveal', certificate: { operation: record.operation, certificate: record.certificate } } };
-    const receipt = await file(call, wasm.wallet_build_fastpay_recovery_filing(JSON.stringify(committee), JSON.stringify(reveal), compactAt(status, tip + 1)));
+    const reveal = { kind: 'fast_pay_recovery_reveal', certificate: { operation: record.operation, certificate: record.certificate } };
+    const receipt = await file(call, buildFiling(wasm, committee, reveal, status, tip + 1));
     return wait('revealed', receipt?.code);
   }
   if (tip + 1 < closes) return wait(decided.status === 'certificate_revealed' ? 'revealed' : 'closing');
@@ -198,12 +201,12 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
   for (let attempt = 0; attempt < FILING_TRIES; attempt++) {
     // The decision names the block it is meant for. Another block in between means: file it again.
     if (attempt) { status = rpcResult(await call('status', {})); tip = height(status); }
-    const decision = { operation: { kind: 'fast_pay_recovery_decision', request: {
+    const decision = { kind: 'fast_pay_recovery_decision', request: {
       schema: 'postfiat-fastpay-recovery-decision-request-v1', submitted_at_height: tip + 1,
       signed_order: wireOrder(record), cancel_attestations: attestations,
-    } } };
+    } };
     try {
-      const receipt = await file(call, wasm.wallet_build_fastpay_recovery_filing(JSON.stringify(committee), JSON.stringify(decision), compactAt(status, tip + 1)));
+      const receipt = await file(call, buildFiling(wasm, committee, decision, status, tip + 1));
       last = receipt?.code || 'no_receipt';
       if (receipt?.accepted && last === 'fastpay_recovery_cancelled') return done('freed');
       if (receipt?.accepted && last === 'fastpay_recovery_confirmed') return done('paid');
