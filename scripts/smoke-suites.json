@@ -218,6 +218,7 @@
   ],
   "db": [
     "scripts/l1-fastpay-payout-audit.test.mjs",
+    "scripts/l1-fastpay-payout-repay.test.mjs",
     "scripts/solana-withdrawal-postgres-smoke.mjs",
     "scripts/reinstatement-smoke.mjs",
     "scripts/airdrop-spam-smoke.mjs",

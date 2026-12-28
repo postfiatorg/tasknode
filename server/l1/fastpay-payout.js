@@ -47,6 +47,7 @@ import {
   verifyOwnedTransferV3Signature,
 } from "./fastpay-order.js";
 import { addChainObjectsToPool, recoveryWindowHeights, sameCommitteeHeights } from "./fastpay-pool-sync.js";
+import { leaseCoinOnChain, reopenPayoutWithoutBlock } from "./fastpay-payout-repair.js";
 import { cancellationFromOrderFate, cancelledOrderHistory, submissionAbandoned } from "./fastpay-stuck-orders.js";
 
 export * from "./fastpay-order.js";
@@ -538,7 +539,7 @@ export function createFastPayPayoutDriver({
 
         const probe = buildOrder({ objectId: "00".repeat(32), version: 0, nonce: 0 }, true);
         const leaseArgs = { payoutId: id, minAtoms: payAtoms + probe.minimum };
-        let leased = await store.leaseObject(leaseArgs);
+        let leased = await leaseCoinOnChain({ store, leaseArgs, listPayoutObjects });
         // A caller that names extra inputs manages those objects itself, so the pool is not filled around them.
         const namesOwnInputs = Array.isArray(extraInputs) && extraInputs.length > 0;
         if (!leased && !namesOwnInputs && typeof listPayoutObjects === "function"
@@ -548,7 +549,7 @@ export function createFastPayPayoutDriver({
           Object.assign(recoveryBase, sameCommitteeHeights(
             await fastpayRecoveryWindow({ chainId: domain.chain_id }), { committeeEpoch, committeeSize, committeeQuorum }));
           // Another worker may have added the same objects first, so the pool is asked again whatever this one added.
-          leased = await store.leaseObject(leaseArgs);
+          leased = await leaseCoinOnChain({ store, leaseArgs, listPayoutObjects });
         }
         if (leased?.alreadyPersisted && leased.existingPayout) {
           persisted = leased.existingPayout;
@@ -880,6 +881,17 @@ export function createFastPayPayoutDriver({
     if (typeof readPaymentInBlock === "function" && (await readPaymentInBlock({ orderHash }))?.inBlock !== true) throw waitingError();
   }
 
+  // For the one payout that was called paid and never was: after the chain has cancelled its order, and only then, the
+  // row may be paid again by executePayout, in the same row, so it can happen once.
+  async function reopenWithoutBlock({ payoutId = "" } = {}) {
+    const id = safeText(payoutId, 180), row = await store.getPayout(id);
+    if (row?.status !== "confirmed" || row.receipt?.lane === "consensus_pft" || typeof readOrderFate !== "function" || typeof readPaymentInBlock !== "function") return { reopened: false, reason: `row_is_${row?.status || "missing"}` };
+    if (await standsOnChain(row)) return { reopened: false, reason: "paid_on_chain" };
+    const cancelled = await cancellationFromOrderFate(readOrderFate, row);
+    if (!cancelled) return { reopened: false, reason: "order_not_cancelled_on_chain" };
+    return { reopened: await reopenPayoutWithoutBlock({ store, payoutId: id, orderHash: row.orderHash, recoveredObject: cancelled.recoveredObject }) };
+  }
+
   // Asks the chain to end a stored order that did not get into a block, then lets reconcilePayout read the result. It
   // pays nothing: a cancelled payout is issued again by the reward worker, in the same row, on the coin's next version.
   async function settlePayout({ payoutId = "" } = {}) {
@@ -921,6 +933,7 @@ export function createFastPayPayoutDriver({
     settlePayout,
     paidOnChain,
     assertInBlock,
+    reopenWithoutBlock,
     listPayoutObjects: typeof listPayoutObjects === "function" ? listPayoutObjects : null,
   };
 }

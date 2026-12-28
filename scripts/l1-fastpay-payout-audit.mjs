@@ -4,9 +4,12 @@
 // database session is read-only, the chain is only asked for status, tx, receipts, owned_objects and account_tx. It
 // asks no validator for a vote or a cancel, because those lock a coin.
 //
-//   node scripts/l1-fastpay-payout-audit.mjs [--payout ID,ID] [--json]
+//   node scripts/l1-fastpay-payout-audit.mjs [--payout ID,ID] [--json] [--orders FILE]
+//
+// --orders FILE writes the signed orders whose plan begins with a cancel, for l1-fastpay-cancel-order.mjs --orders-file.
 //
 // Database: DATABASE_URL. Chain: as the payout worker reaches it (TASKNODE_FASTPAY_RPC_URL or L1_WALLET_PROXY_URL).
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -106,6 +109,11 @@ async function main() {
     const owner = (await db.query("SELECT record_json->'signedOrder'->>'owner_pubkey_hex' AS key FROM l1_fastpay_payouts WHERE record_json->'signedOrder' IS NOT NULL ORDER BY created_at DESC LIMIT 1")).rows[0]?.key;
     const listed = (await fetchOwnedObjectsPaged(rpc, { owner_public_key_hex: owner }, { maxPages: 256, requireAll: true })).map((row) => ({ objectId: row.id, version: row.version, valueAtoms: BigInt(row.value) }));
     const report = await auditPayouts({ db, rpc, listPayoutObjects: async () => listed, payouts });
+    if (args.includes("--orders")) {
+      const wanted = report.filter((row) => /^1\. have the order cancelled/.test(row.plan || "")).map((row) => row.payout);
+      const rows = (await db.query("SELECT payout_id, status, record_json->>'recipientAccount' AS recipient_account, record_json->'signedOrder' AS signed_order FROM l1_fastpay_payouts WHERE payout_id = ANY($1) ORDER BY created_at", [wanted])).rows;
+      writeFileSync(String(args[args.indexOf("--orders") + 1]), JSON.stringify(rows), { mode: 0o600, flag: "wx" });
+    }
     if (args.includes("--json")) { console.log(JSON.stringify(report, null, 1)); return; }
     for (const row of report) { console.log(`\n${row.payout}  ${row.status}  ${row.on_chain ? "in a block" : "NOT in any block"}`); for (const [key, value] of Object.entries(row)) if (!["payout", "status", "on_chain"].includes(key)) console.log(`  ${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`); }
     console.log(`\n${report.filter((row) => !row.on_chain).length} payouts are in no block. Nothing was changed.`);
