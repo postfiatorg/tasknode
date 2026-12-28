@@ -583,7 +583,7 @@ test("cancelling a stored order: dry run asks no validator, a quorum of verified
   assert.equal((await early.cancel({ submit: true })).reason, "order_is_anchored");
   early.chain.payments.clear();
   const tampered = await cancelStoredOrderOnChain({ rpc: early.chain.rpc, listPayoutObjects: early.chain.listPayoutObjects, submit: true, buildFiling: async () => "{}",
-    signedOrder: { ...early.signedOrder, owner_signature_hex: early.signedOrder.owner_signature_hex.replace(/^../, "00") } });
+    signedOrder: { ...early.signedOrder, owner_signature_hex: early.signedOrder.owner_signature_hex.replace(/^../, (byte) => (byte === "00" ? "01" : "00")) } });
   assert.deepEqual([tampered.action, tampered.reason], ["refused", "fastpay_cancel_owner_signature_invalid"]);
   assert.throws(() => assertCancellableOrder(wireSignedOrder(early.signedOrder), { height: 1140 }), /fastpay_cancel_before_decision_height:1141:1142/);
 
