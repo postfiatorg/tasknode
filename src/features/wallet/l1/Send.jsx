@@ -190,7 +190,7 @@ export default function Send({ client, gallery = null }) {
         {!line && lane === 'fastpay' && fastpayShortfall > 0n && <Notice tone="info" title="FastPay balance is low" action={canQuickWrap ? <button type="button" className="l1-btn is-sm is-accent" disabled={wrapping || busy} onClick={quickWrapFromL1}>{wrapping ? <Spinner size={13} /> : <ArrowDownToLine size={13} aria-hidden />}Wrap from L1</button> : null}>
           {canQuickWrap ? <>Wrap <Amount atoms={fastpayShortfall} unit="PFT" /> from your L1 Consensus balance to use FastPay, or switch to L1 Consensus.</> : 'Switch to L1 Consensus or wrap PFT into FastPay first.'}
         </Notice>}
-        {!line && <HeldPft balances={balances} />}
+        {!line && <HeldPft client={client} balances={balances} />}
         <label className="l1-field"><span>Recipient</span><input aria-label="Recipient pf address" placeholder="pf…" spellCheck={false} autoComplete="off" className="l1-mono-input" value={to} disabled={busy} onChange={e => { setTo(e.target.value); setReview(null); }} />
           {recipientLooksWrong && <span className="l1-field-hint is-danger">A Post Fiat address starts with pf followed by 64 hex characters (or 40 for legacy addresses).</span>}</label>
         <label className="l1-field"><span>Amount</span><span className="l1-input-wrap"><input aria-label={`${unit} amount`} inputMode="decimal" placeholder="0.00" value={amount} disabled={busy} onChange={e => { setAmount(e.target.value); setReview(null); }} /><span className="l1-input-suffix">{unit}</span></span>

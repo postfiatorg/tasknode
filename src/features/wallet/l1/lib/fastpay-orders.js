@@ -13,6 +13,7 @@ const ATTEST_PARALLEL = 3; // the gateway takes eight open submissions per walle
 const FILING_TRIES = 4;
 const RECEIPT_WAIT_MS = 60_000;
 const ORDER_NOT_LISTED_BLOCKS = 20;
+const FINISHED_KEPT = 20;
 const prefix = owner => `fastpay:order:v1:${CHAIN_ID}:${GENESIS_HASH}:${String(owner).toLowerCase()}:`;
 const browserStorage = () => globalThis.localStorage;
 const lockOf = record => record.signed_order.order.recovery.lock_id;
@@ -26,16 +27,31 @@ function write(record, storage) {
   if (storage.getItem(key) !== text) throw new Error('not written');
 }
 
+// One order per coin: two different orders for one coin split the votes, and then neither can be paid or cancelled.
+// The browser's lock makes the look and the write one step for all tabs.
+async function oneAtATime(run) {
+  if (!globalThis.navigator?.locks?.request) { run(); return; }
+  let failed = null;      // thrown outside of the lock: Node's version of it never returns after an error inside
+  await navigator.locks.request('fastpay-orders', () => { try { run(); } catch (error) { failed = error; } });
+  if (failed) throw failed;
+}
+
 // Called after signing and before any validator is asked. No saved order, no payment.
-export function saveOrder({ operation, kind, signedOrder, inputs, storage }) {
+export async function saveOrder({ operation, kind, signedOrder, inputs, storage }) {
   const record = {
     schema: SCHEMA, operation, kind, savedAt: Date.now(),
     signed_order: { order: signedOrder.order, owner_pubkey_hex: signedOrder.owner_pubkey_hex, owner_signature_hex: signedOrder.owner_signature_hex },
     heldAtoms: inputs.reduce((sum, coin) => sum + BigInt(coin.value ?? coin.valueAtoms), 0n).toString(),
   };
   if (!LOCK_ID.test(lockOf(record) || '')) throw new Error('FastPay order has no lock id. Nothing was sent.');
-  try { write(record, storage ?? browserStorage()); }
-  catch { throw Object.assign(new Error('This browser cannot save the payment, so it was not sent. Free some browser storage and try again.'), { code: 'fastpay_order_not_saved' }); }
+  const coins = new Set(signedOrder.order.inputs.map(coinKey));
+  await oneAtATime(() => {
+    if (savedOrders(ownerOf(record), storage).some(other => other.signed_order.order.inputs.some(coin => coins.has(coinKey(coin))))) {
+      throw Object.assign(new Error('Another payment in this browser is using the same PFT. Nothing was sent. Please try again.'), { code: 'fastpay_coin_in_use' });
+    }
+    try { storage ??= browserStorage(); sweep(ownerOf(record), storage); write(record, storage); }
+    catch { throw Object.assign(new Error('This browser cannot save the payment, so it was not sent. Free some browser storage and try again.'), { code: 'fastpay_order_not_saved' }); }
+  });
   return record;
 }
 
@@ -46,7 +62,7 @@ export function noteOrder(record, change, storage) {
 }
 
 // A browser that blocks storage has no saved orders: nothing could be sent from it either.
-export function savedOrders(owner, storage) {
+function allOrders(owner, storage) {
   try { storage ??= browserStorage(); } catch { return []; }
   if (!storage) return [];
   const start = prefix(owner), found = [];
@@ -61,10 +77,32 @@ export function savedOrders(owner, storage) {
   }
   return found.sort((a, b) => a.savedAt - b.savedAt);
 }
+export const savedOrders = (owner, storage) => allOrders(owner, storage).filter(record => !record.done);
 
-function forget(record, storage) { storage.removeItem(prefix(ownerOf(record)) + lockOf(record)); }
-// Only for an order that every validator refused before it locked anything.
-export function dropOrder(record, storage = browserStorage()) { forget(record, storage); }
+// A paid order is of no more use. Any other stays for a while, marked, without the certificate that closed with it.
+function finish(record, outcome, storage) {
+  if (outcome === 'paid') { storage.removeItem(prefix(ownerOf(record)) + lockOf(record)); return; }
+  noteOrder(record, { done: { outcome, at: Date.now(), tell: Boolean(record.certificate) }, certificate: undefined }, storage);
+}
+function sweep(owner, storage) {
+  const old = allOrders(owner, storage).filter(record => record.done && !record.done.tell);
+  for (const record of old.slice(0, Math.max(0, old.length - FINISHED_KEPT))) storage.removeItem(prefix(owner) + lockOf(record));
+}
+// For an order that every validator refused before it locked anything.
+export function dropOrder(record, storage) { finish(record, 'refused', storage); }
+
+// Payments that were shown as on their way and did not end as paid. The user is told until he has seen it.
+export function returnedPayments(owner, storage) {
+  return allOrders(owner, storage).filter(record => record.done?.tell).map(record => {
+    const { order } = record.signed_order;
+    const atoms = record.kind === 'merge' ? record.heldAtoms : String(record.operation === 'unwrap' ? order.amount : order.outputs[0].value);
+    return { lockId: lockOf(record), kind: record.kind, outcome: record.done.outcome, atoms, at: record.savedAt };
+  });
+}
+export function seenPayment(owner, lockId, storage) {
+  const record = allOrders(owner, storage).find(row => lockOf(row) === lockId);
+  if (record?.done) noteOrder(record, { done: { ...record.done, tell: false } }, storage);
+}
 
 // Coins of saved orders are neither offered nor counted. `held` is what the wallet still lists of them.
 export function splitHeldCoins(owner, objects, storage) {
@@ -138,10 +176,11 @@ async function collectCancelAttestations(call, committee, wire) {
 
 // Files a reveal or a decision and returns the chain's receipt. The answer may be lost; the next pass then reads
 // what the chain did. A second filing of the same thing changes nothing.
-async function file(call, filing) {
+async function file(call, filing, sent) {
   const submitted = rpcResult(await call('mempool_submit_fastlane_primary_finality', { fastlane_primary_json: filing }, 180_000));
   const txId = submitted?.tx_id;
   if (!txId) throw new Error('Filing returned no transaction id');
+  sent(txId);
   const deadline = Date.now() + RECEIPT_WAIT_MS;
   let receipt = explicitReceipt(txId, submitted);
   while (!receipt && Date.now() < deadline) {
@@ -160,11 +199,13 @@ function buildFiling(wasm, committee, operation, status, next) {
 }
 const wireOrder = record => ({ operation: record.operation, signed_order: record.signed_order });
 
-// One step for one saved order. Returns 'paid' or 'freed' when the chain has decided, else what it waits for.
+// One step for one saved order. Returns 'paid' or 'freed' when the chain has decided, 'used' when the coin was spent
+// and nothing shows that this order did it, else what it waits for.
 export async function settleOrder({ call, wasm, record, storage = browserStorage(), listCoins }) {
   const { order } = record.signed_order, recovery = order.recovery, lockId = recovery.lock_id;
   const expires = Number(recovery.expires_at_height), closes = Number(recovery.recovery_closes_at_height);
-  const done = outcome => { forget(record, storage); return { lockId, outcome, kind: record.kind, heldAtoms: record.heldAtoms }; };
+  const done = outcome => { finish(record, outcome, storage); return { lockId, outcome, kind: record.kind, heldAtoms: record.heldAtoms }; };
+  const sent = txId => noteOrder(record, { filed: [...(record.filed ?? []), txId].slice(-FILING_TRIES) }, storage);
   const wait = (reason, detail) => ({ lockId, outcome: 'waiting', reason, detail, closesAtHeight: closes });
 
   let status = rpcResult(await call('status', {})), tip = height(status);
@@ -173,6 +214,12 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
   if (decided.status === 'cancelled') return done('freed');
   // A confirmation without a block can still be rolled back; one made by an ordered decision cannot.
   if (decided.status === 'confirmed' && decided.fence?.origin === 'ordered_recovery') return done('paid');
+  // The chain drops its note of a decision with the next block. The receipt of the own filing stays.
+  for (const txId of record.filed ?? []) {
+    const response = await call('receipts', { tx_id: txId }), receipt = response?.ok ? explicitReceipt(txId, response.result) : null;
+    if (receipt?.accepted && receipt.code === 'fastpay_recovery_cancelled') return done('freed');
+    if (receipt?.accepted && receipt.code === 'fastpay_recovery_confirmed') return done('paid');
+  }
 
   if (record.certificate && !record.applied && tip <= expires) {
     // The answer to the first delivery was lost. This is the same payment, it cannot be paid twice.
@@ -187,7 +234,7 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
     // Enough votes, but no block has it: hand the certificate to the chain itself, in time.
     const committee = await committeeFor(call, recovery.committee_epoch);
     const reveal = { kind: 'fast_pay_recovery_reveal', certificate: { operation: record.operation, certificate: record.certificate } };
-    const receipt = await file(call, buildFiling(wasm, committee, reveal, status, tip + 1));
+    const receipt = await file(call, buildFiling(wasm, committee, reveal, status, tip + 1), sent);
     return wait('revealed', receipt?.code);
   }
   if (tip + 1 < closes) return wait(decided.status === 'certificate_revealed' ? 'revealed' : 'closing');
@@ -212,7 +259,7 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
       signed_order: wireOrder(record), cancel_attestations: attestations,
     } };
     try {
-      const receipt = await file(call, buildFiling(wasm, committee, decision, status, tip + 1));
+      const receipt = await file(call, buildFiling(wasm, committee, decision, status, tip + 1), sent);
       last = receipt?.code || 'no_receipt';
       if (receipt?.accepted && last === 'fastpay_recovery_cancelled') return done('freed');
       if (receipt?.accepted && last === 'fastpay_recovery_confirmed') return done('paid');
@@ -225,12 +272,12 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
 }
 
 // A long time after the close the chain may no longer keep the decision itself. The coin then tells: a higher
-// version is a coin given back; a coin that is gone was spent, and only this order could spend it.
+// version is a coin given back. A coin that is gone was spent, by this order or, once given back, by another one.
 async function afterClose({ record, tip, closes, listCoins }) {
   if (tip < closes + ORDER_NOT_LISTED_BLOCKS || !listCoins) return null;
   const coins = await listCoins(), inputs = record.signed_order.order.inputs;
   const now = inputs.map(input => coins.find(coin => coin.id === input.id));
   if (now.every((coin, i) => coin && Number(coin.version) > Number(inputs[i].version))) return 'freed';
-  if (now.every(coin => !coin)) return 'paid';
+  if (now.every(coin => !coin)) return 'used';
   return null;
 }

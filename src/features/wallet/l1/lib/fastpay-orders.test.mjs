@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { executeFastPayMerge, executeFastPayTransfer, executeUnwrapFromFastPay } from './fastpay.js';
-import { saveOrder, savedOrders, settleOrder, splitHeldCoins } from './fastpay-orders.js';
+import { returnedPayments, saveOrder, savedOrders, seenPayment, settleOrder, splitHeldCoins } from './fastpay-orders.js';
 import { memoryStorage } from './test-storage.mjs';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 import * as wasm from '../wasm/postfiat_wallet_wasm.js';
@@ -41,7 +41,7 @@ const actions = {
 for (const [name, action] of Object.entries(actions)) {
   test(`${name}: the signed order is saved before the first validator is asked, and kept when votes are missing`, async () => {
     const w = wire({ votes: 4 });
-    await assert.rejects(action(w.args), error => error.code === 'fastpay_quorum_failed' && /4\/5 validator votes/.test(error.message) && /around block 170/.test(error.message));
+    await assert.rejects(action(w.args), error => error.code === 'fastpay_quorum_failed' && /4\/5 validator votes/.test(error.message) && /about block 170.+Do not try again from another device/.test(error.message));
     const votes = w.asked.filter(row => row.method.endsWith('_sign_v3'));
     assert.equal(votes.length, 6);
     assert.ok(votes.every(row => row.savedBefore === 1));
@@ -123,7 +123,7 @@ test('an order is forgotten only when the chain has decided', async () => {
     domain, inputs: [{ id: coins[0].id, version: 3 }], outputs: [], fee: 1, nonce: 1, memos: [] }, owner_pubkey_hex: owner, owner_signature_hex: 'aa' };
   const step = async (answers, record = {}) => {
     const storage = memoryStorage(), asked = [];
-    Object.assign(record, saveOrder({ operation: 'transfer', kind: 'transfer', signedOrder, inputs: [coins[0]], storage }), record);
+    Object.assign(record, await saveOrder({ operation: 'transfer', kind: 'transfer', signedOrder, inputs: [coins[0]], storage }), record);
     const call = async method => { asked.push(method); if (typeof answers[method] === 'function') return answers[method](); return answers[method] ?? { ok: false, error: { code: 'x', message: 'x' } }; };
     const result = await settleOrder({ call, wasm, record, storage, listCoins: answers.coins });
     return { outcome: result.outcome, reason: result.reason, kept: savedOrders(owner, storage).length, asked };
@@ -149,5 +149,34 @@ test('an order is forgotten only when the chain has decided', async () => {
   assert.deepEqual(await refusedBy(refusals(4)).then(r => [r.outcome, r.kept]), ['waiting', 1]);
   assert.deepEqual(await refusedBy(refusals(6, 'input already has a vote for another order')).then(r => [r.outcome, r.kept]), ['waiting', 1]);
   assert.deepEqual(await refusedBy(refusals(6), { certificate: { votes: [] } }).then(r => [r.outcome, r.kept]), ['waiting', 1]);
+  // A coin that is gone proves nothing: it may have been given back and spent since. Only the chain's receipt does.
+  const gone = { ...none, status: at(195), coins: async () => [] };
+  assert.deepEqual(await step(gone).then(r => [r.outcome, r.kept]), ['used', 0]);
+  assert.deepEqual(await step(gone, { certificate: { votes: [] } }).then(r => [r.outcome, r.kept]), ['used', 0]);
+  const filed = 'aa'.repeat(48), receipt = code => ok({ receipts: [{ tx_id: filed, accepted: true, code }] });
+  assert.equal((await step({ ...gone, receipts: receipt('fastpay_recovery_confirmed') }, { filed: [filed] })).outcome, 'paid');
+  assert.equal((await step({ ...gone, receipts: receipt('fastpay_recovery_cancelled') }, { filed: [filed] })).outcome, 'freed');
   await assert.rejects(step({ ...none, status: at(155), tx: { ok: false, error: { code: 'busy', message: 'busy' } } }), /busy/);
+});
+
+test('one order per coin in a browser, also when two tabs send at once', async () => {
+  const w = wire({ votes: 3 });
+  const both = await Promise.allSettled([send(w.args), send(w.args)]);     // both chose the same smallest coin
+  assert.deepEqual(both.map(r => r.reason.code).sort(), ['fastpay_coin_in_use', 'fastpay_quorum_failed']);
+  assert.equal(new Set(w.asked.filter(row => row.method === 'owned_sign_v3').map(row => row.params.order_json)).size, 1);
+  await assert.rejects(send(w.args), error => error.code === 'fastpay_coin_in_use');
+});
+
+test('a payment shown as on its way that comes back is told until it was seen', async () => {
+  const w = wire({ applyFails: true });
+  await assert.rejects(send(w.args), error => error.code === 'fastpay_finishing');
+  assert.deepEqual(returnedPayments(owner, w.storage), []);
+  const [record] = savedOrders(owner, w.storage);
+  const call = async method => (method === 'status' ? ok({ block_height: 175 }) : method === 'owned_recovery_status' ? ok({ status: 'cancelled' }) : { ok: false, error: { code: 'rpc_tx_not_found' } });
+  assert.equal((await settleOrder({ call, wasm, record, storage: w.storage })).outcome, 'freed');
+  const [told] = returnedPayments(owner, w.storage);
+  assert.deepEqual([told.kind, told.outcome, told.atoms], ['transfer', 'freed', '1000000']);
+  assert.equal(savedOrders(owner, w.storage).length, 0);
+  seenPayment(owner, told.lockId, w.storage);
+  assert.deepEqual(returnedPayments(owner, w.storage), []);
 });

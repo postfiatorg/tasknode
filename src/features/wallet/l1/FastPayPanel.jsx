@@ -190,7 +190,7 @@ export default function FastPayPanel({ client, balances, loading, syncing = fals
         </Notice>
       )}
 
-      <HeldPft balances={balances} />
+      <HeldPft client={client} balances={balances} />
       {!waiting && status && <Notice tone={status.tone} role={status.tone === 'danger' ? 'alert' : 'status'}>{status.text}</Notice>}
     </div>
   );

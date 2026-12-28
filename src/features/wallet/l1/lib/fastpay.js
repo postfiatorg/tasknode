@@ -697,10 +697,10 @@ function serializeFastPayCertificate(built, votes, operation) {
   return { certificate, certJson };
 }
 
-// A validator locks the coin as its very last step. After one of these answers it holds no lock for this order; the
-// last two come from the entrance, before anything reaches a validator.
+// These answers are given before a validator notes or signs anything; the last two come from the entrance, before
+// anything reaches a validator.
 const FIRST_BLOCK = /^FastPay input is waiting for its first certified block/;
-const NOT_LOCKED = [FIRST_BLOCK, /^FastPay v3 (transfer|unwrap) admission failed: /, /refused: input .+ is (locked by a different order|reserved by an acknowledged payment)/, /^could not route request$/, /^authenticated mutation rate limit exceeded$/];
+const NOT_LOCKED = [FIRST_BLOCK, /^FastPay v3 (transfer|unwrap) admission failed: /, /^could not route request$/, /^authenticated mutation rate limit exceeded$/];
 const LAST_ANSWERS_MS = 3_000;
 // Answers that change with the next block or status read. The same order is then asked for again: a validator that
 // already voted gives its vote once more, and no second order ever exists for the coin.
@@ -819,7 +819,7 @@ async function requireOrderTime(call, context, order) {
 async function voteAndApply({ call, wasm, context, built, operation, kind, storage, verifyVote, apply }) {
   await requireOrderTime(call, context, built.order);
   const lockId = built.order?.recovery?.lock_id || '';
-  const saved = saveOrder({ operation, kind, signedOrder: built.signedOrder, inputs: built.inputs, storage });
+  const saved = await saveOrder({ operation, kind, signedOrder: built.signedOrder, inputs: built.inputs, storage });
   const unwrap = operation === 'unwrap';
   let votes;
   for (let again = 0; !votes; again += 1) try {
@@ -837,7 +837,7 @@ async function voteAndApply({ call, wasm, context, built, operation, kind, stora
         ? 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.'
         : `The validators did not accept the payment (${reason}). Nothing was sent.`;
     } else if (error instanceof FastPayQuorumError) {
-      error.message = `The payment did not go through (${error.votes.length}/${error.quorum} validator votes). No PFT was paid. The PFT set aside for it comes back by itself around block ${built.order.recovery.recovery_closes_at_height}; you do not need to do anything.`;
+      error.message = `The payment did not go through (${error.votes.length}/${error.quorum} validator votes). No PFT was paid. The PFT for it stays set aside until about block ${built.order.recovery.recovery_closes_at_height}, then this wallet gets it back by itself. Do not try again from another device or browser before that block: it could lock the PFT for good.`;
     }
     throw error;
   }

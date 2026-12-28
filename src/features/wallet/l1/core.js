@@ -15,7 +15,7 @@ import {
   retryFastPayApply,
   waitForAccountSync,
 } from './lib/fastpay.js';
-import { savedOrders, settleOrder, splitHeldCoins } from './lib/fastpay-orders.js';
+import { returnedPayments, savedOrders, seenPayment, settleOrder, splitHeldCoins } from './lib/fastpay-orders.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './lib/utils.js';
 import { appointedEverydayKey } from '../../../../shared/l1-everyday-key.js';
 
@@ -167,6 +167,7 @@ export class L1WalletCore {
     const owned = await fetchOwnedObjects(call, { address: this.address, ownerPublicKeyHex });
     return { listed: owned, ...(ownerPublicKeyHex ? splitHeldCoins(ownerPublicKeyHex, owned) : { free: owned, heldAtoms: 0n, heldUntilHeight: null, heldSince: null }) };
   }
+  fastPayReturnSeen(lockId) { this.requireUnlocked(); seenPayment(this.#everydayPublicKeyHex, lockId); }
   // Told when the chain has paid or freed a saved order.
   onFastPaySettled(handler) { this.#settleHandlers.add(handler); return () => this.#settleHandlers.delete(handler); }
   // Finishes payments whose answer was lost and frees coins of payments that did not get enough votes. Nobody has to
@@ -281,6 +282,7 @@ export class L1WalletCore {
         heldAtoms: fastpay.heldAtoms ?? 0n,
         heldUntilHeight: fastpay.heldUntilHeight ?? null,
         heldSince: fastpay.heldSince ?? null,
+        returnedPayments: this.#everydayPublicKeyHex ? returnedPayments(this.#everydayPublicKeyHex) : [],
         fastpayAvailable: fastpay.fastpayAvailable,
       };
     }
