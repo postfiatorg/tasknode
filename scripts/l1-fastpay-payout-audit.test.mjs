@@ -17,6 +17,9 @@ test("the plan never pays where another payment may exist, and never before the 
   for (const unknown of [["ab"], "none in the last 200", "none in the last 200 (3 known)", "not checked: timeout", "not checked: accounts missing", undefined]) for (const [status, state] of [["submit_unknown", EXPIRED_UNANCHORED], ["confirmed", EXPIRED_UNANCHORED], ["submit_unknown", CANCELLED]])
     assert.match(plan(status, { state }, [], unknown), /^STOP/);
   assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [], "none (4 known)"), /^1\./);
+  // A receiver without a payment key: past its close the order is dead, before it nothing is paid, another payment still stops it.
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [], "none", true), /^the receiver has no payment key/); assert.match(plan("submit_unknown", { state: OPEN }, [], "none", true), /^wait/);
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [{ where: "old chain", validated: true }], "none", true), /^STOP/); assert.match(plan("confirmed", { state: EXPIRED_UNANCHORED }, [], "none", true), /^1\./);
   assert.match(plan("submit_unknown", { state: INPUT_GONE }, [], "none"), /^STOP/);
 });
 
@@ -42,6 +45,6 @@ test("finds what no block has, and the payment on the old chain", { skip: !proce
     assert.equal(of("audit-old").other_payments[0].where, "old chain"); assert.match(of("audit-old").plan, /^STOP/);
     assert.deepEqual(of("audit-open").unknown_payments_to_receiver, [h("9")]); assert.match(of("audit-open").plan, /^STOP.+without a payout row/);
     assert.match(of("audit-open").worker_pays_after_cancel, /^yes/); assert.match(of("audit-old").worker_pays_after_cancel, /another order/); assert.match(of("audit-false").worker_pays_after_cancel, /^no/);
-    assert.ok(asked.every((name) => ["tx", "status", "account_tx", "receipts", "owned_objects"].includes(name)), "never a vote or a cancel");
+    assert.ok(asked.every((name) => ["tx", "status", "account", "account_tx", "receipts", "owned_objects"].includes(name)), "never a vote or a cancel");
   } finally { await db.query("ROLLBACK"); await db.end(); }
 });
