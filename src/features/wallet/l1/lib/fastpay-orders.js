@@ -88,6 +88,18 @@ function sweep(owner, storage) {
   const old = allOrders(owner, storage).filter(record => record.done && !record.done.tell);
   for (const record of old.slice(0, Math.max(0, old.length - FINISHED_KEPT))) storage.removeItem(prefix(owner) + lockOf(record));
 }
+// An order that another device of the same wallet sent and Task Node remembered. This browser can finish or cancel it
+// just as well: the chain decides once, whoever asks.
+export function adoptOrder(held, mine, storage) {
+  try {
+    const { operation, signed_order: signedOrder } = held, coins = new Set(mine.order.inputs.map(coinKey));
+    const record = { schema: SCHEMA, operation, kind: operation, savedAt: Date.now(), adopted: true, signed_order: signedOrder, heldAtoms: '0' };
+    if (!['transfer', 'unwrap'].includes(operation) || ownerOf(record).toLowerCase() !== mine.owner_pubkey_hex.toLowerCase()
+        || !LOCK_ID.test(lockOf(record)) || !signedOrder.order.inputs.some(coin => coins.has(coinKey(coin)))) return false;
+    if (!savedOrders(ownerOf(record), storage).some(row => lockOf(row) === lockOf(record))) write(record, storage ?? browserStorage());
+    return true;
+  } catch { return false; }
+}
 // For an order that every validator refused before it locked anything.
 export function dropOrder(record, storage) { finish(record, 'refused', storage); }
 

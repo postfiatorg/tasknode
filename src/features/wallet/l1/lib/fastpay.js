@@ -2,7 +2,8 @@
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
-import { dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
+import { FIRST_BLOCK, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { adoptOrder, dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
 import {
   FASTPAY_DEFAULT_QUORUM, FASTPAY_MAX_COMMITTEE_SIZE, FASTPAY_MAX_INPUTS,
@@ -697,14 +698,9 @@ function serializeFastPayCertificate(built, votes, operation) {
   return { certificate, certJson };
 }
 
-// These answers are given before a validator notes or signs anything; the last two come from the entrance, before
-// anything reaches a validator.
-const FIRST_BLOCK = /^FastPay input is waiting for its first certified block/;
-const NOT_LOCKED = [FIRST_BLOCK, /^FastPay v3 (transfer|unwrap) admission failed: /, /^could not route request$/, /^authenticated mutation rate limit exceeded$/];
 const LAST_ANSWERS_MS = 3_000;
-// Answers that change with the next block or status read. The same order is then asked for again: a validator that
-// already voted gives its vote once more, and no second order ever exists for the coin.
-const SOON = [FIRST_BLOCK, /^could not route request$/];
+// When some voted and others only wait for the next block, the same order is asked for again: a validator that already
+// voted gives its vote once more, and no second order ever exists for the coin.
 const ASK_AGAIN_MS = 2_000, ASK_AGAIN_TIMES = 3;
 const NO_ANSWERS = { clearNo: false, askAgain: false };
 
@@ -745,8 +741,8 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
     }
     const answered = (ok, message) => {
       if (ok) yes += 1;
-      else if (NOT_LOCKED.some(pattern => pattern.test(message))) clearNo += 1;
-      if (!ok && SOON.some(pattern => pattern.test(message))) soon += 1;
+      else if (voteNotLocked(message)) clearNo += 1;
+      if (!ok && voteSoon(message)) soon += 1;
       if (remaining === 0) allAnswered({ clearNo: clearNo === validators.length, askAgain: yes > 0 && yes + soon >= quorum });
     };
 
@@ -769,7 +765,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
             const reason = resp?.ok
               ? 'invalid validator vote response'
               : (resp?.error?.message || resp?.error?.code || `${method} refused`);
-            failures.push({ validator_id: validator.validatorId, message: reason });
+            failures.push({ validator_id: validator.validatorId, message: reason, heldOrder: resp?.error?.held_order });
           }
           maybeComplete();
         })
@@ -832,8 +828,9 @@ async function voteAndApply({ call, wasm, context, built, operation, kind, stora
     if (answers.askAgain && again < ASK_AGAIN_TIMES) { await new Promise(resolve => { setTimeout(resolve, ASK_AGAIN_MS); }); continue; }
     if (error instanceof FastPayQuorumError && answers.clearNo && !again) {
       dropOrder(saved, storage);
-      const reason = error.failures[0]?.message || 'no answer';
-      error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))
+      const reason = error.failures[0]?.message || 'no answer', held = error.failures.find(failure => failure.heldOrder)?.heldOrder;
+      if (held && adoptOrder(held, built.signedOrder, storage)) error.message = 'This PFT is held by another payment of this wallet, from another device, browser or an earlier visit. Nothing was sent. This wallet now settles that payment too; the rest of your PFT can be used at once.';
+      else error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))
         ? 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.'
         : `The validators did not accept the payment (${reason}). Nothing was sent.`;
     } else if (error instanceof FastPayQuorumError) {
