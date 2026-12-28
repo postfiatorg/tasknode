@@ -475,7 +475,7 @@ export class L1WalletCore {
     const ctx = await this.#prepareEverydayContext();
     const finishSync = this.#beginBalanceSync();
     try {
-      const result = await executeWrapToFastPay({ ...ctx, amountAtoms });
+      const result = await executeWrapToFastPay({ ...ctx, amountAtoms, outcomes: this.#txOutcomes() });
       this.assertCurrent(ctx.generation);
       let accountSynced = true;
       if (Number.isSafeInteger(result?.sequence) && result.sequence >= 1) {

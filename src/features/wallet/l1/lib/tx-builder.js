@@ -136,13 +136,10 @@ export class TxBuilder {
     const saved = this.outcomes?.save(signed);
     // An answer that is missing or says no is no outcome: see tx-outcome.js. Without it, nothing is ever sent again.
     const outcomeOf = async error => {
-      if (!saved || error.code === 'l1_not_dispatched') { if (saved) this.outcomes.done(saved); throw error; }
-      const outcome = await this.outcomes.settle(saved, error);
-      this.outcomes.close(saved, outcome);
-      if (outcome.state === 'refused') throw outcome.error;
-      if (outcome.state === 'replaced') throw Object.assign(new Error('This transaction was not carried out: another one of this wallet took its place. Review it again if you still want it.'), { code: 'l1_replaced' });
-      onTxId?.(outcome.txId);
-      return { txId: outcome.txId, receipt: requireAccepted(outcome.txId, outcome.receipt), finality: null };
+      if (!saved) throw error;
+      const { txId, receipt } = await this.outcomes.follow(saved, error);
+      onTxId?.(txId);
+      return { txId, receipt: requireAccepted(txId, receipt), finality: null };
     };
     // Allow finality plus bounded read-only recovery after a proxy error.
     let result;

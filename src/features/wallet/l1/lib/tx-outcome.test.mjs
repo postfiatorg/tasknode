@@ -9,6 +9,7 @@ import { registerL1Gateway } from '../../../../../server/l1/gateway.js';
 import { createRelayServer } from '../../../../../server/l1/relay.js';
 import { RpcClient } from './rpc-client.js';
 import { memoryStorage } from './test-storage.mjs';
+import { executeWrapToFastPay } from './fastpay.js';
 import { TxBuilder } from './tx-builder.js';
 import { TxOutcomes, UNKNOWN } from './tx-outcome.js';
 import { CHAIN_ID, GENESIS_HASH } from './utils.js';
@@ -30,7 +31,7 @@ function chain() {
     if (method === 'account_tx') return good({ rows: [{ tx_id: 'fp', from: me, sequence: 5, transaction_kind: 'owned_transfer_v3', batch_kind: 'fastpay' }, ...c.rows].filter(row => !row.block_height || (row.block_height >= p.from_height && row.block_height <= p.to_height)) });
     if (method === 'tx') { const row = c.rows.find(r => r.tx_id === p.tx_id); return row ? good({ tx_id: row.tx_id, receipt: receipt(row) }) : { ok: false, error: { code: 'rpc_tx_not_found', message: 'rpc_tx_not_found' } }; }
     if (method === 'receipts') return good(c.rows.filter(r => r.tx_id === p.tx_id).map(receipt));
-    const u = JSON.parse(p.signed_transfer_json).unsigned; c.deliveries.push(u); if (c.goesAway) c.down = true; c.goesAway = false;
+    const wrap = p.fastlane_primary_json && JSON.parse(p.fastlane_primary_json), u = wrap ? { from: me, to: me, amount: wrap.amount_atoms, fee: wrap.fee_pft, sequence: wrap.sequence, transaction_kind: 'fastlane_owned_deposit', last: wrap.valid_through_height } : JSON.parse(p.signed_transfer_json).unsigned; c.deliveries.push(u); if (c.goesAway) c.down = true; c.goesAway = false;
     if (c.delivery === 'refused') return { ok: false, error: { code: 'rpc_mempool_submit_failed', message: 'insufficient balance for transfer' } };
     if (c.delivery === 'never arrived') return { ok: false, error: LOST };
     if (u.sequence !== c.sequence + c.waiting.length + 1) return { ok: false, error: { code: 'bad_sequence', message: 'bad sequence' } };
@@ -63,7 +64,8 @@ function wallet(rpc, storage, more = {}) {
   let open = true; const assertCurrent = () => { if (!open) throw new Error('L1 account session changed or locked'); };
   const outcomes = new TxOutcomes({ call: (m, p) => { assertCurrent(); return rpc.call(m, p); }, send: (m, p) => { assertCurrent(); return rpc.call(m, p); }, assertCurrent, storage, pollMs: 5, deliverAgainMs: 40, ...more }), builder = new TxBuilder(rpc, assertCurrent, outcomes);
   const pay = async (amount = '1000000', to = you) => { const intent = { kind: 'transfer', to, amount }, quote = await builder.quote(intent, me); return builder.submit(builder.sign(intent, quote, me, { everydayBackup: '{}', keyEpoch: 1 }, wasm), { timeoutMs: 30, pollMs: 5 }); };
-  return { outcomes, builder, pay, lock: () => { open = false; }, state: () => outcomes.list(me).map(row => row.state) };
+  const wrap = () => executeWrapToFastPay({ call: (m, p) => { assertCurrent(); return rpc.call(m, p); }, address: me, ownerPublicKeyHex: 'cc'.repeat(2592), amountAtoms: 2000000n, everydayBackup: '{}', wasm: { root_wallet_sign_everyday_tx: (_, __, ___, deposit) => JSON.parse(deposit) }, outcomes });
+  return { outcomes, builder, pay, wrap, lock: () => { open = false; }, state: () => outcomes.list(me).map(row => row.state) };
 }
 const over = promise => { const seen = { ended: false }; promise.then(value => { Object.assign(seen, { ended: true, value }); }, error => { Object.assign(seen, { ended: true, error }); }); return seen; };
 
@@ -130,5 +132,22 @@ test('a cancelled operation is not saved, and nothing secret is', async () => {
     const intent = { kind: 'transfer', to: you, amount: '1' }, quote = await w.builder.quote(intent, me), signed = w.builder.sign(intent, quote, me, { everydayBackup: '{"seed":"secret"}', keyEpoch: 1 }, wasm);
     await assert.rejects(w.builder.submit(signed, { guard: () => false }), { code: 'l1_not_dispatched' }); assert.equal(storage.length, 0); assert.equal(c.deliveries.length, 0);
     c.delivery = 'never arrived'; over(w.pay()); while (!c.deliveries.length) await wait(2); assert.doesNotMatch(JSON.stringify([...storage.rows]), /secret|everydayBackup/); w.lock();
+  } finally { s.close(); }
+});
+
+test('moving PFT into FastPay: a lost answer ends as moved, once; too late for a block is said', async () => {
+  for (const delivery of ['in a block, answer lost', 'never arrived']) {
+    const c = chain(), s = await site(c, false), w = wallet(s.rpc, memoryStorage());
+    try {
+      c.delivery = delivery; c.goesAway = true; const moved = w.wrap(), seen = over(moved); while (!c.deliveries.length) await wait(2); await wait(40);
+      assert.equal(seen.ended, false); assert.deepEqual(w.state(), ['unknown']); await assert.rejects(w.wrap(), { code: 'l1_outcome_unknown' }); await assert.rejects(w.pay(), { code: 'l1_outcome_unknown' }); assert.equal(c.deliveries.length, 1);
+      c.down = false; c.delivery = 'answered'; const done = await moved; assert.equal(done.receipt.accepted, true); assert.equal(done.sequence, 5); assert.equal(done.amountAtoms, 2000000n); assert.equal(c.paid(), 1); assert.deepEqual(w.state(), []);
+      if (delivery === 'never arrived') assert.deepEqual(c.deliveries[0], c.deliveries[1]);
+    } finally { s.close(); }
+  }
+  const c = chain(), s = await site(c, false), w = wallet(s.rpc, memoryStorage(), { deliverAgainMs: 60_000 });
+  try {
+    c.delivery = 'never arrived'; const seen = over(w.wrap()); while (!c.deliveries.length) await wait(2); c.height = c.deliveries[0].last + 5; await wait(40); assert.equal(seen.ended, false, 'another validator may be a few blocks ahead');
+    c.height += 1; while (!seen.ended) await wait(5); assert.equal(seen.error.code, 'l1_expired'); assert.deepEqual(w.state(), []); c.delivery = 'refused'; await assert.rejects(w.wrap(), /insufficient balance/); c.delivery = 'answered'; assert.equal((await w.wrap()).sequence, 5);
   } finally { s.close(); }
 });

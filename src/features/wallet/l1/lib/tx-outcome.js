@@ -14,6 +14,7 @@ const SCHEMA = 'tasknode-l1-transaction-v1', PAGE = 500; // blocks of account hi
 const POLL_MS = 3_000, DELIVER_AGAIN_MS = 15_000, KEEP_NEWS = 10;
 const OLD_MS = 30 * 60_000; // found again after this time, it is looked up but not delivered any more: nobody expects it
 // FastPay orders stand in the history too, but have no place in the account's sequence.
+export const WRAP = 'fastlane_owned_deposit'; // moving PFT into FastPay, as the history names it
 const NO_PLACE = /^owned_(transfer|unwrap)/;
 const prefix = address => `l1:tx:v1:${CHAIN_ID}:${GENESIS_HASH}:${address}:`;
 export const UNKNOWN = 'We do not know yet whether your last transaction went through. Do not send it again. This wallet keeps asking the chain and tells you here; it can only be carried out once.';
@@ -28,7 +29,7 @@ function sameTransaction(record, row) {
   const { unsigned } = record, operation = unsigned.operation ?? unsigned;
   const differs = (mine, theirs) => mine !== undefined && theirs !== undefined && theirs !== null && theirs !== '' && String(mine) !== String(theirs);
   if (differs(unsigned.fee, row.fee) || differs(unsigned.transaction_kind, row.transaction_kind)) return false;
-  if (!['transparent_transfer', 'issued_payment'].includes(unsigned.transaction_kind)) return true;
+  if (!['transparent_transfer', 'issued_payment', WRAP].includes(unsigned.transaction_kind)) return true;
   return !differs(operation.to, row.to) && !differs(operation.amount, row.amount) && !differs(operation.asset_id, row.asset_id);
 }
 
@@ -64,8 +65,9 @@ export class TxOutcomes {
   seen(address, key) { const record = this.#all(address).find(row => row.key === key); if (record?.state === 'news') this.#drop(record); else if (record?.news) this.#note(record, { news: false }); }
 
   // Before it is sent.
-  save({ address, signed, method, params, quoteHeight, intent }) {
-    const sequence = Number(signed.unsigned.sequence), record = { schema: SCHEMA, address, sequence, savedAt: Date.now(), quoteHeight: Number(quoteHeight) || 0, method, params, unsigned: signed.unsigned, state: 'sent',
+  // validThrough: the last block that may take it, for a transaction that names one.
+  save({ address, signed, method, params, quoteHeight, validThrough, intent }) {
+    const sequence = Number(signed.unsigned.sequence), record = { schema: SCHEMA, address, sequence, savedAt: Date.now(), quoteHeight: Number(quoteHeight) || 0, method, params, validThrough, unsigned: signed.unsigned, state: 'sent',
       show: { kind: intent.kind, to: intent.to, amount: intent.amount === undefined ? undefined : String(intent.amount), unit: intent.unit, operation: intent.operation?.operation } };
     assertNoCustodyMaterial(record, 'Saved L1 transaction');
     record.key = `${prefix(address)}${sequence}:${record.savedAt}:${Math.random().toString(36).slice(2, 8)}`;
@@ -78,11 +80,12 @@ export class TxOutcomes {
   // The place the chain would give to a new transaction now; it counts what is waiting for a block. This question is
   // asked with a transfer to oneself, because the lost one may no longer be quotable. Nothing is sent.
   async #placeOffered({ address }) { return Number(rpcResult(await this.call('transfer_fee_quote', { from: address, to: address, amount: 1 }))?.sequence); }
-  // accepted, rejected, replaced, or open: it can still enter a block, or the history is not there yet.
+  // accepted, rejected, replaced, expired, or open: it can still enter a block, or the history is not there yet.
   async lookUp(record) {
     const answer = rpcResult(await this.call('account', { address: record.address })), account = answer?.account ?? answer;
-    if (!(Number(account?.sequence) >= record.sequence)) return { state: 'open', free: true };
     const tip = Number(rpcResult(await this.call('status', {}))?.block_height);
+    // The two answers may come from two validators, so its last block must be passed by a few.
+    if (!(Number(account?.sequence) >= record.sequence)) return record.validThrough && tip > record.validThrough + 5 ? { state: 'expired' } : { state: 'open', free: true };
     for (let from = Math.max(1, record.quoteHeight - 2); from <= tip; from += PAGE) {
       const page = rpcResult(await this.call('account_tx', { address: record.address, from_height: from, to_height: Math.min(tip, from + PAGE - 1), limit: PAGE }));
       const rows = Array.isArray(page) ? page : page?.rows || page?.transactions || [];
@@ -122,6 +125,16 @@ export class TxOutcomes {
         await new Promise(resolve => { setTimeout(resolve, this.pollMs); });
       }
     } finally { this.#working.delete(record.key); }
+  }
+  // For whoever has just sent it and got no answer or a no: the receipt, or an error that is true.
+  async follow(record, error) {
+    if (error.code === 'l1_not_dispatched') { this.done(record); throw error; }
+    const outcome = await this.settle(record, error);
+    this.close(record, outcome);
+    if (outcome.state === 'refused') throw outcome.error;
+    if (outcome.state === 'replaced') throw Object.assign(new Error('This transaction was not carried out: another one of this wallet took its place. Review it again if you still want it.'), { code: 'l1_replaced' });
+    if (outcome.state === 'expired') throw Object.assign(new Error('This transaction was not carried out: no block took it in time. Nothing was moved. Review it again if you still want it.'), { code: 'l1_expired' });
+    return { txId: outcome.txId, receipt: outcome.receipt };
   }
   // Closes the record with what the chain said. Without somebody waiting it stays as news.
   close(record, outcome, { news = false } = {}) {

@@ -5,6 +5,7 @@ import { Mono, Notice, Spinner } from './ui.jsx';
 
 function What({ show }) {
   if (show?.amount && show.to) return <>{amount(show.amount)} {show.unit || 'PFT'} to <Mono value={show.to} head={8} tail={6} /></>;
+  if (show?.kind === 'wrap') return <>{amount(show.amount)} PFT into FastPay</>;
   return <>{(show?.operation || show?.kind || 'Transaction').replaceAll('_', ' ')}</>;
 }
 

@@ -3,6 +3,7 @@ import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './util
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
 import { FIRST_BLOCK, ON_HOLD, OTHER_ORDER, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { WRAP } from './tx-outcome.js';
 import { adoptOrder, dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
 import {
@@ -867,7 +868,9 @@ export async function executeWrapToFastPay({
   everydayBackup,
   keyEpoch = 1,
   wasm,
+  outcomes = null, // TxOutcomes: finds out what became of it when the answer is lost
 }) {
+  outcomes?.assertNothingOpen(address);
   const amount = toBigIntAtoms(amountAtoms, 'wrap amount');
   const fee = toBigIntAtoms(feeAtoms, 'wrap fee', { allowZero: true });
   const [acctResp, statusResp] = await Promise.all([call('account', { address }), call('status', {})]);
@@ -877,6 +880,7 @@ export async function executeWrapToFastPay({
   const balance = toBigIntAtoms(account?.balance ?? 0, 'account balance', { allowZero: true });
   if (balance < amount + fee) throw new Error('Insufficient L1 consensus PFT balance to wrap');
   const sequence = Number(account?.sequence ?? 0) + 1;
+  await outcomes?.assertPlace(address, sequence);
   const built = buildWrapToFastPay({
     address,
     ownerPublicKeyHex,
@@ -888,9 +892,18 @@ export async function executeWrapToFastPay({
     keyEpoch,
     wasm,
   });
-  const submitRes = rpcResult(await call(built.method, built.params, 180_000));
+  const saved = outcomes?.save({ address, method: built.method, params: built.params, quoteHeight: built.deposit.valid_through_height - 100, validThrough: built.deposit.valid_through_height,
+    signed: { unsigned: { transaction_kind: WRAP, sequence, fee: Number(fee), amount: Number(amount) } }, intent: { kind: 'wrap', amount } });
+  const lost = async error => {
+    if (!saved) throw error;
+    const { txId, receipt } = await outcomes.follow(saved, error);
+    return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee, sequence };
+  };
+  let submitRes;
+  try { submitRes = rpcResult(await call(built.method, built.params, 180_000)); }
+  catch (error) { return lost(error); }
   const txId = submitRes?.tx_id;
-  if (typeof txId !== 'string' || !txId) throw new Error('Wrap submission returned no transaction id');
+  if (typeof txId !== 'string' || !txId) return lost(new Error('L1 RPC timed out: wrap submission returned no transaction id'));
   let receipt = explicitReceipt(txId, submitRes);
   const deadline = Date.now() + 30_000;
   const PERMANENT_POLL_CODES = new Set(['l1_method_not_allowed', 'l1_custody_material_rejected', 'l1_invalid_request']);
@@ -918,6 +931,8 @@ export async function executeWrapToFastPay({
       );
     }
   }
+  if (!receipt && saved) return lost(new Error('L1 RPC timed out: no receipt yet'));
+  if (saved) outcomes.done(saved);
   return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee, sequence };
 }
 
