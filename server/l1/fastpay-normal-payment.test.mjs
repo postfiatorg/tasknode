@@ -132,6 +132,15 @@ test("a new reward through the reward lane: no key means a transfer, and the tas
   } finally { for (const table of ["task_events", "task_projections"]) await query(`DELETE FROM ${table} WHERE task_id = $1`, [id]).catch(() => null); await clean(); }
 });
 
+test("the daily airdrop: no key means a transfer, stored under the issuance and marked before it is sent", options, async () => {
+  await clean(); const c = chain(), a = reward("g"), d = { ...lane(c), rpc: c.rpc, chainId: domain.chain_id }, marks = [];
+  const { issueDailyAirdropViaFastPay } = await import("./fastpay-daily-airdrop.js"), claim = { run: { id: `run-${run}`, account_id: "acct" }, issuance: { id: a.payoutId, attempt_count: 1 } };
+  const issue = () => issueDailyAirdropViaFastPay({ claim, accountId: "acct", amountPft: 750, recipientWallet: a.recipientAccount, payload: {}, fastpayDriver: d, env: { TASKNODE_L1_ENABLED: "true" }, accountOnL1: true, pftToDrops: (pft) => String(pft * 1e6), sha256: () => "00", getLinkedL1WalletFn: async () => null, findLinkedL1WalletOwnerFn: async () => null,
+    markIssuanceSubmitting: async (x) => { marks.push(["submitting", x.signedTxHash, c.sent]); }, markIssuanceSubmitted: async (x) => { marks.push(["submitted", x.txHash, x.ledgerIndex > 0]); return { status: "submitted" }; } });
+  const done = await issue(); assert.equal(done.lane, "consensus_pft"); assert.deepEqual(marks, [["submitting", done.orderHash, 0], ["submitted", done.fastpayReceipt.txHash, true]]);
+  assert.equal([...c.txs.values()][0].amount, 750_000_000); await issue(); assert.equal(c.paid(a.recipientAccount), 1); await clean();
+});
+
 test("only the chain's plain word counts as no key", async () => {
   const say = (more) => hasNoPaymentKey(async () => ({ address: address("n"), ...more }), address("n"));
   assert.equal(await say({ public_key_hex: null }), true); assert.equal(await say({}), false); assert.equal(await say({ public_key_hex: null, root_authority: {} }), false); assert.equal(await say({ public_key_hex: "aa" }), false);

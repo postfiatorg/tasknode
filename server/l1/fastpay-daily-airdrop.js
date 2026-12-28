@@ -66,6 +66,7 @@ export async function issueDailyAirdropViaFastPay({
     },
     chainId: fastpayDriver.chainId || DEFAULT_FASTPAY_CHAIN_ID,
     env,
+    rpc: fastpayDriver.rpc || null,
     allowNoKey: fastpayDriver.paysWithoutKey === true,
     ...(getLinkedL1WalletFn ? { getLinkedL1WalletFn } : {}),
     ...(findLinkedL1WalletOwnerFn ? { findLinkedL1WalletOwnerFn } : {}),
