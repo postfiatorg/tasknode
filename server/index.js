@@ -967,10 +967,8 @@ const server = createServer((req, res) => {
 });
 
 const { getTerminalSessionByToken } = await import("./repositories/terminal-auth.js");
-const { createCoinGuard } = await import("./l1/fastpay-coin-guard.js");
-// L1_FASTPAY_COIN_GUARD=off switches it off without a new version.
-const coinGuard = process.env.L1_FASTPAY_COIN_GUARD === "off" ? null : createCoinGuard();
-(await import("./l1/gateway.js")).registerL1Gateway(server, { coinGuard, getSession, getTerminalSession: getTerminalSessionByToken, sessionCookieName, cookieValue, json, readJson });
+const { coinGuardFromEnv } = await import("./l1/fastpay-coin-guard.js");
+(await import("./l1/gateway.js")).registerL1Gateway(server, { coinGuard: coinGuardFromEnv(), getSession, getTerminalSession: getTerminalSessionByToken, sessionCookieName, cookieValue, json, readJson });
 
 const processRole = tasknodeProcessRole();
 if (shouldStartBackgroundWorkers(processRole) || !shouldStartHttpServer(processRole)) {

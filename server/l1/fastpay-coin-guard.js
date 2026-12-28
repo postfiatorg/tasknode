@@ -37,6 +37,9 @@ export function readOrder(method, orderJson) {
   } catch { return null; }
 }
 
+// Off unless the setting says on. Off means: no query, no connection, a payment goes its way as before.
+export const coinGuardFromEnv = (env = process.env) => (env.L1_FASTPAY_COIN_GUARD === 'on' ? createCoinGuard() : null);
+
 export function createCoinGuard(pool = getPool()) {
   if (!pool) return null;
   return {

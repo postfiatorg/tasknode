@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import net from 'node:net';
 import test, { after, before } from 'node:test';
 import pg from 'pg';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createCoinGuard, readOrder } from './fastpay-coin-guard.js';
+import { coinGuardFromEnv, createCoinGuard, readOrder } from './fastpay-coin-guard.js';
 import { registerL1Gateway } from './gateway.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from '../../src/features/wallet/l1/lib/utils.js';
 import * as wasm from '../../src/features/wallet/l1/wasm/postfiat_wallet_wasm.js';
@@ -108,4 +109,29 @@ test('through two gateways: the second device is refused before any validator he
     assert.ok(blind.every(r => r.error.code === 'l1_fastpay_guard_unavailable')); assert.equal(heard.length, n, 'no memory, no vote');
     assert.ok((await desk.ask('status', {})).ok);
   } finally { await phone.close(); await desk.close(); for (const ws of stub.clients) ws.terminate(); stub.close(); }
+});
+
+test('off by default: with the database down a payment gets its votes and nobody even tries to reach the database', async () => {
+  let knocks = 0; const dead = net.createServer(socket => { knocks++; socket.destroy(); }); dead.listen(0, '127.0.0.1'); await once(dead, 'listening');
+  const kept = { url: process.env.DATABASE_URL, on: process.env.TASKNODE_DATABASE_ENABLED, off: process.env.TASKNODE_DATABASE_DISABLED };
+  process.env.DATABASE_URL = `postgres://x@127.0.0.1:${dead.address().port}/x`; process.env.TASKNODE_DATABASE_ENABLED = 'true'; delete process.env.TASKNODE_DATABASE_DISABLED;
+  const stub = new WebSocketServer({ port: 0, host: '127.0.0.1' }); await once(stub, 'listening'); const heard = [];
+  stub.on('connection', ws => ws.on('message', data => { const r = JSON.parse(data); heard.push(r.method); ws.send(JSON.stringify({ id: r.id, ok: true, result: {} })); }));
+  const pay = async env => {
+    const server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening'); const origin = `http://127.0.0.1:${server.address().port}`;
+    const gateway = registerL1Gateway(server, { coinGuard: coinGuardFromEnv(env), env: { TASKNODE_L1_ENABLED: 'true', TASKNODE_PUBLIC_URL: origin, L1_WALLET_PROXY_URL: `ws://127.0.0.1:${stub.address().port}`, L1_GATEWAY_PARALLEL: 'true' },
+      getSession: async () => ({ status: 'signed_in', accountId: 'a' }), sessionCookieName: 'sid', cookieValue: () => 'x', json: (r, s, b) => { r.writeHead(s); r.end(JSON.stringify(b)); }, readJson: async () => ({}) });
+    const ws = new WebSocket(`${origin.replace('http', 'ws')}/api/l1/rpc`, { origin }); await once(ws, 'open'); const answers = [], json = sign(alice, [coin('f1')], 1);
+    const all = new Promise(done => ws.on('message', data => { answers.push(JSON.parse(data)); if (answers.length === 6) done(); }));
+    for (let i = 0; i < 6; i++) ws.send(JSON.stringify({ version: 'postfiat-local-rpc-v1', id: i + 1, method: 'owned_sign_v3', params: { order_json: json, validator_id: `validator-${i}` } }));
+    await all; ws.terminate(); gateway.close(); await new Promise(done => server.close(done)); return answers;
+  };
+  try {
+    for (const env of [{}, { L1_FASTPAY_COIN_GUARD: '' }, { L1_FASTPAY_COIN_GUARD: 'off' }, { L1_FASTPAY_COIN_GUARD: 'true' }]) assert.ok((await pay(env)).every(r => r.ok));
+    assert.equal(heard.length, 24); assert.equal(knocks, 0);
+    assert.ok((await pay({ L1_FASTPAY_COIN_GUARD: 'on' })).every(r => r.error?.code === 'l1_fastpay_guard_unavailable')); assert.ok(knocks > 0, 'the counter-check does knock');
+  } finally {
+    for (const [name, value] of [['DATABASE_URL', kept.url], ['TASKNODE_DATABASE_ENABLED', kept.on], ['TASKNODE_DATABASE_DISABLED', kept.off]]) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    for (const ws of stub.clients) ws.terminate(); stub.close(); dead.close(); const { getPool } = await import('../db/pool.js'); await getPool()?.end().catch(() => {});
+  }
 });
