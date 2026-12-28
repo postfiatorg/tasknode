@@ -51,7 +51,11 @@ export async function settleStoredOrder({ rpc, persisted, listPayoutObjects, not
   if (next < closes) {
     if (!certificate || next <= expires) return { state: "open" };
     // Enough votes and no block: the chain must have the certificate before the order closes.
-    const filing = compactFiling(JSON.stringify({ operation: { kind: "fast_pay_recovery_reveal", certificate: { operation: "transfer", certificate: { ...wireSignedOrder(certificate), votes: certificate.votes } } } }));
+    // The chain takes exactly a quorum of votes, in the order of the validators' names.
+    const report = await rpc("fastpay_recovery_committee", { epoch: Number(recovery.committee_epoch) }), quorum = Number(report?.committee?.quorum);
+    const votes = [...certificate.votes].map(({ validator_id, signature_hex }) => ({ validator_id, signature_hex })).sort((a, b) => Buffer.compare(Buffer.from(a.validator_id), Buffer.from(b.validator_id))).slice(0, quorum);
+    if (!Number.isSafeInteger(quorum) || quorum < 1 || votes.length < quorum) return { state: "waiting", reason: "certificate_below_quorum" };
+    const filing = compactFiling(JSON.stringify({ operation: { kind: "fast_pay_recovery_reveal", certificate: { operation: "transfer", certificate: { ...wireSignedOrder(certificate), votes } } } }));
     const filed = await rpc("mempool_submit_fastlane_primary_finality", { fastlane_primary_json: filing });
     log("certificate_filed", { orderHash: persisted.orderHash, txId: filed?.tx_id || "" });
     return { state: "certificate_filed" };

@@ -844,3 +844,14 @@ test("PO-1: a receiver without a payment key is told apart by the validators' re
     assert.equal(outcome.state, "receiver_without_key", JSON.stringify(outcome));
   } finally { rpc.close?.(); for (const ws of server.clients) ws.terminate(); server.close(); }
 });
+
+// Found on real validators: votes in the order they had arrived were refused by the chain, and the payment was lost.
+test("PO-1: a certificate is filed with exactly a quorum of votes, sorted, however they were stored", async () => {
+  const chain = decidingChain(), { store, pay } = payoutDriver(chain); await assert.rejects(pay()); const row = await store.getPayout("task-po1");
+  const filed = [], height = row.signedOrder.order.recovery.expires_at_height + 2, orderHash = row.orderHash;
+  const rpc = async (method, params) => { if (method === "status") return { block_height: height }; if (method === "tx") return notFound(); if (method === "fastpay_recovery_committee") return { committee: { quorum: 5 } }; filed.push(params.fastlane_primary_json); return { tx_id: "ab".repeat(48) }; };
+  const votes = [5, 2, 0, 4, 1, 3].map((n) => ({ validator_id: `validator-${n}`, signature_hex: `a${n}`.repeat(4627) })), file = (list) => settleStoredOrder({ rpc, persisted: { orderHash, signedOrder: row.signedOrder, certificate: { ...row.signedOrder, votes: list } }, listPayoutObjects: async () => [] });
+  assert.equal((await file(votes)).state, "certificate_filed"); assert.equal((await file([0, 1, 2, 3, 4].map((n) => votes.find((vote) => vote.validator_id === `validator-${n}`)))).state, "certificate_filed");
+  assert.equal(filed[0], filed[1]); assert.equal(filed.length, 2);
+  assert.equal((await file(votes.slice(0, 4))).reason, "certificate_below_quorum"); assert.equal(filed.length, 2);
+});
