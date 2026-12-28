@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { promptAgentConfig } from "../lib/prompt-agent-config.mjs";
+import { help } from "../lib/help.mjs";
+import { profileCommands } from "../lib/profiles.mjs";
 // tasknode: connect every coding agent on this machine to Task Node with one
 // device sign-in. The installer keeps this entry and its local prompt modules
 // in a durable runtime directory. Node 22+ is required for the prompt client. Tokens go straight into agent config files
@@ -13,30 +15,13 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const DEFAULT_SERVER = "https://tasknode.postfiat.org";
 const SERVER_NAME = "tasknode";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 const TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]{8,512}$/;
 
-const HELP = `tasknode ${VERSION}: connect your coding agents to Task Node
-
-Usage:
-  tasknode connect [--agent claude,codex] [--scope local] [--yes] [--server URL]
-  tasknode prompts-pair --device-id ID --code CODE  Verify the code from unlocked Docs
-  tasknode prompts-mcp --device-file FILE  Run the local encrypted prompt MCP
-  tasknode status        Show which account each agent is on
-  tasknode disconnect    Remove Task Node from your agents and revoke their tokens
-
-Options:
-  --agent LIST     Only these agents: claude, codex, hermes, pi, opencode, kilo, cursor, gemini
-  --scope local    Claude Code only: connect this folder and leave the rest of the machine as is
-  --yes, -y        Replace a connection to another account without asking
-  --server URL     Task Node server (default ${DEFAULT_SERVER}, or $TASKNODE_URL)
-  --no-browser     Print the sign-in link without opening a browser
-  --status         Same as tasknode status
-  --disconnect     Same as tasknode disconnect
-  --help, --version`;
+const HELP = help(VERSION, DEFAULT_SERVER);
 
 class CliError extends Error {
   constructor(message, code = 1) {
@@ -794,7 +779,7 @@ async function signIn(origin, agents, opts) {
   try {
     start = await apiRetry(origin, "/oauth/device_authorization", {
       method: "POST",
-      json: { client_name: "tasknode-cli", client_version: VERSION, device_name: os.hostname(), platform: process.platform, agents: agents.map((agent) => agent.id) },
+      json: { client_name: "tasknode-cli", client_version: VERSION, device_name: opts.label || os.hostname(), platform: process.platform, agents: agents.map((agent) => agent.id) },
     });
   } catch {
     throw new CliError(`Could not reach ${origin}. Check the connection and try again.`);
@@ -1076,6 +1061,10 @@ async function status(opts) {
   }
   const width = Math.max(...rows.map(([label]) => label.length)) + 3;
   for (const [label, text] of rows) say(`${label.padEnd(width)}${text}`);
+  if (profiles.names().length) {
+    say("\nProfiles:");
+    await profiles.list();
+  }
   return 0;
 }
 
@@ -1150,6 +1139,10 @@ const { installPromptEntry, removePromptEntry } = promptAgentConfig({
   editJsonFile, claudeFile, claudeProjectKey, writePrivate, codexFile, tomlSetTable, readText, home, piFile, xdgConfig, run, onPath, removeJsonFile
 });
 
+const profiles = profileCommands(fileURLToPath(import.meta.url), {
+  CliError, TOKEN_SHAPE, accountName, api, editJsonFile, envDir, home, onPath, readJson, readText, remember, revoke, run, say, serverOrigin, signIn, tilde, tomlSetTable, walletNote, warn, whoami, writePrivate, xdgConfig,
+});
+
 async function main(argv) {
   if (argv[0] === "prompts-pair") {
     const deviceFlag = argv[1];
@@ -1169,10 +1162,18 @@ async function main(argv) {
     return 0;
   }
   if (argv[0] === 'prompts-mcp') {
-    if (argv[1] !== '--device-file' || !argv[2] || argv.length !== 3) throw new CliError('Use prompts-mcp --device-file FILE');
+    const deviceFile = argv[1] === '--profile' ? profiles.deviceFor([]) : argv[1] === '--device-file' && argv.length === 3 ? argv[2] : null;
+    if (!deviceFile) throw new CliError('Use prompts-mcp --device-file FILE');
     const { servePromptMcp } = await import('../lib/prompt-mcp.mjs');
-    await servePromptMcp(argv[2]);
+    await servePromptMcp(deviceFile);
     return 0;
+  }
+  if (argv[0] === "mcp") return profiles.serve(argv.slice(1));
+  if (argv[0] === "run") return profiles.run(argv.slice(1));
+  if (["profile", "profiles"].includes(argv[0])) {
+    const at = argv.findIndex((arg) => arg.startsWith("-"));
+    const words = at < 0 ? argv : argv.slice(0, at);
+    return profiles.profile(words.slice(1), parseArgs(at < 0 ? [] : argv.slice(at)));
   }
   const opts = parseArgs(argv);
   if (opts.command === "help") {

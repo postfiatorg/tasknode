@@ -35,6 +35,33 @@ tasknode disconnect                   # remove the entries and revoke their toke
 
 `--server URL` (or `TASKNODE_URL`) points it at another Task Node server. `--no-browser` skips opening the link. With curl, pass options after `sh -s --`, e.g. `curl -fsSL https://tasknode.postfiat.org/install | sh -s -- --agent claude`.
 
+## Several accounts on one computer
+
+A **profile** is one GitHub account, with the Task Node account linked to it. Start an agent as a profile, and every other agent stays as it is.
+
+```sh
+tasknode profile add octocat      # once. Approve the link while signed in as octocat
+tasknode run octocat codex        # or claude, or agy. Everything after the agent's name goes to the agent
+tasknode profile list             # each profile's Task Node and GitHub account
+tasknode profile remove octocat   # revoke its token and delete it
+```
+
+An agent started this way is that person everywhere:
+
+| | |
+|---|---|
+| Task Node | Its tasks, context, prompts and Hive posts belong to the profile's account |
+| GitHub | `gh` and `git` use only this account, also for `git@github.com:` addresses. Sign it in once with `gh auth login` |
+| Commits | Carry this account's name and private GitHub address |
+| Codex | Has its own memory and history. It shares your OpenAI sign-in, `AGENTS.md`, rules and skills |
+| Claude Code, Antigravity | Share their memory and history between profiles |
+
+- **The wrong account can't slip in.** If the link is approved by somebody else, the approval is taken back and nothing changes. If a profile is missing or signed out, the agent is told so. It never falls back to another account.
+- The token is in `~/.config/tasknode/profiles/NAME/session.json` (mode 600). Agent settings hold only the profile's name.
+- Antigravity has one settings file for everything. The first `tasknode run NAME agy` replaces its Task Node entry with one that asks which profile started it. An agent started without a profile keeps the account it had.
+- Other agents aren't supported yet. `tasknode run` refuses to start them, because they would use their own account.
+- Profiles keep accounts apart. They aren't a security wall: agents that run as the same computer user can read each other's files. Use separate computer users for that.
+
 ## Agents
 
 Each agent gets the entry its own `mcp add` command would create, so the agents need no changes.

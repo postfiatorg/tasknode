@@ -34,6 +34,7 @@ async function install() {
       ...process.env,
       TASKNODE_URL: origin,
       TASKNODE_CONFIG_DIR: config,
+      TASKNODE_BIN_DIR: path.join(fixture, "launchers"),
       PROMPT_NPM_LOG: npmLog,
       PATH: `${bin}:${process.env.PATH}`,
     },
@@ -67,6 +68,7 @@ try {
       .filter((arg) => !arg.startsWith(fixture)),
     ["ci", "--prefix", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
   );
+  assert.ok(readFileSync(path.join(fixture, "launchers/tasknode"), "utf8").includes(`${runtime}/bin/tasknode.mjs`));
   const lock = JSON.parse(readFileSync(path.join(runtime, "package-lock.json")));
   assert.ok(lock.packages["node_modules/ws"].integrity);
   for (const kind of ["transfer", "digest"]) {

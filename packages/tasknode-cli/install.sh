@@ -34,7 +34,7 @@ main() {
   }
   download "$server/install/manifest.json" "$stage/manifest.json" || return 1
   release=$(node -e 'const m=require(process.argv[1]); if(!/^[a-f0-9]{64}$/.test(m.releaseId)) process.exit(1); console.log(m.releaseId)' "$stage/manifest.json") || return 1
-  for file in bin/tasknode.mjs package.json package-lock.json lib/prompt-crypto.mjs lib/prompt-device.mjs lib/prompt-stats.mjs lib/prompt-pad.mjs lib/prompt-client.mjs lib/prompt-mcp.mjs lib/prompt-agent-config.mjs; do
+  for file in bin/tasknode.mjs package.json package-lock.json lib/prompt-crypto.mjs lib/prompt-device.mjs lib/prompt-stats.mjs lib/prompt-pad.mjs lib/prompt-client.mjs lib/prompt-mcp.mjs lib/prompt-agent-config.mjs lib/profiles.mjs lib/help.mjs; do
     download "$server/install/releases/$release/$file" "$stage/$file" || return 1
     node -e 'const fs=require("fs"),c=require("crypto"),d=process.argv[1],f=process.argv[2],m=JSON.parse(fs.readFileSync(d+"/manifest.json")); if(c.createHash("sha256").update(fs.readFileSync(d+"/"+f)).digest("hex")!==m.files[f]) process.exit(1)' "$stage" "$file" || return 1
   done
@@ -45,16 +45,30 @@ main() {
   # connect atomically writes each MCP entry only after the complete runtime
   # and locked dependencies are present. Prior runtimes remain available.
 
+  # A short command for later, such as "tasknode run NAME codex". Another program with this name is left alone.
+  launcher="${TASKNODE_BIN_DIR:-$HOME/.local/bin}/tasknode"
+  if [ ! -e "$launcher" ] || grep -q "tasknode launcher" "$launcher" 2>/dev/null; then
+    if mkdir -p "$(dirname "$launcher")" 2>/dev/null; then
+      printf '#!/bin/sh\n# tasknode launcher, written by the Task Node installer\nexec node "%s" "$@"\n' "$cli" > "$launcher.$$" 2>/dev/null && chmod 755 "$launcher.$$" && mv "$launcher.$$" "$launcher"
+    fi
+  fi
+
   TASKNODE_INVOCATION="curl -fsSL $server/install | sh -s --"
   export TASKNODE_INVOCATION
 
   # This script arrives on stdin, so prompts read the terminal instead.
   # Without one, run without prompts: replacements then need --yes.
+  case "${1:-}" in profile | run | status) ;; *) set -- connect "$@" ;; esac
   if (exec </dev/tty) 2>/dev/null; then
-    node "$cli" connect "$@" </dev/tty
+    node "$cli" "$@" </dev/tty
   else
-    node "$cli" connect "$@" </dev/null
+    node "$cli" "$@" </dev/null
   fi
+  code=$?
+  case "${1:-}" in
+    profile) case ":$PATH:" in *":$(dirname "$launcher"):"*) ;; *) echo "The tasknode command is at $launcher. Add $(dirname "$launcher") to your PATH to use it by name." ;; esac ;;
+  esac
+  return $code
 }
 
 main "$@"

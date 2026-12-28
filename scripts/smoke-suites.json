@@ -172,6 +172,7 @@
     "scripts/task-workflow-visibility-smoke.mjs",
     "scripts/taskgen-network-v2-smoke.mjs",
     "scripts/taskgen-replay-smoke.mjs",
+    "scripts/tasknode-cli-profiles-smoke.mjs",
     "scripts/tasknode-cli-smoke.mjs",
     "scripts/tasknode-mcp-smoke.mjs",
     "scripts/team-context-state-smoke.mjs",

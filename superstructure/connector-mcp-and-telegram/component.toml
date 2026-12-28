@@ -54,6 +54,7 @@ paths = [
   "scripts/agent-quality-gates-smoke.mjs",
   "scripts/agent-rate-limit-persistence-smoke.mjs",
   "scripts/prompt-installer-smoke.mjs",
+  "scripts/tasknode-cli-profiles-smoke.mjs",
   "scripts/tasknode-cli-smoke.mjs",
   "scripts/tasknode-mcp-smoke.mjs",
   "scripts/telegram-bot-events.mjs",
