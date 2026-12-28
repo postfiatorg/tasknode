@@ -1,3 +1,5 @@
+import { EVIDENCE_ITEM_LIMIT } from "../shared/evidence-limits.js";
+
 // Keep the report as the primary artifact even when the CLI also extracts URLs.
 export function terminalTaskEvidenceSubmission(payload = {}, taskId = "") {
   const value = payload.summary || payload.value || "";
@@ -10,6 +12,10 @@ export function terminalTaskEvidenceSubmission(payload = {}, taskId = "") {
     const duplicate = items.findIndex((item) => item.artifact_type === "text" && item.value === value);
     if (duplicate >= 0) items.splice(duplicate, 1);
     items.unshift({ artifact_type: payload.method || "text", value, notes: "" });
+    // The terminal lists up to five links it found in the report. Those past the limit are still in the report, so nothing is lost.
+    for (let index = items.length - 1; index > 0 && items.length > EVIDENCE_ITEM_LIMIT; index -= 1) {
+      if (items[index].value && String(value).includes(items[index].value)) items.splice(index, 1);
+    }
   }
   return {
     ...payload,

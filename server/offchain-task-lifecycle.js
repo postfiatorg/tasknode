@@ -1,3 +1,4 @@
+import { EVIDENCE_ITEM_LIMIT } from "../shared/evidence-limits.js";
 import { randomUUID, createHash } from "node:crypto";
 import { transaction } from "./db/pool.js";
 import { enqueueRewardedTaskMemoryForTask } from "./repositories/task-reward-memory.js";
@@ -184,7 +185,7 @@ function directEvidenceItemsFromPayload(payload = {}, providedPayload = {}) {
     ...safeArray(providedPayload.evidenceItems),
   ];
   if (items.length > 0) {
-    return items.slice(0, 2).map((item, index) => ({
+    return items.slice(0, EVIDENCE_ITEM_LIMIT).map((item, index) => ({
       index: Number(item?.index || index + 1),
       ...directEvidenceItem(item, payload),
     })).filter(itemHasEvidence);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { appearancePageHead } from "./appearance-page.js";
+import { EVIDENCE_ARTIFACT_LIMIT } from "../shared/evidence-limits.js";
 import { terminalTaskEvidenceSubmission } from "./tasknode-terminal-evidence.js";
 import { handleCampaignTrackerRoute } from "./campaign-tracker-routes.js";
 import { handleCollaborationRoute } from "./collaboration-routes.js";
@@ -284,7 +285,7 @@ function terminalEvidencePrompt(detail = {}) {
       "test command and result",
       "concise proof text",
     ],
-    maxArtifacts: 2,
+    maxArtifacts: EVIDENCE_ARTIFACT_LIMIT,
   };
 }
 

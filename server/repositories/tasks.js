@@ -187,6 +187,31 @@ function projectionVerificationRequestStatus(row = {}, metadata = {}) {
   });
 }
 
+// The projection row was already matched to the caller's wallet and account, so this event belongs to them.
+async function terminalRewardOutcome(row, task) {
+  if (row.status !== "rewarded") return null;
+  const event = (await query(
+    `SELECT payload_json, source_cid, source_tx_hash, occurred_at, created_at
+       FROM task_events
+      WHERE task_id = $1 AND event_type = 'pf.reward.v1'
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [row.task_id]
+  )).rows[0];
+  if (!event) return null;
+  return taskRewardOutcome({
+    offeredPft: row.reward_offer_pft,
+    task,
+    timeline: [{
+      schema: "pf.reward.v1",
+      rawPayload: safeObject(event.payload_json),
+      cid: event.source_cid,
+      txHash: event.source_tx_hash,
+      observedAt: new Date(event.occurred_at || event.created_at).toISOString(),
+    }],
+  });
+}
+
 export async function getTerminalTaskProjectionDetail({
   accountId = "",
   walletAddress = "",
@@ -236,7 +261,7 @@ export async function getTerminalTaskProjectionDetail({
     },
     currentVerificationRequest: safeObject(metadata.currentVerificationRequest),
     verificationRequestStatus: projectionVerificationRequestStatus(row, metadata),
-    rewardOutcome: null,
+    rewardOutcome: await terminalRewardOutcome(row, task),
     forensics: {
       source: row.source || "task_projections",
       eventCount,

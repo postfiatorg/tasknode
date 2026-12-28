@@ -13,6 +13,7 @@ export const REWARD_CARRIER_DROPS = "1";
 export const URL_EXCERPT_MAX_CHARS = 6000;
 export const GIST_EXCERPT_MAX_CHARS = 30_000;
 export const GIST_MAX_FILES = 50;
+export const GITHUB_EVIDENCE_CHECKS_MAX = 100;
 export const URL_FETCH_TIMEOUT_MS = 8000;
 export const URL_REDIRECT_MAX_HOPS = 5;
 export const TASK_REVIEW_USER_AGENT = "TaskNodeOfficialTaskReview/0.1";

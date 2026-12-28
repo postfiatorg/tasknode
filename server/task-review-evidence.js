@@ -1,3 +1,5 @@
+import { EVIDENCE_ITEM_LIMIT } from "../shared/evidence-limits.js";
+import { evidenceItemUrl, fetchGithubEvidence, parseGithubEvidenceUrl } from "./github-evidence.js";
 import { classifyEvidenceReference, validateEvidenceReference } from "./task-evidence-intent.js";
 import { htmlDocument, htmlTreeText, findHtmlElement, hiddenHtmlTags, decodeHtmlEntities } from "../shared/html-tree.js";
 import { collapseWhitespace, splitWhitespace, extractHttpLinks, isAsciiDigit } from "./inference-text.js";
@@ -337,6 +339,12 @@ export async function fetchUrlExcerpt(url = "", { fetchImpl = fetch, lookupFn = 
     if (gist) {
       return await fetchGistExcerpt({ sourceUrl: value, gist, fetchImpl, lookupFn });
     }
+    const github = parseGithubEvidenceUrl(value);
+    if (github) {
+      const result = await fetchGithubEvidence({ ref: github, sourceUrl: value, fetchSafely: (target) => fetchWithSafeRedirects(target, { fetchImpl, lookupFn }) })
+        .catch((error) => ({ status: "fetch_failed", url: value, retry_as_page: true, error: safeText(error?.message || error, 300) }));
+      if (!result.retry_as_page) return result;
+    }
     const fetched = await fetchWithSafeRedirects(value, { fetchImpl, lookupFn });
     if (fetched.status !== "fetched") return fetched;
     return responseExcerpt({ response: fetched.response, url: fetched.url });
@@ -349,7 +357,7 @@ export async function fetchUrlExcerpt(url = "", { fetchImpl = fetch, lookupFn = 
   }
 }
 
-export async function processedEvidenceFromPayload(payload = {}) {
+export async function processedEvidenceFromPayload(payload = {}, { fetchExcerpt = fetchUrlExcerpt } = {}) {
   const evidence = safeObject(payload.evidence || payload.submission || payload.response);
   const evidenceItems = Array.isArray(payload.evidence_items)
     ? payload.evidence_items
@@ -358,9 +366,10 @@ export async function processedEvidenceFromPayload(payload = {}) {
       : [];
   const items = evidenceItems.length > 0 ? evidenceItems : [evidence];
   const artifacts = [];
-  for (const item of items.slice(0, 2)) {
+  for (const item of items.slice(0, EVIDENCE_ITEM_LIMIT)) {
     const artifactType = safeText(item?.artifact_type || payload.artifact_type || payload.evidence_type || "text", 80);
     const value = safeText(item?.value || "", 120000);
+    const openUrl = evidenceItemUrl(artifactType, value);
     artifacts.push({
       artifact_type: artifactType || "text",
       status: item?.file?.processing?.status || "provided",
@@ -369,14 +378,14 @@ export async function processedEvidenceFromPayload(payload = {}) {
         mime_type: item?.file?.mime_type || "",
         size: item?.file?.size || null,
         sha256: item?.file?.sha256 || "",
-        url: artifactType === "url" ? value : "",
+        url: openUrl,
       },
       excerpt: safeText(item?.file?.description || item?.file?.text || value || item?.notes || payload.response_text, 6000),
       processing: safeObject(item?.file?.processing),
     });
-    if (artifactType === "url") {
-      const fetched = await fetchUrlExcerpt(value);
-      if (fetched) artifacts.push({ artifact_type: "url", ...fetched });
+    if (openUrl) {
+      const fetched = await fetchExcerpt(openUrl);
+      if (fetched) artifacts.push({ artifact_type: artifactType, ...fetched });
     }
   }
   return {
@@ -420,13 +429,15 @@ export function classifyProcessedEvidenceArtifact(artifact = {}, {
     return {
       phase,
       artifact_type: type,
-      resolver: type === "github_commit" ? "github_commit" : "safe_url",
+      resolver: safeText(artifact.resolver, 40) || (type === "github_commit" ? "github_commit" : "safe_url"),
       status: verified ? "verified" : failed ? "unverified" : "self_attested",
       label: artifactLabel(artifact, "URL evidence"),
       url,
       value_digest: digestInput ? `sha256:${sha256(digestInput)}` : "",
       reason: verified
-        ? "Public URL content was fetched through the SSRF-safe evidence resolver."
+        ? artifact.resolver === "github_api"
+          ? "The public item was read from GitHub. Its state and check results are in the excerpt."
+          : "Public URL content was fetched through the SSRF-safe evidence resolver."
         : failed
           ? safeText(artifact.error || `URL evidence could not be independently fetched (${status || "unknown"}).`, 300)
           : "URL was submitted but no resolver result was available in processed evidence.",

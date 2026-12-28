@@ -1,3 +1,4 @@
+import { EVIDENCE_ARTIFACT_LIMIT, EVIDENCE_ITEM_LIMIT } from "../shared/evidence-limits.js";
 import { createHash } from "node:crypto";
 import { pinContextIpfsJson } from "./context-ipfs.js";
 import {
@@ -860,6 +861,16 @@ export async function taskSubmissionAction(payload = {}, method = "POST", sessio
   }
 
   const phase = safeText(payload?.phase || "", 40).toLowerCase();
+  const itemCount = Math.max(0, ...[payload?.evidence_items, payload?.evidenceItems].map((items) => (Array.isArray(items) ? items.length : 0)));
+  if (itemCount > EVIDENCE_ITEM_LIMIT) {
+    return submissionResponse({
+      status: 400,
+      error: "task_evidence_too_many_items",
+      message: `Send a summary and at most ${EVIDENCE_ARTIFACT_LIMIT} artifacts. Nothing was submitted.`,
+      actionRequired: "Keep the strongest artifacts, put any other links in the summary, and submit again.",
+      extra: { maxArtifacts: EVIDENCE_ARTIFACT_LIMIT, receivedItems: itemCount },
+    });
+  }
   try {
     if (phase === "process_evidence") return await processTaskSubmissionEvidence({ payload, session, env, deps });
     if (phase === "prepare") return await prepareTaskSubmission({ payload, session, env, deps });

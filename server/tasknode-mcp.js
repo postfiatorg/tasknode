@@ -4,6 +4,7 @@
 // terminal GitHub flow; tools re-enter the /api/terminal/tasknode routes so
 // route policy, rate limits and body contracts apply unchanged.
 import { createHash, randomBytes } from "node:crypto";
+import { EVIDENCE_ARTIFACT_LIMIT } from "../shared/evidence-limits.js";
 import { agentAccountIdentity, DEVICE_GRANT, handleAgentConnectRoute, handleDeviceTokenGrant, identityName, identitySentence, connectCommand } from "./agent-connect.js";
 import { authStart } from "./product-contracts.js";
 import {
@@ -107,7 +108,8 @@ export const mcpTools = [
       summary: text("Complete evidence or verification answer."),
       evidence: {
         type: "array",
-        description: "Optional durable artifacts (max 2).",
+        description: "Optional durable artifacts, up to two besides the summary. Public GitHub pull request and commit links are opened, with their merge state and checks.",
+        maxItems: EVIDENCE_ARTIFACT_LIMIT,
         items: {
           type: "object",
           properties: { type: text("Artifact type.", { enum: ["text", "url", "github_pr", "git_commit"] }), value: text("Artifact."), notes: text("Optional notes.") },
