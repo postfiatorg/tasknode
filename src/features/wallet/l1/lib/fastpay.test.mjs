@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { installStorage } from './test-storage.mjs';
 import {
   FASTPAY_DEFAULT_QUORUM,
   OWNED_DEPOSIT_DEFAULT_FEE_ATOMS,
@@ -34,6 +35,7 @@ import {
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 import * as wasmModule from '../wasm/postfiat_wallet_wasm.js';
 
+installStorage();
 const wasmBytes = await readFile(new URL('../wasm/postfiat_wallet_wasm_bg.wasm', import.meta.url));
 wasmModule.initSync({ module: wasmBytes });
 

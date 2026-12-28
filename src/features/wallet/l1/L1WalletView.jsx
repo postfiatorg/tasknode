@@ -151,6 +151,7 @@ export default function L1WalletView({ accountId, isAccountCurrent, onOpenLegacy
     sendFastPay: params => core.sendFastPay(params),
     pendingFastPayTransfers: () => core.pendingFastPayTransfers(),
     retryFastPayApply: txId => core.retryFastPayApply(txId),
+    onFastPaySettled: handler => core.onFastPaySettled(handler),
     mergeFastPay: () => core.mergeFastPay(),
     unwrapFromFastPay: (amountAtoms, toAddress) => core.unwrapFromFastPay(amountAtoms, toAddress),
     quote: intent => core.quote(intent),

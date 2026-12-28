@@ -11,6 +11,7 @@ const imports = {
   react: moduleUrl(REACT),
   'react/jsx-runtime': moduleUrl(RUNTIME),
   'lucide-react': moduleUrl('export const ArrowDownToLine=1,ArrowUpRight=2,CircleCheck=3,TriangleAlert=4,Zap=5;'),
+  './HeldPft.jsx': moduleUrl('export default function HeldPft() {}'),
   './ui.jsx': moduleUrl('export const Amount=1,Badge=2,Card=3,CardHead=4,Details=5,Empty=6,IdChip=7,Mono=8,Notice=9,Spinner=10;'),
 };
 const { render, unmount } = await import(imports.react);

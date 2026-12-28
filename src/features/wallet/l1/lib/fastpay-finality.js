@@ -38,26 +38,36 @@ function text(value) {
 
 // Browser equivalent of server/l1/fastpay-order.js ownedTransferV3SigningBytes.
 // Bind the exact order and lock locally. Never trust proxy-supplied signing bytes.
-export function transferSigningBytes({ domain: d, recovery: r, inputs, outputs, fee, nonce, memos = [] }) {
+function signingBytes(operation, { domain: d, recovery: r, inputs, fee, nonce, memos = [] }, payment) {
   const preimage = concat(
-    utf8('postfiat.fastpay.transfer-lock-preimage.v1\0'),
+    utf8(`postfiat.fastpay.${operation}-lock-preimage.v1\0`),
     text(d.schema), text(d.chain_id), text(d.genesis_hash), number(d.protocol_version, 4), text(d.registry_id),
     number(r.committee_epoch), number(r.valid_from_height), number(r.expires_at_height), number(r.recovery_closes_at_height),
     number(inputs.length), ...inputs.flatMap(i => [text(i.id), number(i.version)]),
-    number(outputs.length), ...outputs.flatMap(o => [text(o.owner_pubkey_hex), number(o.value), text(o.asset)]),
+    ...payment,
     number(fee), number(nonce), number(memos.length),
     ...memos.flatMap(m => [text(m.memo_type), text(m.memo_format), text(m.memo_data)]),
     utf8('postfiat.fastpay.owner-epoch.v1\0'), number(r.owner_key_epoch),
   );
-  return concat(utf8('postfiat.owned-transfer.v3\0'), number(preimage.length), preimage, text(r.lock_id));
+  return concat(utf8(`postfiat.owned-${operation}.v3\0`), number(preimage.length), preimage, text(r.lock_id));
+}
+export function transferSigningBytes(order) {
+  return signingBytes('transfer', order, [
+    number(order.outputs.length), ...order.outputs.flatMap(o => [text(o.owner_pubkey_hex), number(o.value), text(o.asset)]),
+  ]);
 }
 
 // Browser equivalent of server/l1/fastpay-order.js fastpayTransferOrderDigestV3. The chain files a FastPay payment
 // under this digest: `tx` finds the payment by it, not by the certificate digest the wallet shows as the payment id.
-export function transferOrderDigest(order) {
-  const digest = sha3_384(concat(utf8('postfiat.fastpay.transfer-order.v3'), new Uint8Array(1), transferSigningBytes(order)));
+// An unwrap is filed the same way under its own name.
+export function orderDigest(operation, order) {
+  const message = operation === 'unwrap'
+    ? signingBytes('unwrap', order, [text(order.to_address), number(order.amount), text(order.asset)])
+    : transferSigningBytes(order);
+  const digest = sha3_384(concat(utf8(`postfiat.fastpay.${operation}-order.v3`), new Uint8Array(1), message));
   return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }
+export const transferOrderDigest = order => orderDigest('transfer', order);
 
 export function voteVerifier(order, { validators }) {
   const message = transferSigningBytes(order);

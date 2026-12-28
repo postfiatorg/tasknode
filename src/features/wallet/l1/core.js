@@ -15,6 +15,7 @@ import {
   retryFastPayApply,
   waitForAccountSync,
 } from './lib/fastpay.js';
+import { savedOrders, settleOrder, splitHeldCoins } from './lib/fastpay-orders.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './lib/utils.js';
 import { appointedEverydayKey } from '../../../../shared/l1-everyday-key.js';
 
@@ -24,6 +25,8 @@ const WALLET_SUBSCRIBE_TIMEOUT_MS = 15_000;
 const WALLET_RECONNECT_INITIAL_MS = 1000;
 const WALLET_SUBSCRIBE_RETRY_MS = 2000;
 const WALLET_RECONNECT_MAX_MS = 15_000;
+const SETTLE_INTERVAL_MS = 12_000;
+const SETTLE_MIN_AGE_MS = 30_000; // a send in progress works on its own order first
 
 async function deriveEverydaySeedFromRoot(rootEntropyHex) {
   const bytes = new TextEncoder().encode(`postfiat.everyday.v1:${CHAIN_ID}:${rootEntropyHex}`);
@@ -67,6 +70,10 @@ export class L1WalletCore {
   #applying = new Map();
   #balanceSyncReleases = new Set();
   #appointing = null;
+  #settleTimer = null;
+  #settling = null;
+  #settledAt = 0;
+  #settleHandlers = new Set();
   #generation = 0;
   #disposed = false;
   constructor(accountId, isCurrent = () => true) {
@@ -99,6 +106,10 @@ export class L1WalletCore {
     this.#pendingUnwrap = null;
     this.#balanceSyncEpoch += 1;
     this.#appointing = null;
+    clearInterval(this.#settleTimer);
+    this.#settleTimer = null;
+    this.#settling = null;
+    this.#settledAt = 0;
     this.address = null;
     this.#rpc?.close();
     this.#rpc = null;
@@ -150,17 +161,63 @@ export class L1WalletCore {
     this.#builder ||= new TxBuilder(this.#rpc, () => { this.assertCurrent(generation); this.requireUnlocked(); });
     return this.#builder;
   }
+  // Coins the wallet may spend, and what saved orders still hold. Every FastPay action chooses from `free` only.
+  async #fastPayCoins(call = (method, params) => this.call(method, params)) {
+    const ownerPublicKeyHex = this.#everydayPublicKeyHex || '';
+    const owned = await fetchOwnedObjects(call, { address: this.address, ownerPublicKeyHex });
+    return { listed: owned, ...(ownerPublicKeyHex ? splitHeldCoins(ownerPublicKeyHex, owned) : { free: owned, heldAtoms: 0n, heldUntilHeight: null, heldSince: null }) };
+  }
+  // Told when the chain has paid or freed a saved order.
+  onFastPaySettled(handler) { this.#settleHandlers.add(handler); return () => this.#settleHandlers.delete(handler); }
+  // Finishes payments whose answer was lost and frees coins of payments that did not get enough votes. Nobody has to
+  // press anything: it starts with the unlock and looks again after each new block, as long as an order is saved.
+  settleFastPayOrders({ minAgeMs = SETTLE_MIN_AGE_MS } = {}) {
+    if (this.#settling) return this.#settling;
+    const run = this.#settleOnce(minAgeMs).finally(() => { if (this.#settling === run) this.#settling = null; });
+    this.#settling = run;
+    return run;
+  }
+  async #settleOnce(minAgeMs) {
+    this.requireUnlocked();
+    const generation = this.#generation, owner = this.#everydayPublicKeyHex;
+    const due = savedOrders(owner).filter(record => Date.now() - record.savedAt >= minAgeMs);
+    if (!due.length) return [];
+    const call = (method, params, timeoutMs) => { this.assertCurrent(generation); return this.call(method, params, timeoutMs); };
+    const status = rpcResult(await call('status', {})), tip = Number(status?.block_height ?? status?.height);
+    if (tip === this.#settledAt) return [];
+    const wasm = await initWasm();
+    const outcomes = [];
+    for (const record of due) {
+      this.assertCurrent(generation);
+      try {
+        const outcome = await settleOrder({ call, wasm, record,
+          listCoins: () => fetchOwnedObjects(call, { address: this.address, ownerPublicKeyHex: owner }) });
+        outcomes.push(outcome);
+        if (outcome.outcome !== 'waiting') for (const handler of [...this.#settleHandlers]) { try { handler(outcome); } catch { /* ignore */ } }
+      } catch (error) {
+        this.assertCurrent(generation);
+        outcomes.push({ outcome: 'waiting', reason: 'error', detail: String(error?.message || error).slice(0, 300) });
+      }
+    }
+    // An error is tried again at the same height, everything else after the next block.
+    if (outcomes.every(row => row.reason !== 'error')) this.#settledAt = tip;
+    return outcomes;
+  }
+  #startSettling() {
+    clearInterval(this.#settleTimer);
+    const pass = () => { if (this.unlocked) void this.settleFastPayOrders().catch(() => {}); };
+    this.#settleTimer = setInterval(pass, SETTLE_INTERVAL_MS);
+    this.#settleTimer?.unref?.();
+    pass();
+  }
   async getFastPayBalance() {
     this.requireUnlocked();
     const generation = this.#generation;
     const readSeq = ++this.#fastPayReadSeq;
     try {
-      const ownedObjects = await fetchOwnedObjects(
-        (method, params) => this.call(method, params),
-        { address: this.address, ownerPublicKeyHex: this.#everydayPublicKeyHex || '' },
-      );
+      const { free, ...held } = await this.#fastPayCoins();
       this.assertCurrent(generation);
-      const aggregated = aggregateFastPayBalances({ consensusAtoms: 0n, ownedObjects });
+      const aggregated = { ...aggregateFastPayBalances({ consensusAtoms: 0n, ownedObjects: free }), ...held };
       if (readSeq > this.#fastPayAppliedSeq) {
         this.#fastPayAppliedSeq = readSeq;
         this.#lastFastPayAtoms = aggregated.fastpayAtoms;
@@ -203,7 +260,7 @@ export class L1WalletCore {
       // Never publish the debit alone, or count the spent objects twice.
       const pending = this.#pendingUnwrap;
       if (pending) {
-        const stillOwned = pending.inputs.some(input => fastpay.ownedObjects.some(
+        const stillOwned = pending.inputs.some(input => (fastpay.listed ?? fastpay.ownedObjects).some(
           obj => obj.id === input.id && obj.version === Number(input.version),
         ));
         if (!fastpay.fastpayAvailable || stillOwned || acct?.balance == null || BigInt(acct.balance) < pending.targetBalance) {
@@ -221,6 +278,9 @@ export class L1WalletCore {
         pft: pftResult,
         assets: rpcResult(assets),
         ...aggregated,
+        heldAtoms: fastpay.heldAtoms ?? 0n,
+        heldUntilHeight: fastpay.heldUntilHeight ?? null,
+        heldSince: fastpay.heldSince ?? null,
         fastpayAvailable: fastpay.fastpayAvailable,
       };
     }
@@ -419,7 +479,7 @@ export class L1WalletCore {
     const generation = this.#generation;
     const call = (method, params) => this.call(method, params);
     const ownerPublicKeyHex = this.#everydayPublicKeyHex;
-    const ownedObjects = await fetchOwnedObjects(call, { address: this.address, ownerPublicKeyHex });
+    const { free: ownedObjects } = await this.#fastPayCoins(call);
     this.assertCurrent(generation);
     const quote = await quoteFastPayTransfer({
       call, ownerPublicKeyHex, recipientAddress: toSelf ? this.address : to, recipientPubkeyHex: toSelf ? ownerPublicKeyHex : '',
@@ -431,7 +491,7 @@ export class L1WalletCore {
   async sendFastPay({ to = '', recipientPubkeyHex = '', amountAtoms, memo = null, maxFeeAtoms = null, toSelf = false }) {
     const ctx = await this.#prepareEverydayContext();
     if (toSelf) { to = ctx.address; recipientPubkeyHex = ctx.ownerPublicKeyHex; }
-    const ownedObjects = await fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex });
+    const { free: ownedObjects } = await this.#fastPayCoins(ctx.call);
     this.assertCurrent(ctx.generation);
     const result = await executeFastPayTransfer({
       ...ctx, recipientAddress: to, recipientPubkeyHex, amountAtoms, ownedObjects, memo, maxFeeAtoms,
@@ -469,7 +529,7 @@ export class L1WalletCore {
   }
   async mergeFastPay() {
     const ctx = await this.#prepareEverydayContext();
-    const ownedObjects = await fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex });
+    const { free: ownedObjects } = await this.#fastPayCoins(ctx.call);
     this.assertCurrent(ctx.generation);
     const result = await executeFastPayMerge({ ...ctx, ownedObjects });
     this.assertCurrent(ctx.generation);
@@ -479,8 +539,8 @@ export class L1WalletCore {
     const ctx = await this.#prepareEverydayContext();
     const targetAddress = toAddress || ctx.address;
     const isSelfUnwrap = targetAddress === ctx.address;
-    const [ownedObjects, preAcctResp] = await Promise.all([
-      fetchOwnedObjects(ctx.call, { address: ctx.address, ownerPublicKeyHex: ctx.ownerPublicKeyHex }),
+    const [{ free: ownedObjects }, preAcctResp] = await Promise.all([
+      this.#fastPayCoins(ctx.call),
       isSelfUnwrap ? ctx.call('account', { address: targetAddress }) : Promise.resolve(null),
     ]);
     this.assertCurrent(ctx.generation);
@@ -740,6 +800,7 @@ export class L1WalletCore {
     this.#xwingKeypair = null;
     this.#keyEpoch = 0;
     this.address = result.address;
+    this.#startSettling();
     return this.address;
   }
   async unlock(passphrase) {
@@ -767,6 +828,7 @@ export class L1WalletCore {
     this.#xwingKeypair = null;
     this.#keyEpoch = 0;
     this.address = result.address;
+    this.#startSettling();
     return this.address;
   }
   async importBackup(backup, passphrase) {
@@ -805,6 +867,7 @@ export class L1WalletCore {
     this.#xwingKeypair = null;
     this.#keyEpoch = 0;
     this.address = result.address;
+    this.#startSettling();
     return this.address;
   }
   async exportBackup() {

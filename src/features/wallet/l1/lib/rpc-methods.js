@@ -22,6 +22,7 @@ export const L1_SUBMIT_METHODS = new Set([
   'owned_certify_v3',
   'owned_unwrap_sign_v3',
   'owned_unwrap_apply_v3',
+  'owned_cancel_attest_v3',
 ]);
 
 export function assertL1CallAllowed(method, unlocked) {

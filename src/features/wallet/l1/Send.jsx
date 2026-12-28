@@ -5,6 +5,7 @@ import { OWNED_DEPOSIT_DEFAULT_FEE_ATOMS, estimateFastPayFeeAtoms } from './lib/
 import { isValidAddress } from './lib/utils.js';
 import { selectSendablePfusdcLines } from './lib/asset-identity.js';
 import { rpcResult } from './lib/rpc-client.js';
+import HeldPft from './HeldPft.jsx';
 import { Amount, Badge, Card, CardHead, Details, Empty, IdChip, Mono, Notice, Spinner } from './ui.jsx';
 
 const ESTIMATED_FASTPAY_FEE = estimateFastPayFeeAtoms({ inputs: 1, outputs: 2 });
@@ -18,6 +19,7 @@ export default function Send({ client, gallery = null }) {
   const [payments, setPayments] = useState([]);
   const [available, setAvailable] = useState(null);
   const [fastpayAvailable, setFastpayAvailable] = useState(0n);
+  const [balances, setBalances] = useState(null);
   const [laneOverride, setLaneOverride] = useState(''); // '' (auto) | 'fastpay' | 'consensus'
   // '' sends PFT; otherwise the asset id of a held PFUSDC line.
   const [assetId, setAssetId] = useState(''); const [lines, setLines] = useState([]);
@@ -54,6 +56,7 @@ export default function Send({ client, gallery = null }) {
     const value = await client.getBalances();
     setAvailable((value.pft?.account || value.pft)?.balance ?? null);
     setFastpayAvailable(BigInt(value.fastpayAtoms ?? 0n));
+    setBalances(value);
     const held = Array.isArray(value.assets) ? value.assets : value.assets?.assets || value.assets?.lines || [];
     // Identify issued assets by id or chain-reported asset_family_id, never by ticker.
     setLines(selectSendablePfusdcLines(held, gallery?.coins));
@@ -66,7 +69,8 @@ export default function Send({ client, gallery = null }) {
       if (active && attempt < 5) timer = setTimeout(() => load(attempt + 1), 1500);
     });
     void load();
-    return () => { active = false; clearTimeout(timer); };
+    const stop = client.onFastPaySettled?.(() => { if (active) void load(); });
+    return () => { active = false; clearTimeout(timer); stop?.(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, gallery?.coins, result, payments]);
 
@@ -154,7 +158,10 @@ export default function Send({ client, gallery = null }) {
       const receiverAfter = rpcResult(await client.call('account', { address: approved.intent.to }));
       const balance = value => BigInt((value.account || value).balance);
       setResult({ ...receipt, senderDelta: String(balance(after.pft) - balance(before.pft)), receiverDelta: String(balance(receiverAfter) - balance(receiverBefore)), amount: approved.intent.amount, fee: String(approved.quote.minimum_fee) });
-    } catch (failure) { setError(failure.message); } finally { setBusy(false); }
+    } catch (failure) {
+      setError(failure.message);
+      if (approved.intent.kind === 'fastpay') void loadBalances().catch(() => {});
+    } finally { setBusy(false); }
   }
 
   if (!client.unlocked) return <p>Unlock your L1 wallet to send.</p>;
@@ -183,6 +190,7 @@ export default function Send({ client, gallery = null }) {
         {!line && lane === 'fastpay' && fastpayShortfall > 0n && <Notice tone="info" title="FastPay balance is low" action={canQuickWrap ? <button type="button" className="l1-btn is-sm is-accent" disabled={wrapping || busy} onClick={quickWrapFromL1}>{wrapping ? <Spinner size={13} /> : <ArrowDownToLine size={13} aria-hidden />}Wrap from L1</button> : null}>
           {canQuickWrap ? <>Wrap <Amount atoms={fastpayShortfall} unit="PFT" /> from your L1 Consensus balance to use FastPay, or switch to L1 Consensus.</> : 'Switch to L1 Consensus or wrap PFT into FastPay first.'}
         </Notice>}
+        {!line && <HeldPft balances={balances} />}
         <label className="l1-field"><span>Recipient</span><input aria-label="Recipient pf address" placeholder="pf…" spellCheck={false} autoComplete="off" className="l1-mono-input" value={to} disabled={busy} onChange={e => { setTo(e.target.value); setReview(null); }} />
           {recipientLooksWrong && <span className="l1-field-hint is-danger">A Post Fiat address starts with pf followed by 64 hex characters (or 40 for legacy addresses).</span>}</label>
         <label className="l1-field"><span>Amount</span><span className="l1-input-wrap"><input aria-label={`${unit} amount`} inputMode="decimal" placeholder="0.00" value={amount} disabled={busy} onChange={e => { setAmount(e.target.value); setReview(null); }} /><span className="l1-input-suffix">{unit}</span></span>
