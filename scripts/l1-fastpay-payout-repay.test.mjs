@@ -45,8 +45,8 @@ test("called paid, never in a block: refused until the chain has cancelled, then
     const waiting = await run(true).then(() => null, (error) => error.code); assert.equal(waiting, "fastpay_waiting_for_block"); assert.equal(sent.length, 2);
     const second = await store.getPayout(id); assert.notEqual(second.orderHash, first); assert.equal(second.objectVersion, 41); assert.equal(second.cancelledOrders[0].orderHash, first);
     assert.equal((await query("SELECT status FROM l1_fastpay_payout_objects WHERE object_id = $1", [phantom.objectId])).rows[0].status, "retired", "the coin that never was is out of the pool");
-    takeIntoBlock = true; blocks.set(second.orderHash, 1032);
-    await Promise.all([run(true), run(true)].map((p) => p.catch(() => null))); const after = await run(true); assert.equal(after.action, "none"); assert.match(after.reason, /paid/); assert.equal(after.blockHeight, 1032);
+    takeIntoBlock = true; blocks.set(second.orderHash, 1031);
+    await Promise.all([run(true), run(true)].map((p) => p.catch(() => null))); const after = await run(true); assert.equal(after.action, "none"); assert.match(after.reason, /paid/); assert.equal(after.blockHeight, 1031);
     assert.equal(new Set(sent).size, 2, "one new order, however often the tool runs"); assert.equal([...blocks.keys()].length, 1);
   } finally { await query("DELETE FROM l1_fastpay_payouts WHERE payout_id = $1", [id]); await closePool(); }
 });
