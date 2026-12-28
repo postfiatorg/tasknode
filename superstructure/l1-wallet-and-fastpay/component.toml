@@ -99,6 +99,7 @@ paths = [
   "scripts/l1-fastpay-payout-audit.mjs",
   "src/features/wallet/l1/HeldPft.jsx",
   "src/features/wallet/l1/OpenTransactions.jsx",
+  "src/features/wallet/l1/fastpay-words.js",
   "server/l1/fastpay-coin-guard.test.mjs",
   "server/l1/fastpay-coin-guard.js",
   "src/features/wallet/l1/L1WalletView.jsx",

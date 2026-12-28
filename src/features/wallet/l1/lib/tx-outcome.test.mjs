@@ -25,7 +25,7 @@ function chain() {
   c.block = (...more) => { c.height += 1; for (const u of [...c.waiting.splice(0), ...more]) { if (u.sequence !== c.sequence + 1) continue; c.sequence += 1; c.rows.push({ tx_id: id(u), from: u.from, to: u.to, amount: u.amount, fee: u.fee, sequence: u.sequence, transaction_kind: u.transaction_kind, block_height: c.height, accepted: u.accepted !== false }); } };
   const receipt = row => ({ tx_id: row.tx_id, accepted: row.accepted, code: row.accepted ? 'accepted' : 'insufficient_balance' }), good = result => ({ ok: true, result });
   c.answer = (method, p) => {
-    c.asked.push(method); if (c.down) return { ok: false, error: LOST };
+    c.asked.push(method); if (method === 'owned_sign_v3') return { ok: false, error: { code: 'proxy_fastpay_pft_only', message: 'RPC method not allowed' } }; if (c.down) return { ok: false, error: LOST };
     if (method === 'status') return good({ ...domain, block_height: c.height }); if (method === 'account') return good({ address: p.address, sequence: c.sequence, balance: 1e9 });
     if (method === 'transfer_fee_quote') return good({ ...domain, ...p, minimum_fee: 1, sequence: c.sequence + c.waiting.length + 1, quote_height: c.height, sender_meets_reserve_after_transfer: true });
     if (method === 'account_tx') return good({ rows: [{ tx_id: 'fp', from: me, sequence: 5, transaction_kind: 'owned_transfer_v3', batch_kind: 'fastpay' }, ...c.rows].filter(row => !row.block_height || (row.block_height >= p.from_height && row.block_height <= p.to_height)) });
@@ -150,4 +150,9 @@ test('moving PFT into FastPay: a lost answer ends as moved, once; too late for a
     c.delivery = 'never arrived'; const seen = over(w.wrap()); while (!c.deliveries.length) await wait(2); c.height = c.deliveries[0].last + 5; await wait(40); assert.equal(seen.ended, false, 'another validator may be a few blocks ahead');
     c.height += 1; while (!seen.ended) await wait(5); assert.equal(seen.error.code, 'l1_expired'); assert.deepEqual(w.state(), []); c.delivery = 'refused'; await assert.rejects(w.wrap(), /insufficient balance/); c.delivery = 'answered'; assert.equal((await w.wrap()).sequence, 5);
   } finally { s.close(); }
+});
+
+test('the code of an answer comes through the relay and the gateway unchanged', async () => {
+  const c = chain(), s = await site(c, true);
+  try { const answer = await s.rpc.call('owned_sign_v3', { order_json: '{}', validator_id: 'v0' }); assert.deepEqual(answer.error, { code: 'proxy_fastpay_pft_only', message: 'RPC method not allowed' }); } finally { s.close(); }
 });

@@ -16,7 +16,7 @@ import {
   retryFastPayApply,
   waitForAccountSync,
 } from './lib/fastpay.js';
-import { returnedPayments, savedOrders, seenPayment, settleOrder, settleOrders, splitHeldCoins } from './lib/fastpay-orders.js';
+import { returnedPayments, savedOrders, seenPayment, settleOrder, settleOrders, splitHeldCoins, paymentsOnTheWay } from './lib/fastpay-orders.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './lib/utils.js';
 import { appointedEverydayKey } from '../../../../shared/l1-everyday-key.js';
 
@@ -26,7 +26,7 @@ const WALLET_SUBSCRIBE_TIMEOUT_MS = 15_000;
 const WALLET_RECONNECT_INITIAL_MS = 1000;
 const WALLET_SUBSCRIBE_RETRY_MS = 2000;
 const WALLET_RECONNECT_MAX_MS = 15_000;
-const SETTLE_INTERVAL_MS = 12_000;
+const SETTLE_INTERVAL_MS = 5_000;
 const SETTLE_MIN_AGE_MS = 30_000; // a send in progress works on its own order first
 
 async function deriveEverydaySeedFromRoot(rootEntropyHex) {
@@ -184,6 +184,7 @@ export class L1WalletCore {
     const owned = await fetchOwnedObjects(call, { address: this.address, ownerPublicKeyHex });
     return { listed: owned, ...(ownerPublicKeyHex ? splitHeldCoins(ownerPublicKeyHex, owned) : { free: owned, heldAtoms: 0n, heldUntilHeight: null, heldSince: null }) };
   }
+  fastPayOnTheWay() { return this.unlocked ? paymentsOnTheWay(this.#everydayPublicKeyHex) : []; }
   fastPayReturnSeen(lockId) { this.requireUnlocked(); seenPayment(this.#everydayPublicKeyHex, lockId); }
   // Told when the chain has paid or freed a saved order.
   onFastPaySettled(handler) { this.#settleHandlers.add(handler); return () => this.#settleHandlers.delete(handler); }
@@ -198,7 +199,8 @@ export class L1WalletCore {
   async #settleOnce(minAgeMs) {
     this.requireUnlocked();
     const generation = this.#generation, owner = this.#everydayPublicKeyHex;
-    const due = savedOrders(owner).filter(record => Date.now() - record.savedAt >= minAgeMs);
+    // One the validators have taken is only waiting for its block: looked up at once, so that "Paid" comes with it.
+    const due = savedOrders(owner).filter(record => record.applied || Date.now() - record.savedAt >= minAgeMs);
     if (!due.length) return [];
     const call = (method, params, timeoutMs) => { this.assertCurrent(generation); return this.call(method, params, timeoutMs); };
     const readTip = async () => { const status = rpcResult(await call('status', {})); return Number(status?.block_height ?? status?.height); };

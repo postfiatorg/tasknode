@@ -113,6 +113,10 @@ export function adoptOrder(held, mine, storage) {
 // For an order that every validator refused before it locked anything.
 export function dropOrder(record, storage) { finish(record, 'refused', storage); }
 
+// Payments to somebody that are not paid yet, for the history.
+export const paymentsOnTheWay = (owner, storage) => savedOrders(owner, storage).filter(record => record.kind === 'transfer' && record.certificate)
+  .map(record => ({ lockId: lockOf(record), atoms: String(record.signed_order.order.outputs[0].value), at: record.savedAt }));
+
 // Payments that were shown as on their way and did not end as paid. The user is told until he has seen it.
 export function returnedPayments(owner, storage) {
   return allOrders(owner, storage).filter(record => record.done?.tell).map(record => {
@@ -145,6 +149,15 @@ const height = status => {
   if (!Number.isSafeInteger(value) || value < 1) throw new Error('L1 status has no block height');
   return value;
 };
+
+// THE moment a payment counts as paid. The saved orders, the send page and the history all follow this one answer, so
+// a later rule, for example the validators' signed receipts, is added here and nowhere else.
+// Today: a block holds it, or the chain itself has decided so. Votes or a validator's own state are not enough, those
+// can still be rolled back, and nobody can spend the PFT before the block.
+async function isPaid({ call, record }) { return inBlock({ call, record }); }
+// What a decision of the chain says, from its own note or from the receipt of a filing.
+const decidedBy = ({ status, fence }) => (status === 'cancelled' ? 'freed' : status === 'confirmed' && fence?.origin === 'ordered_recovery' ? 'paid' : null);
+const filedAs = receipt => (receipt?.accepted ? { fastpay_recovery_cancelled: 'freed', fastpay_recovery_confirmed: 'paid' }[receipt.code] ?? null : null);
 
 async function inBlock({ call, record }) {
   const { orderDigest } = await import('./fastpay-finality.js');
@@ -237,16 +250,13 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
   const wait = (reason, detail) => ({ lockId, outcome: 'waiting', reason, detail, closesAtHeight: closes });
 
   let status = rpcResult(await call('status', {})), tip = height(status);
-  if (await inBlock({ call, record })) return done('paid');
+  if (await isPaid({ call, record })) return done('paid');
   const decided = rpcResult(await call('owned_recovery_status', { lock_id: lockId }));
-  if (decided.status === 'cancelled') return done('freed');
-  // A confirmation without a block can still be rolled back; one made by an ordered decision cannot.
-  if (decided.status === 'confirmed' && decided.fence?.origin === 'ordered_recovery') return done('paid');
+  if (decidedBy(decided)) return done(decidedBy(decided));
   // The chain drops its note of a decision with the next block. The receipt of the own filing stays.
   for (const txId of record.filed ?? []) {
     const response = await call('receipts', { tx_id: txId }), receipt = response?.ok ? explicitReceipt(txId, response.result) : null;
-    if (receipt?.accepted && receipt.code === 'fastpay_recovery_cancelled') return done('freed');
-    if (receipt?.accepted && receipt.code === 'fastpay_recovery_confirmed') return done('paid');
+    if (filedAs(receipt)) return done(filedAs(receipt));
   }
 
   if (record.certificate && !record.applied && tip <= expires) {
@@ -292,12 +302,10 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
       const receipt = await file(call, buildFiling(wasm, committee, decision, status, tip + 1), sent);
       if (receipt === LATE) return wait('filed');
       last = receipt?.code || 'no_receipt';
-      if (receipt?.accepted && last === 'fastpay_recovery_cancelled') return done('freed');
-      if (receipt?.accepted && last === 'fastpay_recovery_confirmed') return done('paid');
+      if (filedAs(receipt)) return done(filedAs(receipt));
     } catch (error) { last = String(error?.message || error).slice(0, 300); }
     const now = rpcResult(await call('owned_recovery_status', { lock_id: lockId }));
-    if (now.status === 'cancelled') return done('freed');
-    if (now.status === 'confirmed' && now.fence?.origin === 'ordered_recovery') return done('paid');
+    if (decidedBy(now)) return done(decidedBy(now));
   }
   return wait('decision', last);
 }

@@ -3,6 +3,7 @@ import { loadRegistry } from './gallery/model.js';
 import { activityPage, labelActivity } from './activity-model.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, CircleX, History, RefreshCw } from 'lucide-react';
+import { fastPayWords } from './fastpay-words.js';
 import { rpcResult } from './lib/rpc-client.js';
 import { Amount, Badge, Card, CopyButton, Empty, Mono, Notice, Skeleton, Spinner } from './ui.jsx';
 
@@ -11,9 +12,11 @@ const TITLES = {
   pftl_uniswap_primary_redeem: 'Cash in at NAV', pftl_uniswap_redemption_fund: 'Cash-in reserve funded', pftl_uniswap_route_epoch_advance: 'Cash-in fee changed',
   nav_mint_at_nav: 'Mint at NAV', nav_reserve_submit: 'Reserve packet submitted', nav_epoch_finalize: 'NAV epoch finalized',
 };
+const FASTPAY = 'owned_transfer_v3';
 export function titleFor(row, incoming) {
   const kind = String(row.kind || row.transaction_kind || 'transaction');
   if (['transfer', 'transparent_transfer', 'payment', 'payment_v2'].includes(kind)) return incoming ? 'Received PFT' : 'Sent PFT';
+  if (kind === FASTPAY) return incoming ? 'Received PFT' : (row.to || row.destination) === (row.from || row.source) ? 'FastPay change' : 'Sent PFT';
   if (TITLES[kind]) return `${TITLES[kind]}${row.unit ? ` · ${row.unit}` : ''}`;
   if (kind === 'issued_payment' || kind === 'issued_payment_v2') return incoming ? 'Asset deposit received' : 'Asset sent';
   if (kind === 'solana_deposit') return 'Deposit from Solana';
@@ -72,7 +75,7 @@ export function ActivityRows({ rows, address }) {
     const incoming = to === address && from !== address;
     const rejected = row.accepted === false;
     const kind = String(row.kind || row.transaction_kind || '');
-    const isTransfer = ['transfer', 'transparent_transfer', 'payment', 'payment_v2'].includes(kind);
+    const isTransfer = ['transfer', 'transparent_transfer', 'payment', 'payment_v2'].includes(kind) || (kind === FASTPAY && !row.asset_id && from !== to);
     const withdrawal = kind === 'vault_bridge_burn_to_redeem';
     const Icon = rejected ? CircleX : isTransfer || incoming ? (incoming ? ArrowDownLeft : ArrowUpRight) : withdrawal ? ArrowUpRight : ArrowLeftRight;
     const counterparty = row.solanaBridge ? null : incoming ? from : to;
@@ -90,7 +93,7 @@ export function ActivityRows({ rows, address }) {
       </div>
       <div className="l1-tx-side">
         {row.amount != null ? <span className={incoming ? 'is-in' : ''}>{incoming ? '+' : isTransfer || withdrawal ? '−' : ''}<Amount atoms={row.amount} unit={isTransfer ? 'PFT' : (row.unverified_asset || row.asset_pending) ? undefined : row.unit} /></span> : <span />}
-        {row.accepted === true ? <Badge tone="success">Accepted</Badge> : rejected ? <Badge tone="danger">Rejected</Badge> : <Badge>Receipt unverified</Badge>}
+        {row.accepted === true || (kind === FASTPAY && !rejected && row.block_height) ? <Badge tone="success">{kind === FASTPAY ? fastPayWords({ settled: 'paid' }).title : 'Accepted'}</Badge> : rejected ? <Badge tone="danger">Rejected</Badge> : <Badge>Receipt unverified</Badge>}
       </div>
     </article>;
   })}</div>;
@@ -111,6 +114,14 @@ export default function Activity({ client, gallery = null }) {
     document.addEventListener('visibilitychange', poll);
     return () => { stop?.(); clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
   }, [client, unlocked, reload]);
+  // Payments no block holds yet are not in the chain's history; the wallet knows them from its saved orders.
+  const [onTheWay, setOnTheWay] = useState([]);
+  useEffect(() => {
+    const read = () => setOnTheWay(client.fastPayOnTheWay?.() ?? []);
+    read();
+    const timer = setInterval(read, 5000), stop = client.onFastPaySettled?.(() => { read(); reload(); });
+    return () => { clearInterval(timer); stop?.(); };
+  }, [client, unlocked, reload]);
   if (!client.unlocked) return <p>Unlock your L1 wallet to see activity.</p>;
   return <div className="l1-view l1-stack">
     <div className="l1-toolbar">
@@ -119,6 +130,11 @@ export default function Activity({ client, gallery = null }) {
     </div>
     {error && <Notice tone="danger" role="alert" title="Activity could not be read from the chain">{error}</Notice>}
     {coverage && <p className="l1-small l1-muted">{coverage}</p>}
+    {onTheWay.length > 0 && <Card aria-label="FastPay payments on their way"><div className="l1-activity-list">{onTheWay.map(payment => <article key={payment.lockId} className="l1-tx">
+      <span className="l1-tx-icon"><ArrowUpRight size={17} aria-hidden /></span>
+      <div className="l1-tx-main"><b>Sending PFT</b><div className="l1-tx-meta"><span>{fastPayWords(payment).text}</span></div></div>
+      <div className="l1-tx-side"><span>−<Amount atoms={payment.atoms} unit="PFT" /></span><Badge>{fastPayWords(payment).title}</Badge></div>
+    </article>)}</div></Card>}
     <Card>
       {rows === null && !error && <div style={{ display: 'grid', gap: 18 }}>{[0, 1, 2].map(i => <div key={i} className="l1-row" style={{ gap: 14 }}><Skeleton width="38px" height={38} /><div style={{ flex: 1, display: 'grid', gap: 6 }}><Skeleton width="40%" /><Skeleton width="65%" height={11} /></div></div>)}</div>}
       {rows?.length === 0 && !limited && <Empty icon={History} title="No transactions yet">Payments, market orders and cash-ins from this wallet will appear here with their receipts.</Empty>}

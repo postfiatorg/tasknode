@@ -6,6 +6,9 @@ const NOT_ROUTED = /^could not route request$/;
 const GATEWAY = /^(This PFT is held by another payment of this wallet|Task Node could not check this payment)\. Nothing was sent\./;
 // The entrance answers a request for a vote with this while FastPay is on hold, for example when validators are updated.
 export const ON_HOLD = /^RPC method not allowed$/;
+// The entrance takes no other coin than PFT for FastPay at present. Known by its code; the text is the one of a pause.
+export const PFT_ONLY = 'proxy_fastpay_pft_only';
+export const PFT_ONLY_TEXT = 'FastPay takes only PFT for now. Nothing was sent. A normal payment (L1 Consensus) works.';
 const NOT_LOCKED = [FIRST_BLOCK, GATEWAY, ON_HOLD, /^FastPay v3 (transfer|unwrap) admission failed: /, NOT_ROUTED, /^authenticated mutation rate limit exceeded$/];
 export const voteNotLocked = message => NOT_LOCKED.some(pattern => pattern.test(message));
 // Answers that change with the next block or status read.

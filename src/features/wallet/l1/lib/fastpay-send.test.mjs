@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { transformWithOxc } from 'vite';
+import { fastPayWords } from '../fastpay-words.js';
 import { REACT, RUNTIME } from '../bridge/react-harness.mjs';
 
 const source = new URL('../Send.jsx', import.meta.url);
@@ -23,17 +24,18 @@ function elements(node) {
   return [node, ...elements(node.props.children)];
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
-test('Send never calls a payment final before it is in a block', async t => {
+test('Send says On its way until the chain has paid, then Paid', async t => {
   t.after(unmount);
   const txId = 'ab'.repeat(48);
-  let complete, sends = 0, retries = 0;
+  let told, complete, sends = 0, retries = 0;
   const applyCompletion = new Promise(resolve => { complete = resolve; });
   const client = {
     unlocked: true,
     pendingFastPayTransfers: async () => sends ? [{ txId, status: 'stalled' }] : [],
     getBalances: async () => ({ fastpayAtoms: 5000000n }),
     quoteFastPay: async () => ({ quorum: 5, minimum_fee: '1000' }),
-    sendFastPay: async () => { sends++; return { txId, status: 'certified', applyCompletion }; },
+    onFastPaySettled: handler => { told = handler; return () => {}; },
+    sendFastPay: async () => { sends++; return { txId, lockId: 'cd'.repeat(48), status: 'certified', applyCompletion }; },
     retryFastPayApply: async id => { assert.equal(id, txId); retries++; return { txId, status: 'applied' }; },
   };
   const screen = () => elements(render(Send, { client }));
@@ -45,8 +47,12 @@ test('Send never calls a payment final before it is in a block', async t => {
   screen().find(el => el.type === 'form').props.onSubmit({ preventDefault() {} });
   await settle();
   await screen().find(el => el.type === 'button' && el.props.children?.[0] === 'Confirm and send ').props.onClick();
-  assert.equal(heading(), 'Sent');
-  assert.doesNotMatch(screen().flatMap(el => el.props.children).filter(child => typeof child === 'string').join(' '), /\bfinal\b/i);
+  const words = () => screen().flatMap(el => el.props.children).filter(child => typeof child === 'string').join(' ');
+  for (const status of ['certified', 'applied', 'finalized']) assert.deepEqual(fastPayWords({ status }), { title: 'On its way', text: 'It is paid as soon as a block holds it, usually in under a minute.' });
+  assert.equal(heading(), 'On its way'); assert.doesNotMatch(words(), /\bfinal\b|can spend|\bSent\b/i);
+  told({ lockId: 'ee'.repeat(48), outcome: 'paid' }); assert.equal(heading(), 'On its way', 'another payment');
+  told({ lockId: 'cd'.repeat(48), outcome: 'paid' }); assert.equal(heading(), 'Paid'); assert.match(words(), /can spend it/);
+  told({ lockId: 'cd'.repeat(48), outcome: 'freed' }); assert.equal(heading(), 'Not paid'); told({ lockId: 'cd'.repeat(48) });
   complete({ txId, status: 'stalled' });
   await settle();
   assert.equal(heading(), 'Delivery not confirmed');
@@ -54,7 +60,7 @@ test('Send never calls a payment final before it is in a block', async t => {
   screen(); await settle();
   assert.equal(heading(), 'Delivery not confirmed');
   await screen().find(el => el.type === 'button' && el.props.children === 'Deliver again').props.onClick();
-  assert.equal(heading(), 'Sent');
+  assert.equal(heading(), 'On its way');
   assert.equal(sends, 1);
   assert.equal(retries, 1);
 });
