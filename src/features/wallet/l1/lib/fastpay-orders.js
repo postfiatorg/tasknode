@@ -127,7 +127,10 @@ async function collectCancelAttestations(call, committee, wire) {
     }
   };
   await Promise.all(Array.from({ length: ATTEST_PARALLEL }, ask));
-  if (got.length < Number(committee.quorum)) throw new Error(`Only ${got.length} of ${committee.quorum} validators agreed to free the coin (${refused[0] || ''})`);
+  // The receiver's address had no payment key. Voting asks for more than cancelling here (a key valid now, against any
+  // key ever appointed), so whoever refuses the cancel for this reason cannot have voted: no coin was ever locked.
+  const neverLocked = refused.filter(reason => /refused: NotOwner$/.test(reason)).length >= Number(committee.quorum);
+  if (got.length < Number(committee.quorum)) throw Object.assign(new Error(`Only ${got.length} of ${committee.quorum} validators agreed to free the coin (${refused[0] || ''})`), { neverLocked });
   return got;
 }
 
@@ -194,6 +197,7 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
     committee = await witnessCommittee(call, recovery.committee_epoch, tip + 1);
     attestations = await collectCancelAttestations(call, committee, wireOrder(record));
   } catch (error) {
+    if (error.neverLocked && !record.certificate) return done('freed');
     const after = await afterClose({ record, tip, closes, listCoins });
     return after ? done(after) : wait('attestations', String(error?.message || error).slice(0, 300));
   }

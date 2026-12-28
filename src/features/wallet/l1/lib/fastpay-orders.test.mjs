@@ -99,7 +99,7 @@ test('an order is forgotten only when the chain has decided', async () => {
   const step = async (answers, record = {}) => {
     const storage = memoryStorage(), asked = [];
     Object.assign(record, saveOrder({ operation: 'transfer', kind: 'transfer', signedOrder, inputs: [coins[0]], storage }), record);
-    const call = async method => { asked.push(method); return answers[method] ?? { ok: false, error: { code: 'x', message: 'x' } }; };
+    const call = async method => { asked.push(method); if (typeof answers[method] === 'function') return answers[method](); return answers[method] ?? { ok: false, error: { code: 'x', message: 'x' } }; };
     const result = await settleOrder({ call, wasm, record, storage, listCoins: answers.coins });
     return { outcome: result.outcome, reason: result.reason, kept: savedOrders(owner, storage).length, asked };
   };
@@ -116,5 +116,13 @@ test('an order is forgotten only when the chain has decided', async () => {
   assert.deepEqual(await step({ ...none, status: at(171), coins: async () => [] }).then(r => [r.outcome, r.reason, r.kept]), ['waiting', 'attestations', 1]);
   assert.deepEqual(await step({ ...none, status: at(195), coins: async () => [{ id: coins[0].id, version: 4 }] }).then(r => [r.outcome, r.kept]), ['freed', 0]);
   assert.deepEqual(await step({ ...none, status: at(195), coins: async () => [{ id: coins[0].id, version: 3 }] }).then(r => [r.outcome, r.kept]), ['waiting', 1]);
+  // Receiver without a payment key: five clear answers free the coin, four or another reason do not.
+  const refusals = (count, why = 'FastPay cancel attestation refused: NotOwner') => { let asked = 0; return () => ({ ok: false, error: { message: asked++ < count ? why : 'could not route request' } }); };
+  const committee = ok({ committee: { committee_epoch: 1, quorum: 5, new_orders_through_height: 500000, validators } });
+  const refusedBy = (cancel, record) => step({ ...none, status: at(171), fastpay_recovery_committee: committee, owned_cancel_attest_v3: cancel, coins: async () => [coins[0]] }, record);
+  assert.deepEqual(await refusedBy(refusals(5)).then(r => [r.outcome, r.kept]), ['freed', 0]);
+  assert.deepEqual(await refusedBy(refusals(4)).then(r => [r.outcome, r.kept]), ['waiting', 1]);
+  assert.deepEqual(await refusedBy(refusals(6, 'input already has a vote for another order')).then(r => [r.outcome, r.kept]), ['waiting', 1]);
+  assert.deepEqual(await refusedBy(refusals(6), { certificate: { votes: [] } }).then(r => [r.outcome, r.kept]), ['waiting', 1]);
   await assert.rejects(step({ ...none, status: at(155), tx: { ok: false, error: { code: 'busy', message: 'busy' } } }), /busy/);
 });
