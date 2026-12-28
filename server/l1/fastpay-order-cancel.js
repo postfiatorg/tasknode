@@ -54,6 +54,15 @@ export async function recipientKeyOnChain({ rpc, signedOrder, recipientAccount =
   return appointedEverydayKey(account) === paid[0];
 }
 
+// A decision that was refused or came too late is only worth another try once the block it was meant for has passed.
+async function nextBlock(rpc, height, waitMs) {
+  for (const end = Date.now() + waitMs; Date.now() < end;) {
+    const status = await rpc("status", {}).catch(() => null);
+    if (Number(status?.block_height ?? status?.height) >= height) return;
+    await new Promise((resolve) => { setTimeout(resolve, Math.min(2_000, waitMs)); });
+  }
+}
+
 export async function cancelStoredOrderOnChain({
   rpc,
   signedOrder,
@@ -61,7 +70,8 @@ export async function cancelStoredOrderOnChain({
   buildFiling,
   submit = false,
   attestingEpoch = null,
-  maxSubmitAttempts = 3,
+  maxSubmitAttempts = 5,
+  blockWaitMs = 90_000,
   log = () => {},
 } = {}) {
   if (typeof rpc !== "function" || typeof listPayoutObjects !== "function") throw new Error("fastpay_cancel_chain_access_required");
@@ -114,7 +124,7 @@ export async function cancelStoredOrderOnChain({
       if (receipt?.accepted === false) lastError = safeText(`receipt_refused:${receipt.code || ""}:${receipt.message || ""}`, 300);
       log("submitted", { orderHash: persisted.orderHash, attempt, submittedAtHeight, compact, txId: result?.tx_id || receipt?.tx_id || "", accepted: receipt?.accepted ?? null });
     } catch (error) {
-      lastError = safeText(error?.message || error, 300);
+      lastError = safeText([error?.message || error, error?.detail].filter(Boolean).join(": "), 300);
       log("submit_failed", { orderHash: persisted.orderHash, attempt, submittedAtHeight, error: lastError });
     }
     const after = await readStoredOrderFate({ persisted, rpc, listPayoutObjects });
@@ -124,6 +134,7 @@ export async function cancelStoredOrderOnChain({
     if (after.state !== STORED_ORDER_STATES.EXPIRED_UNANCHORED) {
       return { ...base, action: "stopped", reason: `order_is_${after.state}`, after, attempts: attempt };
     }
+    if (attempt < maxSubmitAttempts) await nextBlock(rpc, submittedAtHeight, blockWaitMs);
   }
   return { ...base, action: "not_cancelled", reason: lastError || "decision_not_in_a_block", attempts: maxSubmitAttempts };
 }
