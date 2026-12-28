@@ -3,7 +3,7 @@
 // next version and the payout worker can issue the rewards again.
 //
 //   node scripts/l1-fastpay-cancel-order.mjs --from-server https://<task node>      # read only: what would happen
-//   node scripts/l1-fastpay-cancel-order.mjs --from-server https://<task node> --payout <id> --submit --filing-bin <path>
+//   node scripts/l1-fastpay-cancel-order.mjs --from-server https://<task node> --payout <id> --submit
 //   (optional with --submit: --attesting-epoch N, when a later committee than the order's holds the locks)
 //
 // `--from-server` reads the unsettled orders from the Task Node's operator route (server/l1/fastpay-stuck-orders-route.js)
@@ -12,8 +12,8 @@
 //   SELECT json_agg(json_build_object('payout_id', payout_id, 'status', status, 'signed_order', record_json->'signedOrder'))
 //   FROM l1_fastpay_payouts WHERE status IN ('order_persisted', 'submitting', 'submit_unknown');
 // The chain is reached as the payout worker reaches it (TASKNODE_FASTPAY_RPC_URL or L1_WALLET_PROXY_URL with its
-// token file). `--filing-bin` is the chain release's `postfiat-root-account`; it encodes the decision the chain
-// takes. No key is read: the stored order is already owner-signed.
+// token file). `--filing-bin`, optional, is the chain release's `postfiat-root-account`, to encode the decision with it
+// instead of with the server's own encoder. No key is read: the stored order is already owner-signed.
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { createFastPayL1RpcClient } from "../server/l1/fastpay-rpc-client.js";
 import { cancelStoredOrderOnChain, recipientKeyOnChain } from "../server/l1/fastpay-order-cancel.js";
 import { FASTPAY_STUCK_ORDERS_PATH, fastPayOperatorToken } from "../server/l1/fastpay-stuck-orders-route.js";
 import { fetchOwnedObjectsPaged } from "../server/l1/terminal-balance.js";
+import { compactFiling } from "../src/features/wallet/l1/lib/fastpay-compact-filing.js";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -38,15 +39,11 @@ const value = (name) => {
 const ordersFile = value("--orders-file");
 const fromServer = value("--from-server");
 if (Boolean(ordersFile) === Boolean(fromServer)) {
-  console.error("usage: l1-fastpay-cancel-order.mjs (--from-server ORIGIN | --orders-file FILE) [--payout ID] [--submit --filing-bin PATH]");
+  console.error("usage: l1-fastpay-cancel-order.mjs (--from-server ORIGIN | --orders-file FILE) [--payout ID] [--submit]");
   process.exit(2);
 }
 const submit = flag("--submit");
 const filingBin = value("--filing-bin") || process.env.POSTFIAT_ROOT_ACCOUNT_BIN || "";
-if (submit && !filingBin) {
-  console.error("--submit needs --filing-bin (the chain release's postfiat-root-account)");
-  process.exit(2);
-}
 if (submit && !value("--payout")) {
   console.error("--submit cancels one order at a time: name it with --payout");
   process.exit(2);
@@ -96,6 +93,8 @@ if (!rpc) {
 }
 
 async function buildFiling({ committee, transaction, compact }) {
+  // Without the chain's own encoder: the one the server uses. The attestations are verified, sorted and exactly a quorum.
+  if (!filingBin) return compact ? compactFiling(JSON.stringify(transaction)) : JSON.stringify(transaction);
   const dir = await mkdtemp(path.join(tmpdir(), "fastpay-cancel-"));
   try {
     const [committeeFile, transactionFile, outputFile] = ["committee.json", "collected.json", "filing.json"].map((name) => path.join(dir, name));

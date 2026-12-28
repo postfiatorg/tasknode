@@ -9,7 +9,6 @@ import {
   TASK_REWARD_BADGE_LABEL,
   VISIBILITY,
   buildFastPayPointerMemo,
-  decodeAnyPointerMemo,
   decodeRewardNotice,
   encodeRewardNotice,
   encryptPrivateEnvelope,
@@ -25,7 +24,6 @@ import {
   OWNED_CERTIFICATE_DOMAIN_SCHEMA_V2,
   OWNED_CERTIFICATE_DOMAIN_SCHEMA_V3,
   OWNED_NATIVE_ASSET,
-  PFT_ATOMS_PER_PFT,
   assertDurableFastPayStore,
   extractPayoutChangeObjects,
   fastpayMinimumFeeAtoms,
@@ -49,6 +47,7 @@ import {
   verifyOwnedTransferV3Signature,
 } from "./fastpay-order.js";
 import { addChainObjectsToPool, recoveryWindowHeights, sameCommitteeHeights } from "./fastpay-pool-sync.js";
+import { leaseCoinOnChain, reopenPayoutWithoutBlock } from "./fastpay-payout-repair.js";
 import { cancellationFromOrderFate, cancelledOrderHistory, submissionAbandoned } from "./fastpay-stuck-orders.js";
 
 export * from "./fastpay-order.js";
@@ -214,6 +213,12 @@ export function createFastPayPayoutDriver({
   signatureAlgorithm = 0,
   serviceXWingPublicKey = null,
   submitFastPayOrder,
+  // Whether the chain itself has the payment: { inBlock, blockHeight }. A payout is confirmed by nothing less.
+  readPaymentInBlock = null,
+  readFilingDecision = null,
+  settleOrderOnChain = null,
+  blockWaitMs = 90_000,
+  blockPollMs = 2_000,
   queryFastPayOrder,
   verifyFastPayCertificate = null,
   verifyFastPayLockCancellation = null,
@@ -223,6 +228,8 @@ export function createFastPayPayoutDriver({
   fastpayDomain = null,
   fastpayRecoveryWindow = null,
   listPayoutObjects = null,
+  readCoinView = null,
+  coinWait = {},
   signOwnedTransferOrder = null,
   readOrderFate = null,
   env = process.env,
@@ -243,7 +250,8 @@ export function createFastPayPayoutDriver({
     if (res.ok === false || res.accepted === false || res.refused === true || res.rejected === true || res.error) {
       return { ok: false, reason: `refused:${safeText(res.error || res.reason || "refused", 120)}` };
     }
-    if (source === "query" && res.confirmed !== true) return { ok: false, reason: "not_confirmed" };
+    // A certificate that no block has yet is worth keeping; confirmFromChain decides whether it counts as paid.
+    if (source === "query" && res.confirmed !== true && res.certified !== true) return { ok: false, reason: "not_confirmed" };
     const answeredHash = safeText(res.orderHash || res.order_hash, 128).toLowerCase();
     if (source === "query" && !answeredHash) return { ok: false, reason: "query_without_order_hash" };
     if (answeredHash && answeredHash !== persisted.orderHash) return { ok: false, reason: "order_hash_mismatch" };
@@ -312,6 +320,7 @@ export function createFastPayPayoutDriver({
     return { kind: cancellation.kind, recoveredObject: { ...recovered, version: Number(recovered.version) } };
   }
 
+  const WAITING_FOR_BLOCK = "fastpay_waiting_for_block";
   const unverifiedError = (reason) => Object.assign(new Error(`fastpay_unverified_result:${reason}`), { submissionAttempted: true });
 
   function scheduleAsyncPin(rawEnvelopeBytes, cid, meta) {
@@ -370,6 +379,33 @@ export function createFastPayPayoutDriver({
     return store.savePayout(id, { ...persisted, lane: receipt.lane, status: "confirmed", receipt });
   }
 
+  // The validators took the payment. It counts once a block of the chain contains it, or a decision of the chain
+  // confirmed it. Until then the row stays open with its certificate, so that it can still be handed in or cancelled.
+  async function confirmFromChain(id, persisted, chainRes, verdict, { waitMs = 0, cancelledOk = false } = {}) {
+    const open = { ...persisted, status: "submit_unknown", lastError: WAITING_FOR_BLOCK, ...(chainRes?.certificate?.votes ? { certificate: chainRes.certificate } : {}) };
+    let blockHeight = Number(chainRes?.blockHeight || 0);
+    if (typeof readPaymentInBlock === "function") {
+      if (persisted.lastError !== WAITING_FOR_BLOCK || (open.certificate && !persisted.certificate)) await store.savePayout(id, open);
+      const deadline = Date.now() + waitMs;
+      for (;;) {
+        const seen = await Promise.resolve().then(() => readPaymentInBlock(open)).catch(() => null);
+        if (seen?.inBlock === true) { blockHeight = seen.blockHeight || blockHeight; break; }
+        if (await decidedPaid(open)) break;
+        if (Date.now() >= deadline) return { open };
+        await new Promise((resolve) => { setTimeout(resolve, blockPollMs); });
+      }
+    }
+    const receipt = buildConfirmedReceipt(persisted, { ...chainRes, blockHeight, certificateDigest: verdict.certificateDigest, certificateId: verdict.certificateId }, "fastpay");
+    const committed = await persistConfirmed(id, open, receipt, extractPayoutChangeObjects(chainRes, persisted), cancelledOk);
+    return { receipt, committed };
+  }
+  const decidedPaid = async (persisted) => typeof readFilingDecision === "function" && persisted.filings?.length
+    && await Promise.resolve().then(() => readFilingDecision(persisted)).catch(() => "") === "paid";
+  // A row from before this rule may say confirmed without a block. It is not repeated as paid until the chain shows it.
+  const standsOnChain = async (row) => row.receipt?.lane === "consensus_pft" || typeof readPaymentInBlock !== "function"
+    || (await readPaymentInBlock(row))?.inBlock === true || await decidedPaid(row) === true;
+  const waitingError = () => Object.assign(new Error(WAITING_FOR_BLOCK), { code: WAITING_FOR_BLOCK, submissionAttempted: true });
+
   async function executePayout({
     payoutId,
     taskId = "",
@@ -410,7 +446,10 @@ export function createFastPayPayoutDriver({
     if (existing?.status === "cancelled" && typeof readOrderFate !== "function") {
       throw Object.assign(new Error("fastpay_payout_cancelled"), { submissionAttempted: false });
     }
-    if (existing?.status === "confirmed") return replayReceipt(existing);
+    if (existing?.status === "confirmed") {
+      if (!await standsOnChain(existing).catch(() => false)) throw waitingError();
+      return replayReceipt(existing);
+    }
 
     let persisted = existing?.status === "cancelled" ? null : existing;
     let pinPromise = null;
@@ -502,18 +541,24 @@ export function createFastPayPayoutDriver({
 
         const probe = buildOrder({ objectId: "00".repeat(32), version: 0, nonce: 0 }, true);
         const leaseArgs = { payoutId: id, minAtoms: payAtoms + probe.minimum };
-        let leased = await store.leaseObject(leaseArgs);
+        const lease = () => leaseCoinOnChain({ store, leaseArgs, listPayoutObjects, readCoinView, ...coinWait });
+        // Reading the chain takes time, so the order's heights are then read again before anything is signed.
+        const heightsAgain = async () => Object.assign(recoveryBase, sameCommitteeHeights(
+          await fastpayRecoveryWindow({ chainId: domain.chain_id }), { committeeEpoch, committeeSize, committeeQuorum }));
+        let leased = await lease();
         // A caller that names extra inputs manages those objects itself, so the pool is not filled around them.
         const namesOwnInputs = Array.isArray(extraInputs) && extraInputs.length > 0;
         if (!leased && !namesOwnInputs && typeof listPayoutObjects === "function"
             && typeof store.seedObjects === "function") {
           await addChainObjectsToPool({ store, listPayoutObjects, payoutAccount: senderAccount });
-          // Reading the chain took time, so the order's heights are read again before anything is leased or signed.
-          Object.assign(recoveryBase, sameCommitteeHeights(
-            await fastpayRecoveryWindow({ chainId: domain.chain_id }), { committeeEpoch, committeeSize, committeeQuorum }));
+          await heightsAgain();
           // Another worker may have added the same objects first, so the pool is asked again whatever this one added.
-          leased = await store.leaseObject(leaseArgs);
+          leased = await lease();
         }
+        if (leased?.waited) await heightsAgain().catch(async (error) => {
+          await store.releaseObjectLease({ objectId: leased.objectId, objectVersion: leased.version, payoutId: id });
+          throw error;
+        });
         if (leased?.alreadyPersisted && leased.existingPayout) {
           persisted = leased.existingPayout;
         } else {
@@ -631,12 +676,8 @@ export function createFastPayPayoutDriver({
       const checked = await queryFastPayOrder(persisted.orderHash, queryOpts(persisted)).catch(() => null);
       const checkedVerdict = await verifyChainResult(checked, persisted, "query");
       if (checkedVerdict.ok) {
-        const receipt = buildConfirmedReceipt(
-          persisted,
-          { ...checked, certificateDigest: checkedVerdict.certificateDigest, certificateId: checkedVerdict.certificateId },
-          "fastpay"
-        );
-        await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(checked, persisted));
+        const { receipt, open } = await confirmFromChain(id, persisted, checked, checkedVerdict, { waitMs: blockWaitMs });
+        if (open) throw waitingError();
         if (awaitPin && pinPromise) await pinPromise;
         return { ...receipt, idempotentReplay: true, recoveredFromChain: true };
       }
@@ -678,12 +719,8 @@ export function createFastPayPayoutDriver({
       });
       const submitVerdict = await verifyChainResult(submitted, persisted, "submit");
       if (!submitVerdict.ok) throw unverifiedError(submitVerdict.reason);
-      const receipt = buildConfirmedReceipt(
-        persisted,
-        { ...submitted, certificateDigest: submitVerdict.certificateDigest, certificateId: submitVerdict.certificateId },
-        "fastpay"
-      );
-      await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(submitted, persisted));
+      const { receipt, open } = await confirmFromChain(id, persisted, submitted, submitVerdict, { waitMs: blockWaitMs });
+      if (open) { persisted = open; throw waitingError(); }
       if (awaitPin && pinPromise) await pinPromise;
       return { ...receipt, idempotentReplay: false };
     } catch (submitError) {
@@ -693,12 +730,9 @@ export function createFastPayPayoutDriver({
         : null;
       const statusVerdict = await verifyChainResult(statusCheck, persisted, "query");
       if (statusVerdict.ok) {
-        const receipt = buildConfirmedReceipt(
-          persisted,
-          { ...statusCheck, certificateDigest: statusVerdict.certificateDigest, certificateId: statusVerdict.certificateId },
-          "fastpay"
-        );
-        await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(statusCheck, persisted));
+        const { receipt, open } = await confirmFromChain(id, persisted, statusCheck, statusVerdict,
+          { waitMs: submitError?.code === WAITING_FOR_BLOCK ? 0 : blockWaitMs });
+        if (open) throw waitingError();
         if (awaitPin && pinPromise) await pinPromise;
         return { ...receipt, idempotentReplay: false, recoveredFromChain: true };
       }
@@ -786,6 +820,7 @@ export function createFastPayPayoutDriver({
     const persisted = byId || byHash;
     if (!persisted) return { ok: false, state: "not_found", receipt: null };
     if (persisted.status === "confirmed") {
+      if (!await standsOnChain(persisted)) return { ok: false, state: "confirmed_without_block", reason: WAITING_FOR_BLOCK, payout: persisted };
       return { ok: true, state: "confirmed", alreadyConfirmed: true, receipt: persisted.receipt || null };
     }
     if (persisted.status === "cancelled") {
@@ -802,9 +837,13 @@ export function createFastPayPayoutDriver({
     }
     const checked = await queryFastPayOrder(persisted.orderHash, queryOpts(persisted)).catch(() => null);
     const verdict = await verifyChainResult(checked, persisted, "query");
-    if (verdict.ok) {
-      const receipt = buildConfirmedReceipt(persisted, { ...checked, certificateDigest: verdict.certificateDigest, certificateId: verdict.certificateId }, "fastpay");
-      const committed = await persistConfirmed(persisted.payoutId, persisted, receipt, extractPayoutChangeObjects(checked, persisted), true);
+    // The chain drops its own note of a certificate with time. A decision's receipt plus the stored certificate prove as much.
+    const stored = !verdict.ok && persisted.certificate?.votes && await decidedPaid(persisted)
+      ? { ...persisted, certificate: persisted.certificate, certificateDigest: fastpayTransferCertificateDigestV3(persisted.certificate) } : null;
+    const storedVerdict = stored ? await verifyChainResult({ orderHash: persisted.orderHash, certificate: stored.certificate, certificateDigest: stored.certificateDigest }, persisted, "stored") : null;
+    if (verdict.ok || storedVerdict?.ok) {
+      const { receipt, committed, open } = await confirmFromChain(persisted.payoutId, persisted, verdict.ok ? checked : { certificate: stored.certificate }, verdict.ok ? verdict : storedVerdict, { cancelledOk: true });
+      if (open) return { ok: false, state: "waiting_for_block", reason: WAITING_FOR_BLOCK, payout: open };
       if (committed?.status === "cancelled") {
         return { ok: true, state: "cancelled", alreadyCancelled: true, cancellation: committed.cancellation || null, payout: committed };
       }
@@ -838,6 +877,45 @@ export function createFastPayPayoutDriver({
     return { ok: false, state: persisted.status || "submit_unknown", reason: verdict.reason, payout: persisted };
   }
 
+  // The receipt of a payout, only while the chain itself has the payment: for callers that close a task on it.
+  async function paidOnChain({ payoutId = "", orderHash = "" } = {}) {
+    const row = await store.getPayout(safeText(payoutId, 180));
+    if (row?.status !== "confirmed" || !row.receipt || row.orderHash !== safeText(orderHash, 128).toLowerCase()) return null;
+    return await standsOnChain(row) ? row.receipt : null;
+  }
+
+  // For whoever is about to write "paid" on another component's word. A failed lookup is an error, not a yes.
+  async function assertInBlock(orderHash) {
+    if (typeof readPaymentInBlock === "function" && (await readPaymentInBlock({ orderHash }))?.inBlock !== true) throw waitingError();
+  }
+
+  // For the one payout that was called paid and never was: after the chain has cancelled its order, and only then, the
+  // row may be paid again by executePayout, in the same row, so it can happen once.
+  async function reopenWithoutBlock({ payoutId = "" } = {}) {
+    const id = safeText(payoutId, 180), row = await store.getPayout(id);
+    if (row?.status !== "confirmed" || row.receipt?.lane === "consensus_pft" || typeof readOrderFate !== "function" || typeof readPaymentInBlock !== "function") return { reopened: false, reason: `row_is_${row?.status || "missing"}` };
+    if (await standsOnChain(row)) return { reopened: false, reason: "paid_on_chain" };
+    const cancelled = await cancellationFromOrderFate(readOrderFate, row);
+    if (!cancelled) return { reopened: false, reason: "order_not_cancelled_on_chain" };
+    return { reopened: await reopenPayoutWithoutBlock({ store, payoutId: id, orderHash: row.orderHash, recoveredObject: cancelled.recoveredObject }) };
+  }
+
+  // Asks the chain to end a stored order that did not get into a block, then lets reconcilePayout read the result. It
+  // pays nothing: a cancelled payout is issued again by the reward worker, in the same row, on the coin's next version.
+  async function settlePayout({ payoutId = "" } = {}) {
+    if (typeof settleOrderOnChain !== "function") return { state: "not_available" };
+    const id = safeText(payoutId, 180), persisted = await store.getPayout(id);
+    if (!persisted?.signedOrder) return { state: "not_found" };
+    if (!["order_persisted", "submit_unknown"].includes(persisted.status) && !(persisted.status === "submitting" && submissionAbandoned(persisted))) return { state: persisted.status };
+    const filings = [...(persisted.filings || [])];
+    const outcome = await settleOrderOnChain(persisted, async (txId) => {
+      filings.push(txId);
+      await store.savePayout(id, { ...persisted, status: "submit_unknown", filings: filings.slice(-8) });
+    });
+    if (["paid", "cancelled"].includes(outcome.state)) return { ...outcome, reconciled: (await reconcilePayout({ payoutId: id })).state };
+    return outcome;
+  }
+
   return {
     chainId,
     senderAccount,
@@ -860,6 +938,10 @@ export function createFastPayPayoutDriver({
       }),
     executePayout,
     reconcilePayout,
+    settlePayout,
+    paidOnChain,
+    assertInBlock,
+    reopenWithoutBlock,
     listPayoutObjects: typeof listPayoutObjects === "function" ? listPayoutObjects : null,
   };
 }
@@ -906,88 +988,5 @@ function buildConfirmedReceipt(persisted, chainRes = {}, lane = "fastpay") {
   };
 }
 
-export function normalizeUnifiedRewardHistoryRow(row = {}, { officialPayoutPubkeyHex = "", officialPayoutAccount = "" } = {}) {
-  const memos = Array.isArray(row.memos) ? row.memos : Array.isArray(row.tx?.Memos) ? row.tx.Memos : [];
-  let decodedPointer = null;
-  for (const memo of memos) {
-    const parsed = decodeAnyPointerMemo(memo);
-    if (parsed) {
-      decodedPointer = parsed;
-      break;
-    }
-  }
-
-  const isFastPay =
-    row.lane === "fastpay" ||
-    row.batch_kind === "fastpay" ||
-    row.transaction_kind === "owned_transfer_v3" ||
-    (!row.lane && Boolean(row.order_hash || row.orderHash));
-  const pointerVersion = row.pointerVersion || row.pointer_version || decodedPointer?.version || (isFastPay ? "v5" : "v4");
-  const orderHash = safeText(row.order_hash || row.orderHash, 128);
-  const txHash = safeText(row.tx_id || row.txHash || row.tx_hash || orderHash, 128);
-  const cid = safeText(row.cid || decodedPointer?.cid, 200);
-  const taskId = safeText(row.taskId || row.task_id || decodedPointer?.taskId, 180);
-
-  let badge = null;
-  if (row.rawEnvelopeBytes) {
-    badge = classifyRewardBadge({
-      rawEnvelopeBytes: row.rawEnvelopeBytes,
-      txSignerAccount: row.from || row.senderAccount || "",
-      officialPayoutPubkeyHex,
-      officialPayoutAccount,
-    });
-  } else if (isFastPay && decodedPointer?.kind === CONTENT_KIND.REWARD) {
-    badge = { badge: "Private message", verified: false };
-  }
-
-  const amountAtoms = row.amountAtoms ?? row.amount_atoms ?? row.amount ?? row.deliveredDrops ?? "0";
-
-  return {
-    id: isFastPay ? orderHash || txHash : txHash,
-    txHash,
-    orderHash: orderHash || null,
-    certificateDigest: safeText(row.certificate_digest || row.certificateDigest, 128) || null,
-    lane: isFastPay ? "fastpay" : row.lane || "legacy_pftl_v4",
-    pointerVersion,
-    taskId,
-    cid,
-    from: safeText(row.from || row.account || row.senderAccount, 120),
-    to: safeText(row.to || row.destination || row.recipientAccount, 120),
-    amountAtoms: String(amountAtoms),
-    amountPft: Number((Number(amountAtoms) / Number(PFT_ATOMS_PER_PFT)).toFixed(6)),
-    feeAtoms: String(row.fee ?? row.feeAtoms ?? row.feeDrops ?? "0"),
-    blockHeight: Number(row.block_height ?? row.blockHeight ?? row.ledgerIndex ?? 0),
-    timestamp: row.timestamp || row.closeTime || row.observedAt || null,
-    badge: badge?.badge || (decodedPointer?.kind === CONTENT_KIND.REWARD && pointerVersion === "v4" ? "Legacy task reward" : null),
-    badgeVerified: Boolean(badge?.verified),
-    pointer: decodedPointer,
-  };
-}
-
-export function readUnifiedRewardHistory({
-  fastpayRows = [],
-  legacyRows = [],
-  officialPayoutPubkeyHex = "",
-  officialPayoutAccount = "",
-} = {}) {
-  const seen = new Set();
-  const merged = [];
-  for (const raw of [...(Array.isArray(fastpayRows) ? fastpayRows : []), ...(Array.isArray(legacyRows) ? legacyRows : [])]) {
-    const normalized = normalizeUnifiedRewardHistoryRow(raw, {
-      officialPayoutPubkeyHex,
-      officialPayoutAccount,
-    });
-    const key = normalized.orderHash || normalized.txHash;
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
-    merged.push(normalized);
-  }
-  merged.sort((a, b) => {
-    const timeDiff = Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0);
-    if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
-    return (b.blockHeight || 0) - (a.blockHeight || 0);
-  });
-  return merged;
-}
-
+export { normalizeUnifiedRewardHistoryRow, readUnifiedRewardHistory } from "./fastpay-reward-history.js";
 export { decodeRewardNotice, PAYMENT_LANE };

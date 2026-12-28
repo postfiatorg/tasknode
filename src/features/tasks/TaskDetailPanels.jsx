@@ -225,6 +225,13 @@ export function submitClosedCopy(task = {}, verificationRequestStatus = null) {
       detail: "No evidence action is needed right now.",
     };
   }
+  if (status === "verification_response_submitted" && task.metadata?.rewardPayment === "waiting_for_block") {
+    return {
+      title: "Reward on its way",
+      body: "Your reward was sent and is waiting for its block on the chain. It counts as paid once a block contains it.",
+      detail: "If it does not get into a block, Task Node sends it again. It is never paid twice. You do not need to do anything.",
+    };
+  }
   if (status === "verification_response_submitted") {
     return {
       title: "Awaiting review",

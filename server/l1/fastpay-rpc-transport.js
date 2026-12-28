@@ -7,6 +7,7 @@ import {
   ML_DSA_87_SIGNATURE_BYTES,
   isHexString,
 } from "./message-protocol.js";
+import { paymentInBlock } from "./fastpay-in-block.js";
 import {
   createFastPayL1RpcClient,
   fetchFastPayCommitteeFromRpc,
@@ -476,7 +477,17 @@ function anchoredCertificateFromTx(txRes, orderHash, { lockId = "", statedDigest
 
 // Queries L1 RPC (`owned_certificate`, `owned_fence_status`, and `tx`) to resolve a persisted
 // FastPay `order_hash` (and optional `lock_id`) without double-paying.
-export async function queryL1FastPayOrderStatus({
+// "confirmed" means that a block contains the payment. Every place that marks a reward or an airdrop as paid asks here,
+// so the rule stands here: a certificate or a validator's own state alone is "certified", and nobody may call it paid.
+export async function queryL1FastPayOrderStatus({ rpc = null, env = process.env, fetchImpl = fetch, ...args } = {}) {
+  const client = typeof rpc === "function" ? rpc : createFastPayL1RpcClient(env, { fetchImpl });
+  const found = await lookUpFastPayOrder({ ...args, rpc: client, env, fetchImpl });
+  if (found?.confirmed !== true || found.source === "tx") return found;
+  const { inBlock, blockHeight } = await paymentInBlock(client, normalizeChainHash(args.orderHash));
+  return inBlock ? { ...found, blockHeight: blockHeight || found.blockHeight } : { ...found, confirmed: false, certified: true, reason: "waiting_for_block" };
+}
+
+async function lookUpFastPayOrder({
   orderHash = "",
   lockId = "",
   expectedDomain = null,
