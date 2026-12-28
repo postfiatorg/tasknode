@@ -33,7 +33,7 @@ export class FastPayQuorumError extends Error {
     this.quorum = details.quorum || 0;
     this.failures = details.failures || [];
     this.lockId = details.lockId || '';
-    this.neverLocked = details.neverLocked;
+    this.answers = details.answers;
   }
 }
 
@@ -701,13 +701,18 @@ function serializeFastPayCertificate(built, votes, operation) {
 const FIRST_BLOCK = /^FastPay input is waiting for its first certified block/;
 const NOT_LOCKED = [FIRST_BLOCK, /^FastPay v3 (transfer|unwrap) admission failed: /, /refused: input .+ is (locked by a different order|reserved by an acknowledged payment)/, /^could not route request$/];
 const LAST_ANSWERS_MS = 3_000;
+// Answers that change with the next block or status read. The same order is then asked for again: a validator that
+// already voted gives its vote once more, and no second order ever exists for the coin.
+const SOON = [FIRST_BLOCK, /^could not route request$/];
+const ASK_AGAIN_MS = 2_000, ASK_AGAIN_TIMES = 5;
+const NO_ANSWERS = { clearNo: false, askAgain: false };
 
 async function collectValidatorVotes({ call, method, signedOrderJson, validators, quorum, lockId, verifyVote }) {
   const votes = [];
   const failures = [];
   const seen = new Set();
   const memberIds = new Set(validators.map(v => v.validatorId));
-  let remaining = validators.length, clearNo = 0, allAnswered;
+  let remaining = validators.length, clearNo = 0, soon = 0, yes = 0, allAnswered;
   const everyAnswer = new Promise(resolve => { allAnswered = resolve; });
 
   return new Promise((resolve, reject) => {
@@ -718,7 +723,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
       const detail = failures.slice(0, 3).map(f => `${f.validator_id}: ${f.message}`).join('; ');
       reject(new FastPayQuorumError(
         `FastPay collected ${votes.length}/${quorum} validator votes${detail ? ` (${detail})` : ''}`,
-        { votes, quorum, failures, lockId, neverLocked: Promise.race([everyAnswer, new Promise(done => { setTimeout(done, LAST_ANSWERS_MS, false); })]) },
+        { votes, quorum, failures, lockId, answers: Promise.race([everyAnswer, new Promise(done => { setTimeout(done, LAST_ANSWERS_MS, NO_ANSWERS); })]) },
       ));
     };
     const maybeComplete = () => {
@@ -737,9 +742,11 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
       finishFailure();
       return;
     }
-    const answered = message => {
-      if (NOT_LOCKED.some(pattern => pattern.test(message))) clearNo += 1;
-      if (remaining === 0) allAnswered(clearNo === validators.length);
+    const answered = (ok, message) => {
+      if (ok) yes += 1;
+      else if (NOT_LOCKED.some(pattern => pattern.test(message))) clearNo += 1;
+      if (!ok && SOON.some(pattern => pattern.test(message))) soon += 1;
+      if (remaining === 0) allAnswered({ clearNo: clearNo === validators.length, askAgain: yes > 0 && yes + soon >= quorum });
     };
 
     for (const validator of validators) {
@@ -747,7 +754,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
         .then(() => call(method, { order_json: signedOrderJson, validator_id: validator.validatorId }))
         .then(resp => {
           remaining -= 1;
-          answered(resp?.ok ? '' : String(resp?.error?.message || ''));
+          answered(resp?.ok === true, String(resp?.error?.message || ''));
           if (settled) return;
           const sig = String(resp?.result?.signature_hex || '').trim().toLowerCase();
           const voterId = String(resp?.result?.validator_id || validator.validatorId).trim();
@@ -767,7 +774,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
         })
         .catch(error => {
           remaining -= 1;
-          answered(String(error?.message || ''));
+          answered(false, String(error?.message || ''));
           if (settled) return;
           failures.push({ validator_id: validator.validatorId, message: error?.message || String(error) });
           maybeComplete();
@@ -814,13 +821,15 @@ async function voteAndApply({ call, wasm, context, built, operation, kind, stora
   const saved = saveOrder({ operation, kind, signedOrder: built.signedOrder, inputs: built.inputs, storage });
   const unwrap = operation === 'unwrap';
   let votes;
-  try {
+  for (let again = 0; !votes; again += 1) try {
     ({ votes } = await collectValidatorVotes({
       call, method: unwrap ? 'owned_unwrap_sign_v3' : 'owned_sign_v3', verifyVote,
       signedOrderJson: built.signedOrderJson, validators: context.validators, quorum: context.quorum, lockId,
     }));
   } catch (error) {
-    if (error instanceof FastPayQuorumError && await error.neverLocked) {
+    const answers = await error.answers ?? NO_ANSWERS;
+    if (answers.askAgain && again < ASK_AGAIN_TIMES) { await new Promise(resolve => { setTimeout(resolve, ASK_AGAIN_MS); }); continue; }
+    if (error instanceof FastPayQuorumError && answers.clearNo && !again) {
       dropOrder(saved, storage);
       const reason = error.failures[0]?.message || 'no answer';
       error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))

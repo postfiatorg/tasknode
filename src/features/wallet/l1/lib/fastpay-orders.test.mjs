@@ -75,6 +75,20 @@ test('a payment that every validator refused before locking sets nothing aside; 
   assert.equal((await kept({ votes: 1, refusal: () => early }))[0], 1, 'one validator voted');
 });
 
+test('some validators vote and others still wait for the block: the same order is asked for again and gets through', async () => {
+  const w = wire({ votes: 6 }), call = w.args.call; let round = 0;
+  w.args.call = async (method, params) => {
+    const answer = await call(method, params);
+    if (method !== 'owned_sign_v3') return answer;
+    const i = Number(params.validator_id.slice(1)); if (i === 5) round += 1;
+    return round < 1 || (round === 1 && i === 5) ? (i < 2 ? answer : { ok: false, error: { message: 'FastPay input is waiting for its first certified block' } }) : answer;
+  };
+  const result = await send(w.args), sent = w.asked.filter(row => row.method === 'owned_sign_v3');
+  assert.equal(result.votes.length, 5);
+  assert.equal(sent.length, 12);
+  assert.equal(new Set(sent.map(row => row.params.order_json)).size, 1, 'never a second order for the coin');
+});
+
 test('coins of a saved order are neither offered nor counted, the next version is free again', async () => {
   const w = wire({ votes: 2 });
   await assert.rejects(send(w.args));
