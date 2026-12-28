@@ -394,6 +394,8 @@ export async function reconcileRewardPayments(
             verifyFastPayCertificate: activeVerifyCert,
             verifyFastPayLockCancellation,
           });
+          // Asked again right before anything is written, whoever answered above.
+          if (evidence.paid) await fastpayDriver?.assertInBlock?.(orderHash);
         } catch (notConfirmed) {
           // Not paid as far as the certificate goes. The payout driver knows one more definite ending: the chain
           // cancelled the order. Anything else stays held.

@@ -154,6 +154,7 @@ export async function reconcileDailyAirdropViaFastPay({
   status,
   env = process.env,
   queryFastPayOrder = null,
+  assertInBlock = null,
   verifyFastPayCertificate = verifyOptionDFastPayCertificate,
   markIssuanceSubmitted,
   updateReconciliationJson,
@@ -187,7 +188,9 @@ export async function reconcileDailyAirdropViaFastPay({
         blockHeight: Number(chainRes.blockHeight || chainRes.block_height || 0),
       }))
       .catch(() => false);
-    const verified = verdict === true || verdict?.ok === true;
+    // The block is asked for again before the airdrop is marked as paid.
+    const inBlock = typeof assertInBlock !== "function" || await Promise.resolve().then(() => assertInBlock(orderHash)).then(() => true, () => false);
+    const verified = inBlock && (verdict === true || verdict?.ok === true);
     const finalDigest = safeText(verdict?.certificateDigest || certDigest, 128).toLowerCase();
     if (verified && isLowerHexOfLength(finalDigest, 96)) {
       const updated = await markIssuanceSubmitted({

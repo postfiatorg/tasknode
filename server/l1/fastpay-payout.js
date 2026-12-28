@@ -875,6 +875,11 @@ export function createFastPayPayoutDriver({
     return await standsOnChain(row) ? row.receipt : null;
   }
 
+  // For whoever is about to write "paid" on another component's word. A failed lookup is an error, not a yes.
+  async function assertInBlock(orderHash) {
+    if (typeof readPaymentInBlock === "function" && (await readPaymentInBlock({ orderHash }))?.inBlock !== true) throw waitingError();
+  }
+
   // Asks the chain to end a stored order that did not get into a block, then lets reconcilePayout read the result. It
   // pays nothing: a cancelled payout is issued again by the reward worker, in the same row, on the coin's next version.
   async function settlePayout({ payoutId = "" } = {}) {
@@ -915,6 +920,7 @@ export function createFastPayPayoutDriver({
     reconcilePayout,
     settlePayout,
     paidOnChain,
+    assertInBlock,
     listPayoutObjects: typeof listPayoutObjects === "function" ? listPayoutObjects : null,
   };
 }

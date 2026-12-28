@@ -438,6 +438,7 @@ export async function reconcileDailyAirdropViaFastPayDriver({
     status,
     env,
     queryFastPayOrder: wrappedQueryFn,
+    assertInBlock: activeDriver?.assertInBlock || null,
     ...(effectiveVerifyFn ? { verifyFastPayCertificate: effectiveVerifyFn } : {}),
     markIssuanceSubmitted,
     updateReconciliationJson,

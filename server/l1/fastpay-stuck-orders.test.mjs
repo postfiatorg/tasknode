@@ -885,6 +885,8 @@ test("PO-1: no way to paid on a certificate alone: status lookup, task reconcili
     applyFastPayUpdate: async ({ evidence }) => { written.push(evidence.paid); return true; }, touchReconciliationTimestamp: async () => {}, ...extra });
   let out = await reconcile(); assert.notEqual(out.outcomes[0].state, "paid_reconciled"); assert.deepEqual(written, []); assert.equal((await store.getPayout("task-po1")).status, "submit_unknown");
   broken = true; out = await reconcile(); assert.notEqual(out.outcomes[0].state, "paid_reconciled", "a failed lookup is not a yes"); assert.deepEqual(written, []); broken = false;
+  // Even with a status answer that claims more than it knows.
+  out = await reconcile({ queryFastPayOrder: async () => ({ confirmed: true, orderHash, certificateDigest: digest }) }); assert.notEqual(out.outcomes[0].state, "paid_reconciled"); assert.deepEqual(written, []);
   let marked = 0; const airdrop = () => reconcileDailyAirdropViaFastPay({ row: { id: "a", signed_tx_hash: orderHash }, queryFastPayOrder: ask, verifyFastPayCertificate: async () => ({ ok: true, certificateDigest: digest }), markIssuanceSubmitted: async () => { marked++; }, normalizeIssuance: (value) => value });
   assert.equal((await airdrop()).found, false); assert.equal(marked, 0);
   // A row written by the old rule: confirmed, no block. Nobody repeats it as paid.
