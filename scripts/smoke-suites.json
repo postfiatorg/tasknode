@@ -217,6 +217,7 @@
     "scripts/hive-governance-vast.test.mjs"
   ],
   "db": [
+    "scripts/l1-fastpay-payout-audit.test.mjs",
     "scripts/solana-withdrawal-postgres-smoke.mjs",
     "scripts/reinstatement-smoke.mjs",
     "scripts/airdrop-spam-smoke.mjs",

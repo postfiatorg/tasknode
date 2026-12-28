@@ -1,0 +1,36 @@
+// The read-only audit of FastPay payouts on real Postgres (TEST_DATABASE_URL, a scratch database) with a stand-in chain.
+import assert from "node:assert/strict";
+import test from "node:test";
+import pg from "pg";
+import { STORED_ORDER_STATES } from "../server/l1/fastpay-stuck-orders.js";
+import { auditPayouts, plan } from "./l1-fastpay-payout-audit.mjs";
+
+const { EXPIRED_UNANCHORED, CANCELLED, OPEN, INPUT_GONE } = STORED_ORDER_STATES;
+test("the plan never pays where another payment may exist, and never before the chain has decided", () => {
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, []), /^1\. have the order cancelled/);
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [{ where: "old chain", validated: true }]), /^STOP.+Do not pay/);
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [{ where: "old chain", validated: false }, { where: "task", payment: false }]), /^1\./);
+  assert.match(plan("confirmed", { state: EXPIRED_UNANCHORED }, [{ where: "task", payment: false }]), /pay once by hand/);
+  assert.match(plan("confirmed", { state: CANCELLED }, []), /pay once by hand/);
+  assert.match(plan("submit_unknown", { state: OPEN }, []), /^wait/);
+  assert.match(plan("submit_unknown", { state: INPUT_GONE }, []), /^STOP/);
+});
+
+test("finds what no block has, and the payment on the old chain", { skip: !process.env.TEST_DATABASE_URL && "needs TEST_DATABASE_URL" }, async () => {
+  const db = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await db.connect();
+  try {
+    await db.query("BEGIN");
+    const h = (n) => n.repeat(96), record = JSON.stringify({ amountAtoms: "3500000", recipientAccount: "pfR", senderAccount: "pfS", signedOrder: { owner_pubkey_hex: "aa" } });
+    const add = (id, status, hash) => db.query("INSERT INTO l1_fastpay_payouts (payout_id, task_id, lane, status, object_id, object_version, order_hash, lock_id, cid, raw_envelope_hex, record_json) VALUES ($1, $1, 'fastpay', $2, $3, 1, $4, $5, 'c', 'ee', $6)", [id, status, `obj-${id}`, hash, hash, record]);
+    await add("audit-paid", "confirmed", h("1")); await add("audit-false", "confirmed", h("2")); await add("audit-open", "submit_unknown", h("3")); await add("audit-old", "submit_unknown", h("4"));
+    await db.query("INSERT INTO pftl_transactions (tx_hash, validated, account, destination, transaction_result, tx_json) VALUES ('AUDITOLD', true, 'rS', 'rR', 'tesSUCCESS', '{\"Amount\":\"3500000\"}')");
+    await db.query("INSERT INTO pftl_pointer_memos (tx_hash, memo_index, pointer_kind, task_id, memo_data_hex) VALUES ('AUDITOLD', 0, 'REWARD', 'audit-old', '00')");
+    const asked = [], rpc = async (method, params) => { asked.push(method); if (method === "tx") { if (params.tx_id === h("1")) return { confirmed: true, block_height: 5 }; throw new Error("rpc_tx_not_found"); }
+      if (method === "status") return { block_height: 100 }; if (method === "account_tx") return { rows: [{ from: "pfS", to: "pfR", tx_id: h("1") }, { from: "pfS", to: "pfR", tx_id: h("9") }] }; throw new Error(`asked ${method}`); };
+    const report = await auditPayouts({ db, rpc, listPayoutObjects: async () => [], payouts: ["audit-paid", "audit-false", "audit-open", "audit-old"] }), of = (id) => report.find((row) => row.payout === id);
+    assert.equal(of("audit-paid").on_chain, true); assert.equal(of("audit-false").on_chain, false); assert.equal(of("audit-false").status, "confirmed");
+    assert.equal(of("audit-old").other_payments[0].where, "old chain"); assert.match(of("audit-old").plan, /^STOP/);
+    assert.deepEqual(of("audit-open").unknown_payments_to_receiver, [h("9")]);
+    assert.ok(asked.every((name) => ["tx", "status", "account_tx", "receipts", "owned_objects"].includes(name)), "never a vote or a cancel");
+  } finally { await db.query("ROLLBACK"); await db.end(); }
+});

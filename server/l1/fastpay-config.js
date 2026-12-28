@@ -805,6 +805,11 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
       }
     : null);
 
+  // A filing is answered with its block, on a chain with a block a minute long after the usual limit. Without the answer
+  // the receipt that proves a decided payment would be unknown.
+  let patient = null;
+  const patientRpc = () => (overrides.rpc ? rpc : (patient ||= createFastPayL1RpcClient(env, { ...(overrides.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}), timeoutMs: 120_000 }) || rpc));
+
   const driver = createFastPayPayoutDriver({
     chainId,
     store,
@@ -830,7 +835,7 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
     readPaymentInBlock: overrides.readPaymentInBlock || (rpc ? (persisted) => paymentInBlock(rpc, persisted.orderHash) : null),
     readFilingDecision: overrides.readFilingDecision || (rpc ? (persisted) => decidedByFiling(rpc, persisted.filings) : null),
     settleOrderOnChain: overrides.settleOrderOnChain || (rpc && listPayoutObjects
-      ? (persisted, noteFiling) => settleStoredOrder({ rpc, persisted, listPayoutObjects, noteFiling })
+      ? (persisted, noteFiling) => settleStoredOrder({ rpc: patientRpc(), persisted, listPayoutObjects, noteFiling })
       : null),
     blockWaitMs: overrides.blockWaitMs ?? Math.min(Math.max(Number(env?.TASKNODE_FASTPAY_BLOCK_WAIT_MS ?? 90_000) || 0, 0), 300_000),
     env,
