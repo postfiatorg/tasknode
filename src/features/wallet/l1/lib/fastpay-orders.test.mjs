@@ -16,7 +16,7 @@ const domain = { schema: 'postfiat-owned-certificate-domain-v3', chain_id: CHAIN
 const validators = Array.from({ length: 6 }, (_, i) => ({ validator_id: `v${i}`, public_key_hex: '' }));
 const coins = [{ id: '12'.repeat(48), version: 3, value: '9000000', asset: 'PFT' }, { id: '34'.repeat(48), version: 1, value: '5000000', asset: 'PFT' }];
 
-function wire({ votes = 6, height = 150, later = height, applyFails = false } = {}) {
+function wire({ votes = 6, refusal = () => 'away', height = 150, later = height, applyFails = false } = {}) {
   const storage = memoryStorage(), asked = [];
   let reads = 0;
   const call = async (method, params) => {
@@ -25,7 +25,7 @@ function wire({ votes = 6, height = 150, later = height, applyFails = false } = 
     if (method === 'fastpay_recovery_committee') return ok({ active: true, committee_epoch: 1, validators });
     if (method === 'fastpay_fee_quote') return ok({ minimum_fee: 0 });
     if (method.endsWith('_sign_v3')) return Number(params.validator_id.slice(1)) < votes
-      ? ok({ validator_id: params.validator_id, signature_hex: 'ab'.repeat(4627) }) : { ok: false, error: { message: 'away' } };
+      ? ok({ validator_id: params.validator_id, signature_hex: 'ab'.repeat(4627) }) : { ok: false, error: { message: refusal(Number(params.validator_id.slice(1))) } };
     if (method.endsWith('_apply_v3')) { if (applyFails) throw new Error('L1 RPC timed out'); return ok({ applied: true }); }
     throw new Error(`unexpected ${method}`);
   };
@@ -63,6 +63,17 @@ for (const [name, action] of Object.entries(actions)) {
     assert.equal(savedOrders(owner, w.storage)[0].certificate.votes.length, 5);
   });
 }
+
+test('a payment that every validator refused before locking sets nothing aside; one unclear answer keeps the order', async () => {
+  const early = 'FastPay input is waiting for its first certified block', kept = async options => {
+    const w = wire(options), error = await send(w.args).then(() => null, e => e);
+    return [savedOrders(owner, w.storage).length, error.message];
+  };
+  assert.deepEqual(await kept({ votes: 0, refusal: i => (i === 5 ? 'could not route request' : early) }), [0, 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.']);
+  assert.match((await kept({ votes: 0, refusal: () => 'FastPay v3 transfer admission failed: NotOwner' }))[1], /did not accept the payment .+NotOwner.+Nothing was sent/);
+  assert.equal((await kept({ votes: 0, refusal: i => (i === 5 ? 'could not connect to RPC server' : early) }))[0], 1);
+  assert.equal((await kept({ votes: 1, refusal: () => early }))[0], 1, 'one validator voted');
+});
 
 test('coins of a saved order are neither offered nor counted, the next version is free again', async () => {
   const w = wire({ votes: 2 });

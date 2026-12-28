@@ -63,6 +63,8 @@ export function savedOrders(owner, storage) {
 }
 
 function forget(record, storage) { storage.removeItem(prefix(ownerOf(record)) + lockOf(record)); }
+// Only for an order that every validator refused before it locked anything.
+export function dropOrder(record, storage = browserStorage()) { forget(record, storage); }
 
 // Coins of saved orders are neither offered nor counted. `held` is what the wallet still lists of them.
 export function splitHeldCoins(owner, objects, storage) {

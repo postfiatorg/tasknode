@@ -2,7 +2,7 @@
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
-import { noteOrder, saveOrder } from './fastpay-orders.js';
+import { dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
 import {
   FASTPAY_DEFAULT_QUORUM, FASTPAY_MAX_COMMITTEE_SIZE, FASTPAY_MAX_INPUTS,
@@ -33,6 +33,7 @@ export class FastPayQuorumError extends Error {
     this.quorum = details.quorum || 0;
     this.failures = details.failures || [];
     this.lockId = details.lockId || '';
+    this.neverLocked = details.neverLocked;
   }
 }
 
@@ -696,12 +697,18 @@ function serializeFastPayCertificate(built, votes, operation) {
   return { certificate, certJson };
 }
 
+// A validator locks the coin as its very last step. After one of these answers it holds no lock for this order.
+const FIRST_BLOCK = /^FastPay input is waiting for its first certified block/;
+const NOT_LOCKED = [FIRST_BLOCK, /^FastPay v3 (transfer|unwrap) admission failed: /, /refused: input .+ is (locked by a different order|reserved by an acknowledged payment)/, /^could not route request$/];
+const LAST_ANSWERS_MS = 3_000;
+
 async function collectValidatorVotes({ call, method, signedOrderJson, validators, quorum, lockId, verifyVote }) {
   const votes = [];
   const failures = [];
   const seen = new Set();
   const memberIds = new Set(validators.map(v => v.validatorId));
-  let remaining = validators.length;
+  let remaining = validators.length, clearNo = 0, allAnswered;
+  const everyAnswer = new Promise(resolve => { allAnswered = resolve; });
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -711,7 +718,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
       const detail = failures.slice(0, 3).map(f => `${f.validator_id}: ${f.message}`).join('; ');
       reject(new FastPayQuorumError(
         `FastPay collected ${votes.length}/${quorum} validator votes${detail ? ` (${detail})` : ''}`,
-        { votes, quorum, failures, lockId },
+        { votes, quorum, failures, lockId, neverLocked: Promise.race([everyAnswer, new Promise(done => { setTimeout(done, LAST_ANSWERS_MS, false); })]) },
       ));
     };
     const maybeComplete = () => {
@@ -730,12 +737,17 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
       finishFailure();
       return;
     }
+    const answered = message => {
+      if (NOT_LOCKED.some(pattern => pattern.test(message))) clearNo += 1;
+      if (remaining === 0) allAnswered(clearNo === validators.length);
+    };
 
     for (const validator of validators) {
       Promise.resolve()
         .then(() => call(method, { order_json: signedOrderJson, validator_id: validator.validatorId }))
         .then(resp => {
           remaining -= 1;
+          answered(resp?.ok ? '' : String(resp?.error?.message || ''));
           if (settled) return;
           const sig = String(resp?.result?.signature_hex || '').trim().toLowerCase();
           const voterId = String(resp?.result?.validator_id || validator.validatorId).trim();
@@ -755,6 +767,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
         })
         .catch(error => {
           remaining -= 1;
+          answered(String(error?.message || ''));
           if (settled) return;
           failures.push({ validator_id: validator.validatorId, message: error?.message || String(error) });
           maybeComplete();
@@ -807,7 +820,15 @@ async function voteAndApply({ call, wasm, context, built, operation, kind, stora
       signedOrderJson: built.signedOrderJson, validators: context.validators, quorum: context.quorum, lockId,
     }));
   } catch (error) {
-    if (error instanceof FastPayQuorumError) error.message = `The payment did not go through (${error.votes.length}/${error.quorum} validator votes). No PFT was paid. The PFT set aside for it comes back by itself around block ${built.order.recovery.recovery_closes_at_height}; you do not need to do anything.`;
+    if (error instanceof FastPayQuorumError && await error.neverLocked) {
+      dropOrder(saved, storage);
+      const reason = error.failures[0]?.message || 'no answer';
+      error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))
+        ? 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.'
+        : `The validators did not accept the payment (${reason}). Nothing was sent.`;
+    } else if (error instanceof FastPayQuorumError) {
+      error.message = `The payment did not go through (${error.votes.length}/${error.quorum} validator votes). No PFT was paid. The PFT set aside for it comes back by itself around block ${built.order.recovery.recovery_closes_at_height}; you do not need to do anything.`;
+    }
     throw error;
   }
   const { certificate, certJson } = serializeFastPayCertificate(built, votes, kind);
