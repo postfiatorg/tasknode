@@ -69,7 +69,7 @@ test('a payment that every validator refused before locking sets nothing aside; 
     const w = wire(options), error = await send(w.args).then(() => null, e => e);
     return [savedOrders(owner, w.storage).length, error.message];
   };
-  assert.deepEqual(await kept({ votes: 0, refusal: i => (i === 5 ? 'could not route request' : early) }), [0, 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.']);
+  assert.deepEqual(await kept({ votes: 0, refusal: i => (i === 5 ? 'could not route request' : i === 4 ? 'authenticated mutation rate limit exceeded' : early) }), [0, 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.']);
   assert.match((await kept({ votes: 0, refusal: () => 'FastPay v3 transfer admission failed: NotOwner' }))[1], /did not accept the payment .+NotOwner.+Nothing was sent/);
   assert.equal((await kept({ votes: 0, refusal: i => (i === 5 ? 'could not connect to RPC server' : early) }))[0], 1);
   assert.equal((await kept({ votes: 1, refusal: () => early }))[0], 1, 'one validator voted');

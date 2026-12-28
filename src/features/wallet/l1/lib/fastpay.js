@@ -697,14 +697,15 @@ function serializeFastPayCertificate(built, votes, operation) {
   return { certificate, certJson };
 }
 
-// A validator locks the coin as its very last step. After one of these answers it holds no lock for this order.
+// A validator locks the coin as its very last step. After one of these answers it holds no lock for this order; the
+// last two come from the entrance, before anything reaches a validator.
 const FIRST_BLOCK = /^FastPay input is waiting for its first certified block/;
-const NOT_LOCKED = [FIRST_BLOCK, /^FastPay v3 (transfer|unwrap) admission failed: /, /refused: input .+ is (locked by a different order|reserved by an acknowledged payment)/, /^could not route request$/];
+const NOT_LOCKED = [FIRST_BLOCK, /^FastPay v3 (transfer|unwrap) admission failed: /, /refused: input .+ is (locked by a different order|reserved by an acknowledged payment)/, /^could not route request$/, /^authenticated mutation rate limit exceeded$/];
 const LAST_ANSWERS_MS = 3_000;
 // Answers that change with the next block or status read. The same order is then asked for again: a validator that
 // already voted gives its vote once more, and no second order ever exists for the coin.
 const SOON = [FIRST_BLOCK, /^could not route request$/];
-const ASK_AGAIN_MS = 2_000, ASK_AGAIN_TIMES = 5;
+const ASK_AGAIN_MS = 2_000, ASK_AGAIN_TIMES = 3;
 const NO_ANSWERS = { clearNo: false, askAgain: false };
 
 async function collectValidatorVotes({ call, method, signedOrderJson, validators, quorum, lockId, verifyVote }) {
