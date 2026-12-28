@@ -652,6 +652,24 @@ async function readPrompt() {
   return fs.readFile(path.join(repoRoot, "prompts/non_production/deathmarch_local/deathmarch_summary_v1.md"), "utf8");
 }
 
+// DEATHMARCH_TITLE_ONLY_HANDLES: "handle,handle2". Members whose work is private.
+// Their posts carry the action, the task title and a reward amount. Nothing they
+// wrote or submitted is quoted, and nothing is sent to a model.
+function titleOnlyMember(event = {}, env = process.env) {
+  const handle = safeText(event.member?.handle, 80).toLowerCase();
+  const plain = (name) => name.trim().toLowerCase().split("@").join("");
+  return Boolean(handle) && safeText(env.DEATHMARCH_TITLE_ONLY_HANDLES, 4000).split(",").map(plain).includes(handle);
+}
+
+function titleOnlyMessage(event = {}) {
+  const fields = publicPayloadFields(event);
+  const amount = isRewardAction(event.actionKind) ? Number(fields.reward_pft) : 0;
+  return formatDeathmarchDiscordMessage({
+    summary: amount > 0 ? `Reward: ${amount} PFT.` : "",
+    event: { member_handle: event.member.handle, tx_hash: event.txHash, task_id: event.taskId, action_kind: event.actionKind, title: fields.title },
+  });
+}
+
 export async function callDeepSeekSummary({
   event,
   anonymity,
@@ -852,8 +870,12 @@ export async function processDeathmarchEvents({
   }
   for (const event of candidates) {
     try {
-      const classification = await classifyEventAnonymity({ event, env, fetchImpl });
-      const summary = await callDeepSeekSummary({ event, anonymity, classification, env, fetchImpl });
+      let summary;
+      if (titleOnlyMember(event, env)) summary = titleOnlyMessage(event);
+      else {
+        const classification = await classifyEventAnonymity({ event, env, fetchImpl });
+        summary = await callDeepSeekSummary({ event, anonymity, classification, env, fetchImpl });
+      }
       if (dryRun) {
         stdout(summary);
         results.push({ ok: true, dryRun: true, eventKey: event.eventKey, member: event.member?.handle || "", summary });

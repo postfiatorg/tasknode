@@ -40,6 +40,10 @@ export DEATHMARCH_TEAM_FANOUT=false             # single-wallet mode
 export DEATHMARCH_MEMBERS="alphadev=rWallet1,betadev=rWallet2"   # explicit list, bypasses the database lookup
 ```
 
+`DEATHMARCH_TITLE_ONLY_HANDLES="alphadev"` is for members whose work is private.
+Their posts carry only the action, the task title and a reward amount. Their
+text and evidence are neither quoted nor sent to a model.
+
 Before enabling fan-out on an existing deployment run `--mark-existing` once so
 the members' historical events are recorded as seen instead of being posted as
 a backlog.
@@ -125,7 +129,9 @@ wallet history.
 Local pollers that read Fly `task_events` should use `DEATHMARCH_DATABASE_URL`
 pointed at a reachable local Fly MPG proxy, rather than inheriting a Fly-private
 `DATABASE_URL` hostname. Set `DEATHMARCH_DATABASE_EVENTS_ENABLED=false` to force
-wallet-only mode.
+wallet-only mode, or `DEATHMARCH_WALLET_EVENTS_ENABLED=false` to force
+database-only mode. The supervised service runs database-only: every task event
+is in `task_events`, and one unreachable history server would stop all posts.
 
 1. `fetchHistoricalAccountTransactions` polls PFTL account history for `DEATHMARCH_WALLET`, defaulting to `rPo8GkCA9YMKzuJGTHbj11kdVfPqSJHxNx`.
 2. `extractPftPointerEvents` extracts `pf.ptr/v4` memo pointers from account transactions.
@@ -195,6 +201,20 @@ Repository units:
 ops/systemd/tasknode-mpg-proxy.service
 ops/systemd/tasknode-deathmarch.service
 ```
+
+The units run from a checkout at `~/repos/tasknode-deathmarch` with `npm ci`
+done. The Discord bot token is read from the Fly app like the other secrets. Set
+the channel, and `PATH` if Node is not in a system folder, in a drop-in:
+
+```ini
+# ~/.config/systemd/user/tasknode-deathmarch.service.d/local.conf
+[Service]
+Environment=DEATHMARCH_DISCORD_CHANNEL_ID=...
+Environment=DEATHMARCH_STATE_PATH=%h/.local/state/tasknode-deathmarch/state.json
+```
+
+The service lives on one host. If that host is reinstalled, nothing posts until
+the units are installed again.
 
 Install or refresh them with symlinks in `~/.config/systemd/user/`, then run:
 

@@ -3,7 +3,7 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd -- "$script_dir/.." && pwd)"
-fly_bin="${FLY_BIN:-/home/pfrpc/.fly/bin/fly}"
+fly_bin="${FLY_BIN:-$(command -v fly || command -v flyctl)}"
 app_name="${DEATHMARCH_FLY_APP:-tasknodeofficial-dev}"
 local_port="${DEATHMARCH_MPG_LOCAL_PORT:-16433}"
 
@@ -26,22 +26,23 @@ fi
 # Inference uses Vercel first and Ambient as backup. Credentials stay in memory.
 # The Fly app's secrets are the source of truth: a stale key in the local .env
 # file silently downgraded every post to the deterministic fallback (401s).
-for inference_key_name in VERCEL_AI_GATEWAY_API_KEY AMBIENT_API_KEY; do
-  inference_key_value="$($fly_bin ssh console --quiet --app "$app_name" --command "printenv $inference_key_name" 2>/dev/null | awk 'NF { value = $0 } END { print value }' || true)"
-  if [[ -n "$inference_key_value" && "$inference_key_value" != *$'\n'* ]]; then
-    export "$inference_key_name=$inference_key_value"
-  elif [[ -z "${!inference_key_name:-}" ]]; then
-    echo "deathmarch_supervisor_warning:${inference_key_name}_unavailable" >&2
+# The Discord bot token comes from the same place, so no secret is on disk.
+for secret_name in VERCEL_AI_GATEWAY_API_KEY AMBIENT_API_KEY DISCORD_BOT_TOKEN; do
+  secret_value="$($fly_bin ssh console --quiet --app "$app_name" --command "printenv $secret_name" 2>/dev/null | awk 'NF { value = $0 } END { print value }' || true)"
+  if [[ -n "$secret_value" && "$secret_value" != *$'\n'* ]]; then
+    export "$secret_name=$secret_value"
+  elif [[ -z "${!secret_name:-}" ]]; then
+    echo "deathmarch_supervisor_warning:${secret_name}_unavailable" >&2
   fi
 done
-unset inference_key_value
+unset secret_value
 if [[ -z "${VERCEL_AI_GATEWAY_API_KEY:-${AI_GATEWAY_API_KEY:-${AMBIENT_API_KEY:-}}}" ]]; then
   echo "deathmarch_supervisor_warning:inference_not_configured_using_safe_fallback" >&2
 fi
 
 export DEATHMARCH_DATABASE_URL="$(
   REMOTE_DATABASE_URL="$remote_database_url" LOCAL_DATABASE_PORT="$local_port" \
-    /usr/bin/node -e '
+    node -e '
       const url = new URL(process.env.REMOTE_DATABASE_URL);
       url.hostname = "127.0.0.1";
       url.port = process.env.LOCAL_DATABASE_PORT;
@@ -57,4 +58,8 @@ export DEATHMARCH_WALLET_HANDLE="${DEATHMARCH_WALLET_HANDLE:-goodalexander}"
 export DEATHMARCH_DATABASE_CONNECTION_TIMEOUT_MS="${DEATHMARCH_DATABASE_CONNECTION_TIMEOUT_MS:-15000}"
 export DEATHMARCH_DATABASE_QUERY_TIMEOUT_MS="${DEATHMARCH_DATABASE_QUERY_TIMEOUT_MS:-30000}"
 
-exec /usr/bin/npm run deathmarch -- "$@"
+# Every task event is written to the database. Reading each wallet's chain history
+# as well lets one unreachable history server stop all posts, so it is off here.
+export DEATHMARCH_WALLET_EVENTS_ENABLED="${DEATHMARCH_WALLET_EVENTS_ENABLED:-false}"
+
+exec node scripts/deathmarch.mjs "$@"
