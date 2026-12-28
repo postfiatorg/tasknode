@@ -73,6 +73,7 @@ paths = [
   "scripts/profile-daily-airdrop-feedback-smoke.mjs",
   "scripts/profile-daily-airdrop-issuance-smoke.mjs",
   "scripts/profile-daily-airdrop-issue.mjs",
+  "scripts/airdrop-l1-tasks-postgres-smoke.mjs",
   "scripts/profile-daily-airdrop-packet-smoke.mjs",
   "scripts/profile-daily-airdrop-reconcile-smoke.mjs",
   "scripts/profile-daily-airdrop-reconcile.mjs",

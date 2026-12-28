@@ -5,6 +5,7 @@ import {
   canonicalRewardedTaskProjectionSql,
   nonFixtureTaskProjectionSql,
 } from "./task-projection-integrity.js";
+import { getLinkedL1Wallet } from "./account-wallets.js";
 import { dailyAirdropFeedbackNotice } from "../profile-daily-airdrop-feedback-notice.js";
 
 function safeText(value = "", max = 4000) {
@@ -211,13 +212,17 @@ export async function resolveDailyAirdropRecipientWallet({
   };
 }
 
-export async function resolveDailyAirdropWalletCloud({ accountId } = {}) {
+// `wallets` are the wallets whose rewarded work counts: the legacy ones and the linked Post Fiat L1 one.
+// `legacyWallets` are the only ones a legacy payment may go to. `l1Address` receives the payment on the L1.
+export async function resolveDailyAirdropWalletCloud({ accountId, getL1Wallet = getLinkedL1Wallet } = {}) {
   const normalizedAccount = safeText(accountId, 180);
   if (!normalizedAccount || !databaseEnabled()) {
     return {
       accountId: normalizedAccount,
       activeWalletAddress: "",
       wallets: [],
+      legacyWallets: [],
+      l1Address: "",
       source: "pftl_sync_wallets",
     };
   }
@@ -243,7 +248,7 @@ export async function resolveDailyAirdropWalletCloud({ accountId } = {}) {
   );
   const activeRows = result.rows.filter((row) => row.status === "active");
   const activeWalletAddress = activeRows[0]?.wallet_address || "";
-  const wallets = result.rows.map((row) => {
+  const legacyWallets = result.rows.map((row) => {
     const status = row.status === "active" ? "linked" : "historical";
     const metadata = row.metadata_json && typeof row.metadata_json === "object" ? row.metadata_json : {};
     return {
@@ -261,10 +266,17 @@ export async function resolveDailyAirdropWalletCloud({ accountId } = {}) {
       lastArchiveSyncAt: toIso(row.last_archive_sync_at),
     };
   });
+  const l1 = await getL1Wallet({ accountId: normalizedAccount });
+  const l1Address = l1?.status === "linked" ? safeText(l1.l1Address, 120) : "";
+  const l1Wallets = l1Address
+    ? [{ address: l1Address, status: "linked", sources: ["account_l1_wallets"], linkedAt: l1.linkedAt || null, updatedAt: l1.updatedAt || null }]
+    : [];
   return {
     accountId: normalizedAccount,
     activeWalletAddress,
-    wallets,
+    wallets: [...legacyWallets, ...l1Wallets],
+    legacyWallets,
+    l1Address,
     source: "pftl_sync_wallets",
   };
 }
@@ -466,13 +478,18 @@ export async function listDailyAirdropCandidateAccounts({
                    'cancelled'
                  )
             )
-        AND EXISTS (
+        AND (EXISTS (
               SELECT 1
                 FROM pftl_sync_wallets sw
                WHERE sw.account_id = e.account_id
                  AND sw.status = 'active'
                  AND sw.role = 'user'
-            )
+            ) OR EXISTS (
+              SELECT 1
+                FROM account_l1_wallets lw
+               WHERE lw.account_id = e.account_id
+                 AND lw.status = 'linked'
+            ))
         AND NOT EXISTS (
               SELECT 1
                 FROM profile_daily_airdrop_runs r

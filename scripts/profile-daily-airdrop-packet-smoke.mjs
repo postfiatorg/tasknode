@@ -53,10 +53,11 @@ async function insertRewardedTask({
        last_event_tx_hash,
        last_event_cid,
        last_event_at,
-       updated_at
+       updated_at,
+       event_count
      )
      VALUES ($1, $2, $3, 'rewarded', 'Airdrop packet smoke task', 'personal', $4, $4,
-             $5, $6, now() - interval '1 hour', now() - interval '1 hour')`,
+             $5, $6, now() - interval '1 hour', now() - interval '1 hour', 1)`,
     [task, account, wallet, reward, `REWARD_TX_${task}`, `QmReward${task}`]
   );
   await query(

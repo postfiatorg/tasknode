@@ -154,7 +154,8 @@ export async function buildDailyAirdropTaskRewardPacket({
   const walletCloud = await resolveDailyAirdropWalletCloud({ accountId: normalizedAccount });
   const airdropRecipient = await resolveDailyAirdropRecipientWallet({
     accountId: normalizedAccount,
-    candidateWallets: walletCloud.wallets,
+    // A payment on the old network can't go to an L1 address, so the L1 wallet is chosen only when it is the only one.
+    candidateWallets: walletCloud.legacyWallets.length ? walletCloud.legacyWallets : walletCloud.wallets,
     activeWalletAddress: walletCloud.activeWalletAddress,
   });
   const walletCloudAddresses = walletCloud.wallets.map((wallet) => String(wallet.address || "").trim()).filter(Boolean);
@@ -247,6 +248,7 @@ export async function buildDailyAirdropTaskRewardPacket({
     },
     airdrop_recipient: {
       ...airdropRecipient,
+      ...(walletCloud.l1Address ? { l1_address: walletCloud.l1Address } : {}),
       selection_basis: "identity_cloud_all_time_task_count",
     },
     rewarded_tasks: tasks,

@@ -45,8 +45,9 @@ do not share app-local runtime memory or files.
 
 Included work:
 
-- only tasks tied to the account's durable identity wallet cloud from
-  `pftl_sync_wallets`;
+- only tasks tied to the account's durable identity wallet cloud: its wallets in
+  `pftl_sync_wallets` and its linked Post Fiat L1 wallet in `account_l1_wallets`.
+  Work on either network counts the same;
 - only tasks with `reward_paid_pft > 0`;
 - only tasks inside the trailing lookback window, currently 7 days;
 - task title, kind, status, reward offer, reward outcome, reward reason, completion score, evidence quality, event CIDs, and transaction hashes.
