@@ -21,7 +21,7 @@ test("called paid, never in a block: refused until the chain has cancelled, then
   const coin = { objectId: createHash("sha256").update(id).digest("hex"), version: 40, valueAtoms: VALUE, nonce: 0 }, blocks = new Map(), sent = [];
   let height = 1000, takeIntoBlock = false;
   const notFound = () => { throw new Error("rpc_tx_not_found"); };
-  const rpc = async (method, params) => { if (method === "status") return { block_height: height }; if (method === "tx") return blocks.has(params.tx_id) ? { confirmed: true, block_height: blocks.get(params.tx_id) } : notFound(); if (method === "account_tx") return { rows: [] }; if (method === "receipts") return { receipts: [] }; throw new Error(method); };
+  const rpc = async (method, params) => { if (method === "status") return { block_height: height }; if (method === "tx") return blocks.has(params.tx_id) ? { confirmed: true, block: { header: { height: blocks.get(params.tx_id) } } } : notFound(); if (method === "account_tx") return { rows: [] }; if (method === "receipts") return { receipts: [] }; throw new Error(method); };
   const listPayoutObjects = async () => [{ ...coin }], store = new PostgresFastPayPayoutStore(), digest = "d1".repeat(48);
   await query("DELETE FROM l1_fastpay_payout_objects"); await store.seedObjects([coin]);
   const driver = createFastPayPayoutDriver({ ...optionDChainConfig(6), chainId: fastpayDomain.chain_id, store, payoutSigner: { ...payout }, payoutAccount: payout.account, keyEpoch: 1,
@@ -46,7 +46,7 @@ test("called paid, never in a block: refused until the chain has cancelled, then
     const second = await store.getPayout(id); assert.notEqual(second.orderHash, first); assert.equal(second.objectVersion, 41); assert.equal(second.cancelledOrders[0].orderHash, first);
     assert.equal((await query("SELECT status FROM l1_fastpay_payout_objects WHERE object_id = $1", [phantom.objectId])).rows[0].status, "retired", "the coin that never was is out of the pool");
     takeIntoBlock = true; blocks.set(second.orderHash, 1032);
-    await Promise.all([run(true), run(true)].map((p) => p.catch(() => null))); const after = await run(true); assert.equal(after.action, "none"); assert.match(after.reason, /paid/);
+    await Promise.all([run(true), run(true)].map((p) => p.catch(() => null))); const after = await run(true); assert.equal(after.action, "none"); assert.match(after.reason, /paid/); assert.equal(after.blockHeight, 1032);
     assert.equal(new Set(sent).size, 2, "one new order, however often the tool runs"); assert.equal([...blocks.keys()].length, 1);
   } finally { await query("DELETE FROM l1_fastpay_payouts WHERE payout_id = $1", [id]); await closePool(); }
 });

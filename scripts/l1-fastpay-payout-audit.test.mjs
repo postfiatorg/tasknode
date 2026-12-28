@@ -29,12 +29,14 @@ test("finds what no block has, and the payment on the old chain", { skip: !proce
     await add("audit-paid", "confirmed", h("1")); await add("audit-false", "confirmed", h("2")); await add("audit-open", "submit_unknown", h("3")); await add("audit-old", "submit_unknown", h("4"));
     await db.query("INSERT INTO pftl_transactions (tx_hash, validated, account, destination, transaction_result, tx_json) VALUES ('AUDITOLD', true, 'rS', 'rR', 'tesSUCCESS', '{\"Amount\":\"3500000\"}')");
     await db.query("INSERT INTO pftl_pointer_memos (tx_hash, memo_index, pointer_kind, task_id, memo_data_hex) VALUES ('AUDITOLD', 0, 'REWARD', 'audit-old', '00')");
+    for (const [id, hash] of [["audit-open", h("3")], ["audit-old", h("8")]]) await db.query("INSERT INTO task_projections (task_id, account_id, subject_wallet, status, metadata_json) VALUES ($1, 'acct', 'pfR', 'verification_response_submitted', $2)", [id, JSON.stringify({ reward_payment_guard: { status: "submit_unknown", order_hash: hash } })]);
     const asked = [], rpc = async (method, params) => { asked.push(method); if (method === "tx") { if (params.tx_id === h("1")) return { confirmed: true, block_height: 5 }; throw new Error("rpc_tx_not_found"); }
       if (method === "status") return { block_height: 100 }; if (method === "account_tx") return { rows: [{ from: "pfS", to: "pfR", tx_id: h("1") }, { from: "pfS", to: "pfR", tx_id: h("9") }] }; throw new Error(`asked ${method}`); };
     const report = await auditPayouts({ db, rpc, listPayoutObjects: async () => [], payouts: ["audit-paid", "audit-false", "audit-open", "audit-old"] }), of = (id) => report.find((row) => row.payout === id);
     assert.equal(of("audit-paid").on_chain, true); assert.equal(of("audit-false").on_chain, false); assert.equal(of("audit-false").status, "confirmed");
     assert.equal(of("audit-old").other_payments[0].where, "old chain"); assert.match(of("audit-old").plan, /^STOP/);
     assert.deepEqual(of("audit-open").unknown_payments_to_receiver, [h("9")]); assert.match(of("audit-open").plan, /^STOP.+without a payout row/);
+    assert.match(of("audit-open").worker_pays_after_cancel, /^yes/); assert.match(of("audit-old").worker_pays_after_cancel, /another order/); assert.match(of("audit-false").worker_pays_after_cancel, /^no/);
     assert.ok(asked.every((name) => ["tx", "status", "account_tx", "receipts", "owned_objects"].includes(name)), "never a vote or a cancel");
   } finally { await db.query("ROLLBACK"); await db.end(); }
 });

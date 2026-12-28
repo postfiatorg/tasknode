@@ -39,7 +39,7 @@ export async function auditPayouts({ db, rpc, listPayoutObjects, payouts = [] } 
     report.push({
       payout: row.payout_id, task: taskId, status: row.status, on_chain: false, created: row.created_at, last_error: row.last_error || "", amount_pft: Number(record.amountAtoms || 0) / 1e6,
       receiver: record.recipientAccount || "", coin: `${String(row.object_id).slice(0, 12)}... v${row.object_version}`, order_kept: Boolean(record.signedOrder), order_state: fate.state, ...(fate.reason ? { order_state_reason: fate.reason } : {}),
-      other_payments: other, unknown_payments_to_receiver: unknown, plan: plan(row.status, fate, other, unknown),
+      worker_pays_after_cancel: await workerPays(db, taskId, row), other_payments: other, unknown_payments_to_receiver: unknown, plan: plan(row.status, fate, other, unknown),
     });
   }
   return report;
@@ -64,6 +64,16 @@ async function paidAnotherWay(db, { taskId, payoutId, orderHash }) {
     if (status === "rewarded") found.push({ where: "task", note: "shown to the user as rewarded", payment: false });
   }
   return found;
+}
+
+// Whether the review worker will take this payout up again by itself: the two conditions of task-reward-reconciliation.
+async function workerPays(db, taskId, { status, order_hash: orderHash }) {
+  const task = (await db.query("SELECT status, metadata_json->'reward_payment_guard' AS guard FROM task_projections WHERE task_id = $1", [taskId])).rows[0];
+  if (!task) return "no: no such task";
+  if (!OPEN.includes(status)) return `no: the payout is ${status}`;
+  if (task.status !== "verification_response_submitted") return `no: the task is ${task.status}`;
+  if (!["submitting", "submitted", "submit_unknown"].includes(task.guard?.status)) return `no: the task's payment guard is ${task.guard?.status || "empty"}`;
+  return task.guard.order_hash === orderHash ? "yes, looked at every 15 minutes, two at a time" : "no: the task's payment guard holds another order";
 }
 
 // Payments on this chain from the payout wallet to the receiver that belong to no payout row.

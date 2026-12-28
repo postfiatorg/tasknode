@@ -7,7 +7,7 @@ export async function paymentInBlock(rpc, orderHash) {
     const found = await rpc("tx", { tx_id: orderHash });
     const accepted = found?.confirmed === true || found?.receipt?.accepted === true;
     const refused = found?.confirmed === false || found?.receipt?.accepted === false;
-    return { inBlock: accepted && !refused, blockHeight: Number(found?.block_height ?? found?.receipt?.block_height ?? 0) || 0 };
+    return { inBlock: accepted && !refused, blockHeight: Number(found?.block?.header?.height ?? found?.block_height ?? 0) || 0 };
   } catch (error) {
     if (safeText(error?.code || error?.message, 80) === "rpc_tx_not_found") return { inBlock: false, blockHeight: 0 };
     throw error;
