@@ -102,7 +102,7 @@ try {
   grants.push(octo);
   const added = await tasknode("profile", "add", "Octo");
   assert.equal(added.code, 0, added.out);
-  assert.match(added.out, /✓ Task Node  octo[^]*✓ GitHub     octo/);
+  assert.match(added.out, /✓ Task Node {2}octo[^]*✓ GitHub {5}octo/);
   assert.match(names.at(-1), /\(Octo\)$/, "the connect page can tell the connections apart");
   grants.push(hubot);
   assert.equal((await tasknode("profile", "add", "hubot")).code, 0);
@@ -158,7 +158,7 @@ try {
 
   // Without a GitHub sign-in the profile has none, instead of the account that is active on the computer.
   grants.push(token("lonely"));
-  assert.match((await tasknode("profile", "add", "lonely")).out, /GitHub     not signed in here as lonely/);
+  assert.match((await tasknode("profile", "add", "lonely")).out, /GitHub {5}not signed in here as lonely/);
   await tasknode("run", "lonely", "codex");
   assert.equal(existsSync(path.join(seen().gh, "account")), false);
   assert.equal(seen().author, undefined);
@@ -169,7 +169,7 @@ try {
   await tasknode("profile", "add", "octo");
   assert.ok(revoked.has(octo));
   const list = await tasknode("profile", "list");
-  assert.match(list.out, /hubot\n  Task Node  hubot[^]*octo\n  Task Node  octo/);
+  assert.match(list.out, /hubot\n {2}Task Node {2}hubot[^]*octo\n {2}Task Node {2}octo/);
   assert.match((await tasknode("status")).out, /Profiles:/);
   assert.equal((await tasknode("profile", "remove", "octo")).code, 0);
   assert.ok(revoked.has(second) && !revoked.has(hubot) && !revoked.has(main));
