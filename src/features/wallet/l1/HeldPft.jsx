@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { amount } from './format.js';
 import { Notice } from './ui.jsx';
 
@@ -15,7 +15,15 @@ function returned({ kind, outcome, atoms, at }) {
 // PFT of a payment that did not go through, or whose answer is still missing. The wallet settles it by itself.
 export default function HeldPft({ client, balances }) {
   const [seen, setSeen] = useState([]);
-  const held = BigInt(balances?.heldAtoms ?? 0n), age = Date.now() - Number(balances?.heldSince ?? 0);
+  const [, redraw] = useState(0);
+  const since = Number(balances?.heldSince ?? 0);
+  // The line comes up by itself when the page just stays open.
+  useEffect(() => {
+    if (!since) return undefined;
+    const timer = setTimeout(() => redraw(n => n + 1), Math.max(0, since + NORMAL_PAYMENT_MS - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [since]);
+  const held = BigInt(balances?.heldAtoms ?? 0n), age = Date.now() - since;
   const news = (balances?.returnedPayments ?? []).filter(row => !seen.includes(row.lockId));
   return <>
     {news.map(row => <Notice key={row.lockId} tone="warning" role="alert" action={<button type="button" className="l1-btn is-sm" onClick={() => { client.fastPayReturnSeen(row.lockId); setSeen(ids => [...ids, row.lockId]); }}>OK</button>}>{returned(row)}</Notice>)}
