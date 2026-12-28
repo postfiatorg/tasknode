@@ -29,6 +29,7 @@ import {
   resolveDailyAirdropFastPayDriver,
   shouldUseDailyAirdropFastPay,
 } from "./l1/fastpay-daily-airdrop.js";
+import { isL1Address } from "./l1/fastpay-order.js";
 import { reconcileDailyAirdropViaFastPayDriver } from "./l1/fastpay-reward-lane.js";
 import { isAccountOnL1Network } from "./l1/account-network-mode.js";
 import { getLinkedL1Wallet } from "./repositories/account-wallets.js";
@@ -128,6 +129,8 @@ export async function claimDailyAirdropIssuanceForPublish({
     if (!recipientWallet) throw new Error(accountOnL1 ? "daily_airdrop_l1_wallet_required" : "daily_airdrop_recipient_missing");
     const useFastPay = shouldUseDailyAirdropFastPay({ recipientWallet, fastpayDriver: activeFastPayDriver, accountOnL1, env });
     if (useFastPay && !activeFastPayDriver) throw new Error("daily_airdrop_fastpay_driver_required");
+    // An L1 address can only be paid on the L1. With L1 payouts off, wait instead of sending it down the legacy rail.
+    if (!useFastPay && isL1Address(recipientWallet)) throw new Error("daily_airdrop_l1_payouts_unavailable");
     const rewardWallet = useFastPay
       ? { classicAddress: activeFastPayDriver.senderAccount, isFastPay: true }
       : walletFromSeed(rewardSeed(env), "daily_airdrop_reward_seed_missing");
