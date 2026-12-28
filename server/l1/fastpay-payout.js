@@ -247,7 +247,8 @@ export function createFastPayPayoutDriver({
     if (res.ok === false || res.accepted === false || res.refused === true || res.rejected === true || res.error) {
       return { ok: false, reason: `refused:${safeText(res.error || res.reason || "refused", 120)}` };
     }
-    if (source === "query" && res.confirmed !== true) return { ok: false, reason: "not_confirmed" };
+    // A certificate that no block has yet is worth keeping; confirmFromChain decides whether it counts as paid.
+    if (source === "query" && res.confirmed !== true && res.certified !== true) return { ok: false, reason: "not_confirmed" };
     const answeredHash = safeText(res.orderHash || res.order_hash, 128).toLowerCase();
     if (source === "query" && !answeredHash) return { ok: false, reason: "query_without_order_hash" };
     if (answeredHash && answeredHash !== persisted.orderHash) return { ok: false, reason: "order_hash_mismatch" };
@@ -397,6 +398,9 @@ export function createFastPayPayoutDriver({
   }
   const decidedPaid = async (persisted) => typeof readFilingDecision === "function" && persisted.filings?.length
     && await Promise.resolve().then(() => readFilingDecision(persisted)).catch(() => "") === "paid";
+  // A row from before this rule may say confirmed without a block. It is not repeated as paid until the chain shows it.
+  const standsOnChain = async (row) => row.receipt?.lane === "consensus_pft" || typeof readPaymentInBlock !== "function"
+    || (await readPaymentInBlock(row))?.inBlock === true || await decidedPaid(row) === true;
   const waitingError = () => Object.assign(new Error(WAITING_FOR_BLOCK), { code: WAITING_FOR_BLOCK, submissionAttempted: true });
 
   async function executePayout({
@@ -439,7 +443,10 @@ export function createFastPayPayoutDriver({
     if (existing?.status === "cancelled" && typeof readOrderFate !== "function") {
       throw Object.assign(new Error("fastpay_payout_cancelled"), { submissionAttempted: false });
     }
-    if (existing?.status === "confirmed") return replayReceipt(existing);
+    if (existing?.status === "confirmed") {
+      if (!await standsOnChain(existing).catch(() => false)) throw waitingError();
+      return replayReceipt(existing);
+    }
 
     let persisted = existing?.status === "cancelled" ? null : existing;
     let pinPromise = null;
@@ -804,6 +811,7 @@ export function createFastPayPayoutDriver({
     const persisted = byId || byHash;
     if (!persisted) return { ok: false, state: "not_found", receipt: null };
     if (persisted.status === "confirmed") {
+      if (!await standsOnChain(persisted)) return { ok: false, state: "confirmed_without_block", reason: WAITING_FOR_BLOCK, payout: persisted };
       return { ok: true, state: "confirmed", alreadyConfirmed: true, receipt: persisted.receipt || null };
     }
     if (persisted.status === "cancelled") {
@@ -860,6 +868,13 @@ export function createFastPayPayoutDriver({
     return { ok: false, state: persisted.status || "submit_unknown", reason: verdict.reason, payout: persisted };
   }
 
+  // The receipt of a payout, only while the chain itself has the payment: for callers that close a task on it.
+  async function paidOnChain({ payoutId = "", orderHash = "" } = {}) {
+    const row = await store.getPayout(safeText(payoutId, 180));
+    if (row?.status !== "confirmed" || !row.receipt || row.orderHash !== safeText(orderHash, 128).toLowerCase()) return null;
+    return await standsOnChain(row) ? row.receipt : null;
+  }
+
   // Asks the chain to end a stored order that did not get into a block, then lets reconcilePayout read the result. It
   // pays nothing: a cancelled payout is issued again by the reward worker, in the same row, on the coin's next version.
   async function settlePayout({ payoutId = "" } = {}) {
@@ -899,6 +914,7 @@ export function createFastPayPayoutDriver({
     executePayout,
     reconcilePayout,
     settlePayout,
+    paidOnChain,
     listPayoutObjects: typeof listPayoutObjects === "function" ? listPayoutObjects : null,
   };
 }

@@ -6,23 +6,11 @@
 import { cancelStoredOrderOnChain } from "./fastpay-order-cancel.js";
 import { STORED_ORDER_STATES, readStoredOrderFate, wireSignedOrder } from "./fastpay-stuck-orders.js";
 import { safeText } from "./fastpay-order.js";
+import { paymentInBlock } from "./fastpay-in-block.js";
 import { compactFiling } from "../../src/features/wallet/l1/lib/fastpay-compact-filing.js";
 
 const HEX96 = /^[0-9a-f]{96}$/;
 const NO_KEY = /refused: NotOwner$/;
-
-// The payment stands in a block. A certificate, acknowledgements or a validator's own state are not enough: those can
-// still be rolled back. A lookup that fails is an error, never a "no".
-export async function paymentInBlock(rpc, orderHash) {
-  try {
-    const found = await rpc("tx", { tx_id: orderHash });
-    const accepted = found?.confirmed === true || found?.receipt?.accepted === true;
-    return { inBlock: accepted, blockHeight: Number(found?.block_height ?? found?.receipt?.block_height ?? 0) || 0 };
-  } catch (error) {
-    if (safeText(error?.code || error?.message, 80) === "rpc_tx_not_found") return { inBlock: false, blockHeight: 0 };
-    throw error;
-  }
-}
 
 function receiptOf(answer, txId) {
   const rows = Array.isArray(answer) ? answer : [answer?.receipt, answer?.finality?.receipt, ...(Array.isArray(answer?.receipts) ? answer.receipts : [])];
@@ -77,4 +65,4 @@ export async function settleStoredOrder({ rpc, persisted, listPayoutObjects, not
   return { state: "waiting", reason: safeText(result.reason, 200) };
 }
 
-export { STORED_ORDER_STATES, readStoredOrderFate };
+export { STORED_ORDER_STATES, paymentInBlock, readStoredOrderFate };

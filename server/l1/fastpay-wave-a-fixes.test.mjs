@@ -562,10 +562,13 @@ test("Wave A P0-3 / GLM P1-8: verifyOptionDFastPayCertificate fails closed on nu
   ).toString("hex");
   assert.equal(verifySignedFenceStatusV2(signedFenceStatus, committee.members[0].publicKeyHex), true);
 
-  const fanoutStatus = await queryL1FastPayOrderStatus({
+  // A validator's state alone is a certificate, not a payment: it is confirmed only with its block (PO-1).
+  let inBlock = false;
+  const askFanout = () => queryL1FastPayOrderStatus({
     orderHash: realOrderHash,
     lockId: order.recovery.lock_id,
     rpc: async (method, params) => {
+      if (method === "tx") { if (inBlock) return { confirmed: true, tx_id: realOrderHash, block_height: 150 }; throw new Error("rpc_tx_not_found"); }
       if (method === "fastpay_recovery_committee") {
         return committee.asLiveCommitteeResponse({ genesisHash: order.domain.genesis_hash, registryId: order.domain.registry_id, epoch: 5 });
       }
@@ -581,6 +584,10 @@ test("Wave A P0-3 / GLM P1-8: verifyOptionDFastPayCertificate fails closed on nu
       return null;
     },
   });
+  const withoutBlock = await askFanout();
+  assert.deepEqual([withoutBlock.confirmed, withoutBlock.certified, withoutBlock.reason], [false, true, "waiting_for_block"]);
+  inBlock = true;
+  const fanoutStatus = await askFanout();
   assert.equal(fanoutStatus.confirmed, true);
   assert.equal(fanoutStatus.source, "owned_fence_status");
   assert.equal(fanoutStatus.orderHash, realOrderHash);

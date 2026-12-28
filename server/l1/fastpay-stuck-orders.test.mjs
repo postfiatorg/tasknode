@@ -865,3 +865,44 @@ test("PO-1: a certificate is filed with exactly a quorum of votes, sorted, howev
   assert.equal(filed[0], filed[1]); assert.equal(filed.length, 2);
   assert.equal((await file(votes.slice(0, 4))).reason, "certificate_below_quorum"); assert.equal(filed.length, 2);
 });
+
+// P1 of the review: the review worker and the daily airdrop have their own way to "paid". Neither may take it without a block.
+test("PO-1: no way to paid on a certificate alone: status lookup, task reconciliation, daily airdrop, an old confirmed row", async () => {
+  const { queryL1FastPayOrderStatus } = await import("./fastpay-config.js"), { reconcileDailyAirdropViaFastPay } = await import("./fastpay-daily-airdrop.js");
+  const chain = decidingChain(), { driver, store, pay } = payoutDriver(chain); await assert.rejects(pay()); const row = await store.getPayout("task-po1"), orderHash = row.orderHash, digest = "d1".repeat(48);
+  let block = false, broken = false;
+  const rpc = async (method) => {
+    if (method === "owned_fence_status") return { status: "certified", order_digest: orderHash, certificate_digest: digest, certificate: { ...row.signedOrder, votes: [] } };
+    if (method === "fastpay_recovery_committee" || method === "owned_committee") return { committee: null };
+    if (method === "tx") { if (broken) throw new Error("timeout"); return block ? { confirmed: true, tx_id: orderHash, block_height: 77 } : notFound(); }
+    return null;
+  };
+  const ask = () => queryL1FastPayOrderStatus({ orderHash, lockId: row.lockId, rpc });
+  assert.deepEqual([(await ask()).confirmed, (await ask()).certified, (await ask()).reason], [false, true, "waiting_for_block"]);
+  const written = [], reconcile = (extra = {}) => reconcileRewardPayments({ apply: true, env: {} }, {
+    loadPendingRows: async () => [{ task_id: "task-po1", subject_wallet: recipient.account, guard: { lane: "fastpay", status: "submit_unknown", order_hash: orderHash, fastpay_lock_id: row.lockId } }],
+    queryFastPayOrder: ask, verifyFastPayCertificate: async () => ({ ok: true, certificateDigest: digest }), fastpayStore: store, fastpayDriver: driver,
+    applyFastPayUpdate: async ({ evidence }) => { written.push(evidence.paid); return true; }, touchReconciliationTimestamp: async () => {}, ...extra });
+  let out = await reconcile(); assert.notEqual(out.outcomes[0].state, "paid_reconciled"); assert.deepEqual(written, []); assert.equal((await store.getPayout("task-po1")).status, "submit_unknown");
+  broken = true; out = await reconcile(); assert.notEqual(out.outcomes[0].state, "paid_reconciled", "a failed lookup is not a yes"); assert.deepEqual(written, []); broken = false;
+  let marked = 0; const airdrop = () => reconcileDailyAirdropViaFastPay({ row: { id: "a", signed_tx_hash: orderHash }, queryFastPayOrder: ask, verifyFastPayCertificate: async () => ({ ok: true, certificateDigest: digest }), markIssuanceSubmitted: async () => { marked++; }, normalizeIssuance: (value) => value });
+  assert.equal((await airdrop()).found, false); assert.equal(marked, 0);
+  // A row written by the old rule: confirmed, no block. Nobody repeats it as paid.
+  const old = payoutDriver(chain); await old.store.savePayout("task-old", { ...row, payoutId: "task-old", status: "confirmed", receipt: { ok: true, verified: true, lane: "fastpay", orderHash, certificateDigest: digest } });
+  assert.equal((await old.driver.reconcilePayout({ payoutId: "task-old" })).state, "confirmed_without_block"); await assert.rejects(old.pay("task-old"), { code: "fastpay_waiting_for_block" });
+  assert.equal(await old.driver.paidOnChain({ payoutId: "task-old", orderHash }), null);
+  // And with the block everything says paid, once.
+  block = true; chain.blocks.set(orderHash, 77); assert.equal((await ask()).blockHeight, 77);
+  out = await reconcile(); assert.equal(out.outcomes[0].state, "paid_reconciled"); assert.deepEqual(written, [true]); assert.equal((await store.getPayout("task-po1")).status, "confirmed");
+  assert.equal((await airdrop()).found, true); assert.equal(marked, 1); assert.equal((await old.driver.reconcilePayout({ payoutId: "task-old" })).state, "confirmed");
+});
+
+test("PO-1: a payment the chain confirmed by a decision closes its task, with no transaction of its own", async () => {
+  const chain = decidingChain(), filing = "cd".repeat(48); let decided = "";
+  const { driver, store, pay } = payoutDriver(chain, { settle: async (row, note) => { await note(filing); decided = "paid"; return { state: "paid" }; }, decision: async (row) => (row.filings?.includes(filing) ? decided : "") });
+  await assert.rejects(pay()); const row = await store.getPayout("task-po1"); await store.savePayout("task-po1", { ...row, certificate: { ...row.signedOrder, votes: [] } });
+  const reconcile = () => reconcileRewardPayments({ apply: true, env: {} }, { loadPendingRows: async () => [{ task_id: "task-po1", subject_wallet: recipient.account, guard: { lane: "fastpay", status: "submit_unknown", order_hash: row.orderHash, fastpay_lock_id: row.lockId } }],
+    queryFastPayOrder: async () => ({ confirmed: false }), fastpayStore: store, fastpayDriver: driver, applyFastPayUpdate: async () => true, touchReconciliationTimestamp: async () => {} });
+  assert.notEqual((await reconcile()).outcomes[0].state, "paid_reconciled"); await driver.settlePayout({ payoutId: "task-po1" });
+  assert.equal((await reconcile()).outcomes[0].state, "paid_reconciled");
+});

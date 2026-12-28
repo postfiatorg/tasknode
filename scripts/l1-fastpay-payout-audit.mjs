@@ -32,10 +32,11 @@ export async function auditPayouts({ db, rpc, listPayoutObjects, payouts = [] } 
     const persisted = { ...record, orderHash: row.order_hash, objectId: row.object_id, objectVersion: Number(row.object_version) };
     const fate = await readStoredOrderFate({ persisted, rpc, listPayoutObjects });
     const taskId = row.task_id || row.payout_id, other = await paidAnotherWay(db, { taskId, payoutId: row.payout_id, orderHash: row.order_hash });
+    const unknown = await unknownPayments(db, rpc, record);
     report.push({
       payout: row.payout_id, task: taskId, status: row.status, on_chain: false, created: row.created_at, last_error: row.last_error || "", amount_pft: Number(record.amountAtoms || 0) / 1e6,
       receiver: record.recipientAccount || "", coin: `${String(row.object_id).slice(0, 12)}... v${row.object_version}`, order_kept: Boolean(record.signedOrder), order_state: fate.state, ...(fate.reason ? { order_state_reason: fate.reason } : {}),
-      other_payments: other, unknown_payments_to_receiver: await unknownPayments(db, rpc, record), plan: plan(row.status, fate, other),
+      other_payments: other, unknown_payments_to_receiver: unknown, plan: plan(row.status, fate, other, unknown),
     });
   }
   return report;
@@ -71,13 +72,16 @@ async function unknownPayments(db, rpc, record) {
     if (!hashes.length) return rows.length >= 200 ? "none in the last 200" : "none";
     const known = new Set((await db.query("SELECT order_hash AS h FROM l1_fastpay_payouts WHERE order_hash = ANY($1) UNION SELECT fallback_tx_hash FROM l1_fastpay_payouts WHERE fallback_tx_hash = ANY($1)", [hashes])).rows.map((row) => row.h));
     const unknown = hashes.filter((hash) => !known.has(hash));
-    return unknown.length ? unknown : `none (${hashes.length} known)`;
+    return unknown.length ? unknown : rows.length >= 200 ? `none in the last 200 (${hashes.length} known)` : `none (${hashes.length} known)`;
   } catch (error) { return `not checked: ${String(error?.message || error).slice(0, 80)}`; }
 }
 
-export function plan(status, fate, other) {
+export function plan(status, fate, other, unknown = "not checked") {
   const paid = other.filter((row) => row.payment !== false && row.validated !== false);
   if (paid.length) return `STOP, look by hand: there may be another payment for this task (${paid.map((row) => row.where).join(", ")}). Do not pay.`;
+  // A payment of the payout wallet to this receiver that no row knows, or no full answer to that question.
+  if (Array.isArray(unknown)) return `STOP, look by hand: the payout wallet has paid this receiver ${unknown.length} time(s) without a payout row. Do not pay before each is explained.`;
+  if (!/^none(?: \(\d+ known\))?$/.test(unknown)) return `STOP, look by hand: other payments to this receiver could not be ruled out (${unknown}). Do not pay.`;
   const { EXPIRED_UNANCHORED, CANCELLED, OPEN: STILL_OPEN } = STORED_ORDER_STATES;
   if (fate.state === STILL_OPEN) return "wait: the order can still get into a block";
   if (status === "confirmed" || status === "fallback_unknown") {

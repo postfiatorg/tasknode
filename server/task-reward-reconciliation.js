@@ -188,6 +188,19 @@ async function syncConfirmedFastPayStore({ store, taskId, evidence }) {
   }
 }
 
+// The chain can also confirm a payment by a decision; that has no transaction of its own to look up. The payout driver
+// holds the receipt of the filing and says paid only with a proof from the chain.
+async function decidedPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply }) {
+  if (typeof fastpayDriver?.paidOnChain !== "function") return null;
+  if (apply) await fastpayDriver.reconcilePayout({ payoutId: row.task_id, orderHash });
+  const receipt = await fastpayDriver.paidOnChain({ payoutId: row.task_id, orderHash });
+  if (!receipt || receipt.lane !== "fastpay" || !isLowerHexOfLength(receipt.certificateDigest || "", 96)) return null;
+  return {
+    lane: "fastpay", orderHash, txHash: orderHash, certificateDigest: receipt.certificateDigest, lockId, cid: safeText(receipt.cid || guard?.cid, 240),
+    blockHeight: Number(receipt.blockHeight || 0), validated: true, paid: true, result: "fastpay_certified", source: "fastpay_payout_store", changeObject: null,
+  };
+}
+
 // A payout the store holds as cancelled, or that the driver finds cancelled on the chain now. Only with `apply`
 // may the driver change the store; a dry run reads what is already recorded.
 async function cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply }) {
@@ -384,7 +397,8 @@ export async function reconcileRewardPayments(
         } catch (notConfirmed) {
           // Not paid as far as the certificate goes. The payout driver knows one more definite ending: the chain
           // cancelled the order. Anything else stays held.
-          evidence = await cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply });
+          evidence = await cancelledPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply })
+            || await decidedPayoutEvidence({ fastpayDriver, row, guard, orderHash, lockId, apply });
           if (!evidence) throw notConfirmed;
         }
         // A cancellation is requeued only once the payout store holds this order as cancelled; until then the

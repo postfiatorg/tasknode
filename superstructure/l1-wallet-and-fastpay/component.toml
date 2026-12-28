@@ -87,6 +87,7 @@ paths = [
   "src/features/wallet/l1/FastPayPanel.jsx",
   "server/l1/fastpay-reward-history.js",
   "server/l1/fastpay-order-settle.js",
+  "server/l1/fastpay-in-block.js",
   "scripts/l1-fastpay-payout-audit.test.mjs",
   "scripts/l1-fastpay-payout-audit.mjs",
   "src/features/wallet/l1/HeldPft.jsx",

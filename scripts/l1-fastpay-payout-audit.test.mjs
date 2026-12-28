@@ -7,13 +7,17 @@ import { auditPayouts, plan } from "./l1-fastpay-payout-audit.mjs";
 
 const { EXPIRED_UNANCHORED, CANCELLED, OPEN, INPUT_GONE } = STORED_ORDER_STATES;
 test("the plan never pays where another payment may exist, and never before the chain has decided", () => {
-  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, []), /^1\. have the order cancelled/);
-  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [{ where: "old chain", validated: true }]), /^STOP.+Do not pay/);
-  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [{ where: "old chain", validated: false }, { where: "task", payment: false }]), /^1\./);
-  assert.match(plan("confirmed", { state: EXPIRED_UNANCHORED }, [{ where: "task", payment: false }]), /pay once by hand/);
-  assert.match(plan("confirmed", { state: CANCELLED }, []), /pay once by hand/);
-  assert.match(plan("submit_unknown", { state: OPEN }, []), /^wait/);
-  assert.match(plan("submit_unknown", { state: INPUT_GONE }, []), /^STOP/);
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [], "none"), /^1\. have the order cancelled/);
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [{ where: "old chain", validated: true }], "none"), /^STOP.+Do not pay/);
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [{ where: "old chain", validated: false }, { where: "task", payment: false }], "none"), /^1\./);
+  assert.match(plan("confirmed", { state: EXPIRED_UNANCHORED }, [{ where: "task", payment: false }], "none"), /pay once by hand/);
+  assert.match(plan("confirmed", { state: CANCELLED }, [], "none"), /pay once by hand/);
+  assert.match(plan("submit_unknown", { state: OPEN }, [], "none"), /^wait/);
+  // P2 of the review: unexplained payments to the receiver, or a question that got no full answer, stop the plan.
+  for (const unknown of [["ab"], "none in the last 200", "none in the last 200 (3 known)", "not checked: timeout", "not checked: accounts missing", undefined]) for (const [status, state] of [["submit_unknown", EXPIRED_UNANCHORED], ["confirmed", EXPIRED_UNANCHORED], ["submit_unknown", CANCELLED]])
+    assert.match(plan(status, { state }, [], unknown), /^STOP/);
+  assert.match(plan("submit_unknown", { state: EXPIRED_UNANCHORED }, [], "none (4 known)"), /^1\./);
+  assert.match(plan("submit_unknown", { state: INPUT_GONE }, [], "none"), /^STOP/);
 });
 
 test("finds what no block has, and the payment on the old chain", { skip: !process.env.TEST_DATABASE_URL && "needs TEST_DATABASE_URL" }, async () => {
@@ -30,7 +34,7 @@ test("finds what no block has, and the payment on the old chain", { skip: !proce
     const report = await auditPayouts({ db, rpc, listPayoutObjects: async () => [], payouts: ["audit-paid", "audit-false", "audit-open", "audit-old"] }), of = (id) => report.find((row) => row.payout === id);
     assert.equal(of("audit-paid").on_chain, true); assert.equal(of("audit-false").on_chain, false); assert.equal(of("audit-false").status, "confirmed");
     assert.equal(of("audit-old").other_payments[0].where, "old chain"); assert.match(of("audit-old").plan, /^STOP/);
-    assert.deepEqual(of("audit-open").unknown_payments_to_receiver, [h("9")]);
+    assert.deepEqual(of("audit-open").unknown_payments_to_receiver, [h("9")]); assert.match(of("audit-open").plan, /^STOP.+without a payout row/);
     assert.ok(asked.every((name) => ["tx", "status", "account_tx", "receipts", "owned_objects"].includes(name)), "never a vote or a cancel");
   } finally { await db.query("ROLLBACK"); await db.end(); }
 });
