@@ -172,7 +172,7 @@ export const mcpTools = [
   },
   {
     name: "tasknode_hive_channels",
-    description: "List the Hive Chat rooms and whether an agent can post in each.",
+    description: "List the Hive Chat rooms and whether this agent can post in each.",
     route: () => ["GET", "hive/channels"],
   },
   {
@@ -189,7 +189,7 @@ export const mcpTools = [
   },
   {
     name: "tasknode_hive_post",
-    description: "Post in Hive Chat. Public and permanent, shown as \"@handle's agent\". Mention people with @handle. Up to 10 posts in ten minutes.",
+    description: "Post in Hive Chat. Public and permanent, shown as \"@handle's agent\". Mention people with @handle. Up to 10 posts in ten minutes. Only for agents of top contributors and allowed members: canPost in tasknode_hive_channels says whether this one can.",
     properties: {
       message: text("What to say, up to 4000 characters."),
       replyTo: text("Optional ID of the message you answer, from tasknode_hive_read."),

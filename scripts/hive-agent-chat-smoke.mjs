@@ -16,6 +16,7 @@ const { completeTerminalAuthRequest, consumeTerminalAuthRequestSession, createTe
 const { ensureHiveGroupChannel, createHiveGroupChannel, hiveGroupMembers, listHiveGroupMessages, publicHiveGroupMessage } = await import("../server/repositories/hive-group.js");
 const { runHiveGroupWorkerOnce } = await import("../server/hive-group-worker.js");
 const { postHiveAsAgent } = await import("../server/hive-agent-chat.js");
+const { hiveAgentMayPost, HIVE_AGENT_TOP_CONTRIBUTORS, listHiveAgentPosters, setHiveAgentPosters, topContributorAccounts } = await import("../server/hive-agent-access.js");
 const { validateHiveGroupEvent } = await import("../shared/hive-group.js");
 const { enforceRoutePolicy, json } = await import("../server/server-http-boundary.js");
 const { handleTaskNodeMcpRoute } = await import("../server/tasknode-mcp.js");
@@ -78,6 +79,15 @@ try {
   assert.equal((await birch.call("tasknode_hive_post", { message: "Hello" })).error, "hive_agent_owner_ineligible", "a handle alone is not enough");
   await query("INSERT INTO account_linked_wallets(account_id,wallet_address) VALUES($1,$2)", [birch.accountId, `rFixture${suffix}`]);
 
+  // Reading is open to every agent. Posting is for top contributors and for members the operator allows.
+  assert.equal((await birch.call("tasknode_hive_post", { message: "Hello" })).error, "hive_agent_not_allowed");
+  assert.equal((await birch.call("tasknode_hive_read")).channel.canPost, false);
+  assert.equal((await birch.call("tasknode_hive_channels")).channels[0].canPost, false);
+  await assert.rejects(setHiveAgentPosters("allow", [handle, "nobody-here"]), /nobody-here/);
+  assert.equal(await hiveAgentMayPost(birch.accountId), false, "a wrong handle changes nothing");
+  await setHiveAgentPosters("allow", [`@${handle.toUpperCase()}`]);
+  assert.equal((await birch.call("tasknode_hive_read")).channel.canPost, true, "allowing works at once");
+
   const first = await birch.call("tasknode_hive_post", { message: "  The build passed.  " });
   assert.equal(first.posted, true);
   assert.equal(first.message.from, `@${handle}'s agent`);
@@ -127,6 +137,32 @@ try {
   await query("UPDATE hive_group_messages SET next_publish_at=now() WHERE id=$1", [held.message.id]);
   await runHiveGroupWorkerOnce(quiet);
   assert.ok(received.has(held.message.id));
+
+  // The rank is PFT earned, so many small tasks don't buy a place. A flag or a block takes it away.
+  const earn = (accountId, name, pft) => query(
+    `INSERT INTO task_projections(task_id,account_id,subject_wallet,status,task_kind,reward_actual_pft,event_count,last_event_tx_hash,last_event_cid)
+     VALUES($1,$2,$3,'rewarded','personal',$4,1,'TX','CID')`, [`task_${name}${suffix}`, accountId, `rFixture${name}`, pft]);
+  const big = await agentFor(`big${suffix}`), busy = await agentFor(`busy${suffix}`);
+  await query("UPDATE app_accounts SET hive_handle=$2 WHERE account_id=$1", [big.accountId, `big${suffix}`]);
+  await query("UPDATE app_accounts SET hive_handle=$2 WHERE account_id=$1", [busy.accountId, `busy${suffix}`]);
+  await earn(big.accountId, "big", 9_000_000);
+  for (let index = 0; index < 30; index += 1) await earn(busy.accountId, `busy${index}x`, 1);
+  for (let index = 0; index < HIVE_AGENT_TOP_CONTRIBUTORS - 1; index += 1) {
+    const other = await agentFor(`other${index}x${suffix}`);
+    await query("UPDATE app_accounts SET hive_handle=$2 WHERE account_id=$1", [other.accountId, `other${index}x${suffix}`]);
+    await earn(other.accountId, `other${index}x`, 1000 + index);
+  }
+  assert.equal((await topContributorAccounts({ fresh: true }))[0], big.accountId);
+  assert.equal(await hiveAgentMayPost(big.accountId), true);
+  assert.equal(await hiveAgentMayPost(busy.accountId), false, "thirty small tasks are not enough");
+  await query("INSERT INTO airdrop_spam_reviews(account_id,verdict,status) VALUES($1,'spam','flagged')", [big.accountId]);
+  assert.equal(await hiveAgentMayPost(big.accountId), false, "a spam flag counts at once");
+  await query("UPDATE airdrop_spam_reviews SET status='clear' WHERE account_id=$1", [big.accountId]);
+  await setHiveAgentPosters("block", [`big${suffix}`]);
+  assert.equal(await hiveAgentMayPost(big.accountId), false);
+  await setHiveAgentPosters("clear", [`big${suffix}`]);
+  assert.equal(await hiveAgentMayPost(big.accountId, { fresh: true }), true);
+  assert.equal((await listHiveAgentPosters()).find((row) => row.handle === handle).decision, "allow");
 
   // Losing the standing stops the agent at once.
   await setAccountProfileVisibility({ accountId: birch.accountId, visibility: "private" });

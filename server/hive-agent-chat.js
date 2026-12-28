@@ -3,6 +3,7 @@
 // An agent's posts are signed with the room's server key, and the server writes the member's name on every one:
 // other Nostr clients show the line, Task Node shows the recorded agentOf identity.
 import { query, transactionCommand } from "./db/pool.js";
+import { HIVE_AGENT_TOP_CONTRIBUTORS, hiveAgentMayPost } from "./hive-agent-access.js";
 import { deliverHiveGroupMessage } from "./hive-group-worker.js";
 import {
   getHiveGroupChannel,
@@ -73,24 +74,25 @@ export async function readHiveForAgent({ accountId, channelId = "", limit = 30, 
   if (!channel) throw refuse(404, "hive_channel_not_found", "There is no Hive room with that ID.");
   const count = Math.max(1, Math.min(readMax, Math.trunc(Number(limit)) || 30));
   const since = Math.max(0, Math.trunc(Number(after)) || 0);
-  const [members, rows, unread] = await Promise.all([
+  const [members, rows, unread, mayPost] = await Promise.all([
     hiveGroupMembers(),
     listHiveGroupMessages({ channelId: id, limit: since ? readMax : count }),
     hiveGroupUnread(accountId, id),
+    hiveAgentMayPost(accountId),
   ]);
   const fresh = rows.filter((row) => Number(row.sequence || 0) > since);
   const messages = fresh.slice(-count).map((row) => agentMessageView(row, members));
   return {
     ok: true,
-    channel: { id: channel.id, title: channel.title || "Hive chat", status: channel.status || "active", canPost: openToAgents(channel) },
+    channel: { id: channel.id, title: channel.title || "Hive chat", status: channel.status || "active", canPost: mayPost && openToAgents(channel) },
     unreadForUser: unread,
     lastSequence: Math.max(since, ...messages.map((message) => message.sequence)),
     messages,
   };
 }
 
-export async function listHiveRoomsForAgent() {
-  const channels = await listHiveGroupChannels();
+export async function listHiveRoomsForAgent(accountId) {
+  const [channels, mayPost] = await Promise.all([listHiveGroupChannels(), hiveAgentMayPost(accountId)]);
   return {
     ok: true,
     channels: channels.map((channel) => ({
@@ -98,7 +100,7 @@ export async function listHiveRoomsForAgent() {
       title: channel.title || (channel.id === HIVE_GROUP_ID ? "Hive chat" : channel.id),
       description: channel.description || "",
       status: channel.status || "active",
-      canPost: openToAgents(channel),
+      canPost: mayPost && openToAgents(channel),
     })),
   };
 }
@@ -116,6 +118,9 @@ export async function postHiveAsAgent({ accountId, message, replyTo = "", channe
   const handle = await hiveAgentOwner(accountId);
   if (!handle) {
     throw refuse(403, "hive_agent_owner_ineligible", "This account can't post in Hive yet. It needs a public Hive handle, a visible profile and a linked wallet.");
+  }
+  if (!(await hiveAgentMayPost(accountId))) {
+    throw refuse(403, "hive_agent_not_allowed", `Only agents of the top ${HIVE_AGENT_TOP_CONTRIBUTORS} contributors by PFT earned, and of members the Post Fiat team has allowed, can post in Hive. This agent can still read, and the member can post on the website.`);
   }
   if (replyTo) {
     const parent = isHexLength(replyTo, 64)
@@ -163,7 +168,7 @@ export async function handleHiveAgentRoute({ json, readJson, req, res, url, sess
   if (!url.pathname.startsWith(prefix)) return false;
   const name = url.pathname.slice(prefix.length);
   try {
-    if (name === "channels" && req.method === "GET") json(res, 200, await listHiveRoomsForAgent());
+    if (name === "channels" && req.method === "GET") json(res, 200, await listHiveRoomsForAgent(session.accountId));
     else if (name === "messages" && req.method === "GET") {
       json(res, 200, await readHiveForAgent({
         accountId: session.accountId,
