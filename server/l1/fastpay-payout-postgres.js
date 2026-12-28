@@ -213,6 +213,7 @@ export class PostgresFastPayPayoutStore {
     this.assertDatabaseReady();
     const res = await this.db.query(
       `SELECT payout_id, status, order_hash, updated_at, object_id, object_version,
+              jsonb_typeof(record_json->'certificate') = 'object' AS has_certificate,
               CASE WHEN $3 THEN NULL ELSE record_json->'signedOrder' END AS signed_order,
               CASE WHEN $3 THEN NULL ELSE record_json->>'recipientAccount' END AS recipient_account
          FROM l1_fastpay_payouts
@@ -223,7 +224,7 @@ export class PostgresFastPayPayoutStore {
     );
     return res.rows.map((row) => ({
       payoutId: row.payout_id, status: row.status, orderHash: row.order_hash, signedOrder: row.signed_order,
-      recipientAccount: row.recipient_account || "", objectId: row.object_id, objectVersion: Number(row.object_version),
+      recipientAccount: row.recipient_account || "", hasCertificate: row.has_certificate === true, objectId: row.object_id, objectVersion: Number(row.object_version),
       updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at || ""),
     }));
   }

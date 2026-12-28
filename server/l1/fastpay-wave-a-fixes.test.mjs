@@ -306,6 +306,7 @@ test("Wave A P0-8: WebSocket transport (ws://, http->ws wallet-proxy, relay), 64
         ],
       };
     }
+    if (msg.method === "tx") return { confirmed: true, tx_id: msg.params?.tx_id, block_height: 7 };
     throw new Error(`unexpected_ws_method:${msg.method}`);
   });
 

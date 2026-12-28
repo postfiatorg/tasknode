@@ -11,6 +11,9 @@
 // at a higher version with the same value cancels it and puts the new version back in the pool, anything else
 // leaves it as it is. A payout handed over that the driver could not end is not looked at again for an hour.
 //
+// With TASKNODE_FASTPAY_AUTO_SETTLE=on it also ends orders the chain has not ended: settlePayout hands in a certificate
+// in time or has the order cancelled, and the chain decides which of the two it is.
+//
 // It issues nothing. Paying a released reward again stays with the reward worker, which does it through the same
 // payout row, so there is still one live order per payout.
 const state = { lastRunAt: 0, running: false, retryAt: new Map() };
@@ -18,6 +21,8 @@ const state = { lastRunAt: 0, running: false, retryAt: new Map() };
 export const PAYOUT_SWEEP_INTERVAL_MS = 5 * 60_000;
 export const PAYOUT_SWEEP_MIN_AGE_MS = 15 * 60_000;
 export const PAYOUT_SWEEP_RETRY_MS = 60 * 60_000;
+// Between expiry and close lie ten blocks, about ten minutes, starting ten minutes after the order was made.
+export const PAYOUT_SETTLE_MIN_AGE_MS = 8 * 60_000;
 
 export async function sweepUnsettledFastPayPayouts({
   fastpayDriver = null,
@@ -27,6 +32,8 @@ export async function sweepUnsettledFastPayPayouts({
   retryMs = PAYOUT_SWEEP_RETRY_MS,
   now = Date.now,
   memory = state,
+  // Off unless told so: with it the server also asks the chain to end orders that did not get into a block.
+  settle = process.env.TASKNODE_FASTPAY_AUTO_SETTLE === "on",
 } = {}) {
   const store = fastpayDriver?.store;
   if (typeof fastpayDriver?.reconcilePayout !== "function" || typeof fastpayDriver.listPayoutObjects !== "function"
@@ -40,7 +47,8 @@ export async function sweepUnsettledFastPayPayouts({
   const outcomes = [];
   let checked = 0;
   try {
-    const rows = await store.listUnsettledOrders({ minAgeMs, limit: 500, idsOnly: true });
+    const settling = settle && typeof fastpayDriver.settlePayout === "function";
+    const rows = await store.listUnsettledOrders({ minAgeMs: settling ? Math.min(minAgeMs, PAYOUT_SETTLE_MIN_AGE_MS) : minAgeMs, limit: 500, idsOnly: true });
     for (const id of memory.retryAt.keys()) if (!rows.some((row) => row.payoutId === id)) memory.retryAt.delete(id);
     if (!rows.length) return { ran: true, checked, outcomes };
     const listed = await fastpayDriver.listPayoutObjects();
@@ -55,6 +63,20 @@ export async function sweepUnsettledFastPayPayouts({
       try {
         const outcome = await fastpayDriver.reconcilePayout({ payoutId: row.payoutId });
         if (outcome?.ok && ["cancelled", "confirmed"].includes(outcome.state)) outcomes.push({ payoutId: row.payoutId, state: outcome.state });
+      } catch (error) {
+        outcomes.push({ payoutId: row.payoutId, state: "error", reason: String(error?.code || error?.message || error).slice(0, 160) });
+      }
+    }
+    // An order with votes has a deadline: its certificate must be handed in before the order closes. So those go first.
+    const still = settling ? rows.filter((row) => row.payoutId && !moved.includes(row) && !(memory.retryAt.get(row.payoutId) > now())) : [];
+    still.sort((a, b) => Number(b.hasCertificate === true) - Number(a.hasCertificate === true));
+    for (const row of still.slice(0, Math.min(Math.max(Number(limit) || 1, 1), 5))) {
+      checked += 1;
+      try {
+        const outcome = await fastpayDriver.settlePayout({ payoutId: row.payoutId });
+        // An order still inside its window is looked at in the next pass, one nobody can end only once an hour.
+        if (!["open", "certificate_filed"].includes(outcome?.state)) memory.retryAt.set(row.payoutId, now() + (outcome?.state === "waiting" ? intervalMs : retryMs));
+        outcomes.push({ payoutId: row.payoutId, state: outcome?.state || "unknown", ...(outcome?.reason ? { reason: outcome.reason } : {}) });
       } catch (error) {
         outcomes.push({ payoutId: row.payoutId, state: "error", reason: String(error?.code || error?.message || error).slice(0, 160) });
       }

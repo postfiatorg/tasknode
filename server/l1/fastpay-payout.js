@@ -214,6 +214,12 @@ export function createFastPayPayoutDriver({
   signatureAlgorithm = 0,
   serviceXWingPublicKey = null,
   submitFastPayOrder,
+  // Whether the chain itself has the payment: { inBlock, blockHeight }. A payout is confirmed by nothing less.
+  readPaymentInBlock = null,
+  readFilingDecision = null,
+  settleOrderOnChain = null,
+  blockWaitMs = 90_000,
+  blockPollMs = 2_000,
   queryFastPayOrder,
   verifyFastPayCertificate = null,
   verifyFastPayLockCancellation = null,
@@ -312,6 +318,7 @@ export function createFastPayPayoutDriver({
     return { kind: cancellation.kind, recoveredObject: { ...recovered, version: Number(recovered.version) } };
   }
 
+  const WAITING_FOR_BLOCK = "fastpay_waiting_for_block";
   const unverifiedError = (reason) => Object.assign(new Error(`fastpay_unverified_result:${reason}`), { submissionAttempted: true });
 
   function scheduleAsyncPin(rawEnvelopeBytes, cid, meta) {
@@ -369,6 +376,30 @@ export function createFastPayPayoutDriver({
     }
     return store.savePayout(id, { ...persisted, lane: receipt.lane, status: "confirmed", receipt });
   }
+
+  // The validators took the payment. It counts once a block of the chain contains it, or a decision of the chain
+  // confirmed it. Until then the row stays open with its certificate, so that it can still be handed in or cancelled.
+  async function confirmFromChain(id, persisted, chainRes, verdict, { waitMs = 0, cancelledOk = false } = {}) {
+    const open = { ...persisted, status: "submit_unknown", lastError: WAITING_FOR_BLOCK, ...(chainRes?.certificate?.votes ? { certificate: chainRes.certificate } : {}) };
+    let blockHeight = Number(chainRes?.blockHeight || 0);
+    if (typeof readPaymentInBlock === "function") {
+      if (persisted.lastError !== WAITING_FOR_BLOCK || (open.certificate && !persisted.certificate)) await store.savePayout(id, open);
+      const deadline = Date.now() + waitMs;
+      for (;;) {
+        const seen = await Promise.resolve().then(() => readPaymentInBlock(open)).catch(() => null);
+        if (seen?.inBlock === true) { blockHeight = seen.blockHeight || blockHeight; break; }
+        if (await decidedPaid(open)) break;
+        if (Date.now() >= deadline) return { open };
+        await new Promise((resolve) => { setTimeout(resolve, blockPollMs); });
+      }
+    }
+    const receipt = buildConfirmedReceipt(persisted, { ...chainRes, blockHeight, certificateDigest: verdict.certificateDigest, certificateId: verdict.certificateId }, "fastpay");
+    const committed = await persistConfirmed(id, open, receipt, extractPayoutChangeObjects(chainRes, persisted), cancelledOk);
+    return { receipt, committed };
+  }
+  const decidedPaid = async (persisted) => typeof readFilingDecision === "function" && persisted.filings?.length
+    && await Promise.resolve().then(() => readFilingDecision(persisted)).catch(() => "") === "paid";
+  const waitingError = () => Object.assign(new Error(WAITING_FOR_BLOCK), { code: WAITING_FOR_BLOCK, submissionAttempted: true });
 
   async function executePayout({
     payoutId,
@@ -631,12 +662,8 @@ export function createFastPayPayoutDriver({
       const checked = await queryFastPayOrder(persisted.orderHash, queryOpts(persisted)).catch(() => null);
       const checkedVerdict = await verifyChainResult(checked, persisted, "query");
       if (checkedVerdict.ok) {
-        const receipt = buildConfirmedReceipt(
-          persisted,
-          { ...checked, certificateDigest: checkedVerdict.certificateDigest, certificateId: checkedVerdict.certificateId },
-          "fastpay"
-        );
-        await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(checked, persisted));
+        const { receipt, open } = await confirmFromChain(id, persisted, checked, checkedVerdict, { waitMs: blockWaitMs });
+        if (open) throw waitingError();
         if (awaitPin && pinPromise) await pinPromise;
         return { ...receipt, idempotentReplay: true, recoveredFromChain: true };
       }
@@ -678,12 +705,8 @@ export function createFastPayPayoutDriver({
       });
       const submitVerdict = await verifyChainResult(submitted, persisted, "submit");
       if (!submitVerdict.ok) throw unverifiedError(submitVerdict.reason);
-      const receipt = buildConfirmedReceipt(
-        persisted,
-        { ...submitted, certificateDigest: submitVerdict.certificateDigest, certificateId: submitVerdict.certificateId },
-        "fastpay"
-      );
-      await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(submitted, persisted));
+      const { receipt, open } = await confirmFromChain(id, persisted, submitted, submitVerdict, { waitMs: blockWaitMs });
+      if (open) { persisted = open; throw waitingError(); }
       if (awaitPin && pinPromise) await pinPromise;
       return { ...receipt, idempotentReplay: false };
     } catch (submitError) {
@@ -693,12 +716,9 @@ export function createFastPayPayoutDriver({
         : null;
       const statusVerdict = await verifyChainResult(statusCheck, persisted, "query");
       if (statusVerdict.ok) {
-        const receipt = buildConfirmedReceipt(
-          persisted,
-          { ...statusCheck, certificateDigest: statusVerdict.certificateDigest, certificateId: statusVerdict.certificateId },
-          "fastpay"
-        );
-        await persistConfirmed(id, persisted, receipt, extractPayoutChangeObjects(statusCheck, persisted));
+        const { receipt, open } = await confirmFromChain(id, persisted, statusCheck, statusVerdict,
+          { waitMs: submitError?.code === WAITING_FOR_BLOCK ? 0 : blockWaitMs });
+        if (open) throw waitingError();
         if (awaitPin && pinPromise) await pinPromise;
         return { ...receipt, idempotentReplay: false, recoveredFromChain: true };
       }
@@ -802,9 +822,13 @@ export function createFastPayPayoutDriver({
     }
     const checked = await queryFastPayOrder(persisted.orderHash, queryOpts(persisted)).catch(() => null);
     const verdict = await verifyChainResult(checked, persisted, "query");
-    if (verdict.ok) {
-      const receipt = buildConfirmedReceipt(persisted, { ...checked, certificateDigest: verdict.certificateDigest, certificateId: verdict.certificateId }, "fastpay");
-      const committed = await persistConfirmed(persisted.payoutId, persisted, receipt, extractPayoutChangeObjects(checked, persisted), true);
+    // The chain drops its own note of a certificate with time. A decision's receipt plus the stored certificate prove as much.
+    const stored = !verdict.ok && persisted.certificate?.votes && await decidedPaid(persisted)
+      ? { ...persisted, certificate: persisted.certificate, certificateDigest: fastpayTransferCertificateDigestV3(persisted.certificate) } : null;
+    const storedVerdict = stored ? await verifyChainResult({ orderHash: persisted.orderHash, certificate: stored.certificate, certificateDigest: stored.certificateDigest }, persisted, "stored") : null;
+    if (verdict.ok || storedVerdict?.ok) {
+      const { receipt, committed, open } = await confirmFromChain(persisted.payoutId, persisted, verdict.ok ? checked : { certificate: stored.certificate }, verdict.ok ? verdict : storedVerdict, { cancelledOk: true });
+      if (open) return { ok: false, state: "waiting_for_block", reason: WAITING_FOR_BLOCK, payout: open };
       if (committed?.status === "cancelled") {
         return { ok: true, state: "cancelled", alreadyCancelled: true, cancellation: committed.cancellation || null, payout: committed };
       }
@@ -838,6 +862,22 @@ export function createFastPayPayoutDriver({
     return { ok: false, state: persisted.status || "submit_unknown", reason: verdict.reason, payout: persisted };
   }
 
+  // Asks the chain to end a stored order that did not get into a block, then lets reconcilePayout read the result. It
+  // pays nothing: a cancelled payout is issued again by the reward worker, in the same row, on the coin's next version.
+  async function settlePayout({ payoutId = "" } = {}) {
+    if (typeof settleOrderOnChain !== "function") return { state: "not_available" };
+    const id = safeText(payoutId, 180), persisted = await store.getPayout(id);
+    if (!persisted?.signedOrder) return { state: "not_found" };
+    if (!["order_persisted", "submit_unknown"].includes(persisted.status) && !(persisted.status === "submitting" && submissionAbandoned(persisted))) return { state: persisted.status };
+    const filings = [...(persisted.filings || [])];
+    const outcome = await settleOrderOnChain(persisted, async (txId) => {
+      filings.push(txId);
+      await store.savePayout(id, { ...persisted, status: "submit_unknown", filings: filings.slice(-8) });
+    });
+    if (["paid", "cancelled"].includes(outcome.state)) return { ...outcome, reconciled: (await reconcilePayout({ payoutId: id })).state };
+    return outcome;
+  }
+
   return {
     chainId,
     senderAccount,
@@ -860,6 +900,7 @@ export function createFastPayPayoutDriver({
       }),
     executePayout,
     reconcilePayout,
+    settlePayout,
     listPayoutObjects: typeof listPayoutObjects === "function" ? listPayoutObjects : null,
   };
 }

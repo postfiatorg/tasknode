@@ -748,3 +748,82 @@ test("Postgres store: a cancelled payout takes its new order in the same row, an
     await admin.end();
   }
 });
+
+// ---- PO-1: confirmed only by the chain, and the server ends what the chain has not ended ----
+import { settleStoredOrder } from "./fastpay-order-settle.js";
+
+// A chain with a memory: orders inside their window, certificates handed in, one decision per order.
+function decidingChain() {
+  const chain = { height: 1000, blocks: new Map(), receipts: new Map(), revealed: new Set(), version: 0, filed: 0, quorum: true, autoBlock: false, log: [] };
+  chain.object = { objectId: "c1".repeat(32), version: 0, valueAtoms: OBJECT_VALUE, nonce: 0 };
+  return chain;
+}
+
+function payoutDriver(chain, { store = new InMemoryFastPayPayoutStore(), blockWaitMs = 0, settle } = {}) {
+  store.seedObjects?.([chain.object]);
+  const digest = "d1".repeat(48);
+  const driver = createFastPayPayoutDriver({
+    ...optionDChainConfig(6), chainId: fastpayDomain.chain_id, store, payoutSigner: { ...payout }, payoutAccount: payout.account, keyEpoch: 1,
+    fastpayRecoveryWindow: async () => ({ committee_epoch: 1, committee_size: 6, quorum: 5, valid_from_height: chain.height, expires_at_height: chain.height + 10, recovery_closes_at_height: chain.height + 20 }),
+    submitFastPayOrder: async ({ orderHash }) => {
+      chain.log.push(`sent ${orderHash}`);
+      if (!chain.quorum) throw new Error("fastpay_quorum_not_met:0:5");
+      if (chain.autoBlock) chain.blocks.set(orderHash, chain.height + 1);
+      return { ok: true, orderHash, certificate: { votes: [1, 2, 3, 4, 5] }, certificateDigest: digest };
+    },
+    queryFastPayOrder: async () => null,
+    verifyFastPayCertificate: async () => ({ ok: true, certificateDigest: digest }),
+    listPayoutObjects: async () => [{ ...chain.object }],
+    readPaymentInBlock: async (row) => ({ inBlock: chain.blocks.has(row.orderHash), blockHeight: chain.blocks.get(row.orderHash) || 0 }),
+    readOrderFate: async (row) => (chain.object.version > row.objectVersion
+      ? { state: STORED_ORDER_STATES.CANCELLED, recoveredObject: { ...chain.object, valueAtoms: String(chain.object.valueAtoms) } } : { state: STORED_ORDER_STATES.EXPIRED_UNANCHORED }),
+    settleOrderOnChain: settle, blockWaitMs, blockPollMs: 5, env: { TASKNODE_FASTPAY_PAYOUTS_ENABLED: "true" }, pinEnvelope: async () => ({ ok: true }),
+  });
+  const pay = (id = "task-po1") => driver.executePayout({ payoutId: id, recipientAccount: recipient.account, recipientPubkeyHex: recipient.publicKeyHex, recipientXWingPublicKey: recipientKem.publicKey, amountAtoms: 3_500_000n, allowPerAccountOptIn: true });
+  return { driver, store, pay };
+}
+
+test("PO-1: votes and acknowledgements are not a payment; the row is confirmed when a block has it", async () => {
+  const chain = decidingChain(), { driver, store, pay } = payoutDriver(chain);
+  await assert.rejects(pay(), { code: "fastpay_waiting_for_block", submissionAttempted: true });
+  const waiting = await store.getPayout("task-po1");
+  assert.equal(waiting.status, "submit_unknown"); assert.equal(waiting.lastError, "fastpay_waiting_for_block"); assert.equal(waiting.certificate.votes.length, 5, "kept, so that it can still be handed in");
+  assert.equal((await driver.reconcilePayout({ payoutId: "task-po1" })).ok, false);
+  chain.blocks.set(waiting.orderHash, 1003);
+  const receipt = await pay(); assert.equal(receipt.orderHash, waiting.orderHash, "the same order, not a second one"); assert.equal(receipt.blockHeight, 1003);
+  assert.equal((await store.getPayout("task-po1")).status, "confirmed");
+  // The usual case: the block comes while the worker waits.
+  const quick = decidingChain(), second = payoutDriver(quick, { blockWaitMs: 2000 }); const p = second.pay("task-quick");
+  setTimeout(() => quick.blocks.set(quick.log[0].split(" ")[1], 1001), 60); assert.equal((await p).ok, true);
+});
+
+test("PO-1: an order without a block is cancelled by the chain first and only then paid again, once", async () => {
+  const chain = decidingChain(); let decide = async () => ({ state: "waiting" });
+  const { driver, store, pay } = payoutDriver(chain, { settle: (row, note) => decide(row, note) });
+  await assert.rejects(pay()); const first = await store.getPayout("task-po1");
+  assert.equal((await driver.settlePayout({ payoutId: "task-po1" })).state, "waiting"); await assert.rejects(pay());
+  assert.equal(new Set(chain.log).size, 1, "no second order while the chain has not decided");
+  decide = async (row, note) => { await note("ab".repeat(48)); chain.object.version += 1; return { state: "cancelled" }; };
+  assert.deepEqual(await driver.settlePayout({ payoutId: "task-po1" }), { state: "cancelled", reconciled: "cancelled" });
+  chain.autoBlock = true; const receipt = await pay(); assert.notEqual(receipt.orderHash, first.orderHash);
+  const row = await store.getPayout("task-po1"); assert.equal(row.objectVersion, 1); assert.equal(row.cancelledOrders[0].orderHash, first.orderHash);
+  assert.equal((await pay()).orderHash, receipt.orderHash); assert.equal([...chain.blocks.keys()].length, 1, "one payment on the chain");
+});
+
+test("PO-1: the certificate is handed in between expiry and close, and nothing is cancelled before the close", async () => {
+  const calls = [], order = { recovery: { expires_at_height: 1010, recovery_closes_at_height: 1020 } }; let height = 1005, receipt = null;
+  const rpc = async (method, params) => { calls.push(method); if (method === "status") return { block_height: height }; if (method === "tx") return notFound(); if (method === "receipts") return { receipts: receipt ? [{ tx_id: params.tx_id, accepted: true, code: receipt }] : [] }; return { tx_id: "ab".repeat(48) }; };
+  const persisted = { orderHash: "aa".repeat(48), signedOrder: { order }, filings: [] }, settleNow = (extra = {}) => settleStoredOrder({ rpc, persisted: { ...persisted, ...extra }, listPayoutObjects: async () => [] });
+  assert.equal((await settleNow()).state, "open"); height = 1012; assert.equal((await settleNow()).state, "open", "no certificate: nothing to hand in, too early to cancel");
+  assert.ok(!calls.some((name) => /cancel|submit/.test(name)));
+  receipt = "fastpay_recovery_confirmed"; assert.equal((await settleNow({ filings: ["ab".repeat(48)] })).state, "paid");
+  receipt = "fastpay_recovery_cancelled"; assert.equal((await settleNow({ filings: ["ab".repeat(48)] })).state, "cancelled");
+  await assert.rejects(settleStoredOrder({ rpc: async (method) => { if (method === "status") return { block_height: 1005 }; throw new Error("timeout"); }, persisted, listPayoutObjects: async () => [] }), /timeout/, "a failed lookup is not a no");
+});
+
+test("PO-1: the sweep ends open orders only when it is switched on, certificates first", async () => {
+  const asked = [], rows = [{ payoutId: "a", objectId: "o1", objectVersion: 1 }, { payoutId: "b", objectId: "o2", objectVersion: 1, hasCertificate: true }];
+  const fastpayDriver = { reconcilePayout: async () => ({}), listPayoutObjects: async () => [{ objectId: "o1", version: 1 }, { objectId: "o2", version: 1 }], settlePayout: async ({ payoutId }) => { asked.push(payoutId); return { state: "waiting" }; }, store: { listUnsettledOrders: async () => rows } };
+  await sweepUnsettledFastPayPayouts({ fastpayDriver, memory: { lastRunAt: 0 } }); assert.deepEqual(asked, []);
+  await sweepUnsettledFastPayPayouts({ fastpayDriver, memory: { lastRunAt: 0 }, settle: true }); assert.deepEqual(asked, ["b", "a"]);
+});

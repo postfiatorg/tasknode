@@ -53,6 +53,7 @@ for (const [size, quorum] of [[6, 5], [7, 5], [25, 17]]) {
         let result;
         if (method === 'fastpay_recovery_committee') result = snapshot;
         else if (method === 'owned_recovery_capabilities') result = { validator_count: size };
+        else if (method === 'tx') result = { confirmed: true, tx_id: params?.tx_id, block_height: 7 };
         else if (method === 'owned_sign_v3') {
           requests++;
           const { order } = JSON.parse(params.order_json);

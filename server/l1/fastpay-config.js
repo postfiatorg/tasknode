@@ -6,6 +6,7 @@ import { databaseEnabled } from "../db/pool.js";
 import { fetchOwnedObjectsPaged } from "./terminal-balance.js";
 import { noRecipientKeyError, readRecipientAccount, recipientKeyNotOnChain } from "./fastpay-pool-sync.js";
 import { readStoredOrderFate } from "./fastpay-stuck-orders.js";
+import { decidedByFiling, paymentInBlock, settleStoredOrder } from "./fastpay-order-settle.js";
 import { pinRawCidv1Block } from "../context-ipfs.js";
 import {
   findLinkedL1WalletOwner,
@@ -826,6 +827,12 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
     readOrderFate: overrides.readOrderFate || (rpc && listPayoutObjects
       ? (persisted) => readStoredOrderFate({ persisted, rpc, listPayoutObjects })
       : null),
+    readPaymentInBlock: overrides.readPaymentInBlock || (rpc ? (persisted) => paymentInBlock(rpc, persisted.orderHash) : null),
+    readFilingDecision: overrides.readFilingDecision || (rpc ? (persisted) => decidedByFiling(rpc, persisted.filings) : null),
+    settleOrderOnChain: overrides.settleOrderOnChain || (rpc && listPayoutObjects
+      ? (persisted, noteFiling) => settleStoredOrder({ rpc, persisted, listPayoutObjects, noteFiling })
+      : null),
+    blockWaitMs: overrides.blockWaitMs ?? Math.min(Math.max(Number(env?.TASKNODE_FASTPAY_BLOCK_WAIT_MS ?? 90_000) || 0, 0), 300_000),
     env,
   });
   return {

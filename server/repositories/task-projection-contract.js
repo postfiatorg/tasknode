@@ -254,6 +254,8 @@ export function publicTask(row) {
       routingProfileDigest: generatedTask.routing_profile_digest || networkTask.routing_profile_digest || undefined,
       paymentLane: safeText(metadata.payment_lane || metadata.reward_payment_guard?.lane || metadata.lastTransitionMetadata?.payment_lane || "", 40) || undefined,
       orderHash: safeText(metadata.order_hash || metadata.reward_payment_guard?.order_hash || metadata.lastTransitionMetadata?.order_hash || "", 128) || undefined,
+      // The reward was sent and no block contains it yet. The task is not shown as rewarded before that.
+      rewardPayment: metadata.reward_payment_guard?.lane === "fastpay" && ["submitting", "submit_unknown"].includes(metadata.reward_payment_guard?.status) ? "waiting_for_block" : undefined,
       chainId: safeText(metadata.chainId || metadata.chain_id || metadata.l1Anchor?.chainId || "", 80) || undefined,
     },
   };
