@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { executeFastPayMerge, executeFastPayTransfer, executeUnwrapFromFastPay } from './fastpay.js';
-import { returnedPayments, saveOrder, savedOrders, seenPayment, settleOrder, splitHeldCoins } from './fastpay-orders.js';
+import { returnedPayments, saveOrder, savedOrders, seenPayment, settleOrder, settleOrders, splitHeldCoins } from './fastpay-orders.js';
 import { memoryStorage } from './test-storage.mjs';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 import * as wasm from '../wasm/postfiat_wallet_wasm.js';
@@ -179,4 +179,53 @@ test('a payment shown as on its way that comes back is told until it was seen', 
   assert.equal(savedOrders(owner, w.storage).length, 0);
   seenPayment(owner, told.lockId, w.storage);
   assert.deepEqual(returnedPayments(owner, w.storage), []);
+});
+
+// The filing itself is stood in for here: which order is worked on when, and that a hanging one is left behind.
+test('two saved orders, the first one hangs: the certificate of the second is handed in first, and in time', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const storage = memoryStorage(), log = [], turn = () => new Promise(resolve => { setImmediate(resolve); });
+  const order = (id, n, closes) => ({ order: { recovery: { lock_id: n.repeat(48), committee_epoch: 1, owner_key_epoch: 1, valid_from_height: closes - 20, expires_at_height: closes - 10, recovery_closes_at_height: closes },
+    domain, inputs: [{ id, version: 1 }], outputs: [{ owner_pubkey_hex: owner, value: 1, asset: 'PFT' }], fee: 1, nonce: 1, memos: [] }, owner_pubkey_hex: owner, owner_signature_hex: 'aa' });
+  const save = (id, n, closes) => saveOrder({ operation: 'transfer', kind: 'transfer', signedOrder: order(id, n, closes), inputs: [{ value: 5 }], storage });
+  const old = await save(coins[0].id, 'c1', 170), young = await save(coins[1].id, 'c2', 178); young.certificate = { votes: [] };
+  const committee = { committee_epoch: 1, quorum: 5, new_orders_through_height: 500000, validators }, txId = 'ee'.repeat(48);
+  const stand = { wallet_build_fastpay_recovery_filing: (_, request) => request };
+  let answerLate;
+  const call = async (method, params) => {
+    if (method === 'status') return ok({ block_height: 171 });
+    if (method === 'tx') return { ok: false, error: { code: 'rpc_tx_not_found' } };
+    if (method === 'owned_recovery_status') return ok({ status: 'open_or_unknown' });
+    if (method === 'fastpay_recovery_committee') return ok({ committee });
+    if (method === 'owned_cancel_attest_v3') return ok({});
+    if (method === 'receipts') return ok({ receipts: [{ tx_id: txId, accepted: true, code: 'fastpay_recovery_cancelled' }] });
+    const kind = JSON.parse(params.fastlane_primary_json).operation.kind; log.push(kind);
+    if (kind === 'fast_pay_recovery_reveal') return ok({ tx_id: 'dd'.repeat(48), receipts: [{ tx_id: 'dd'.repeat(48), accepted: true, code: 'fastpay_recovery_certificate_revealed' }] });
+    return new Promise(resolve => { answerLate = () => resolve(ok({ tx_id: txId })); });      // hangs
+  };
+  const outcomes = []; let done = false;
+  const pass = settleOrders({ records: [old, young], tip: 171, readTip: async () => 171, settle: async record => { outcomes.push(await settleOrder({ call, wasm: stand, record, storage })); } }).then(all => { done = all; });
+  for (let i = 0; i < 40; i++) await turn();
+  assert.deepEqual(log, ['fast_pay_recovery_reveal', 'fast_pay_recovery_decision']);
+  assert.equal(outcomes[0].reason, 'revealed'); assert.equal(done, false);
+  t.mock.timers.tick(15_000); await pass;
+  assert.equal(done, true, 'the pass ended after 15 s'); assert.equal(outcomes[1].reason, 'filed'); assert.equal(savedOrders(owner, storage).length, 2);
+  // The answer comes much later. It is noted, and the next pass proves the end with it.
+  answerLate(); for (let i = 0; i < 40; i++) await turn();
+  const again = savedOrders(owner, storage).find(record => record.filed?.includes(txId)); assert.ok(again);
+  assert.equal((await settleOrder({ call, wasm: stand, record: again, storage })).outcome, 'freed');
+  assert.equal(savedOrders(owner, storage).length, 1);
+});
+
+test('a late answer does not bring a settled order back', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = wire({ votes: 3 }); w.args.storage = w.storage; const turn = () => new Promise(resolve => { setImmediate(resolve); });
+  const p = send(w.args).catch(() => {}); for (let i = 0; i < 40; i++) await turn(); t.mock.timers.tick(3000); await p;
+  const [record] = savedOrders(owner, w.storage), committee = { committee_epoch: 1, quorum: 5, new_orders_through_height: 500000, validators }; let answer, cancelled = false;
+  const call = async method => method === 'status' ? ok({ block_height: 175 }) : method === 'tx' ? { ok: false, error: { code: 'rpc_tx_not_found' } } : method === 'fastpay_recovery_committee' ? ok({ committee })
+    : method === 'owned_recovery_status' ? ok({ status: cancelled ? 'cancelled' : 'open_or_unknown' }) : method === 'owned_cancel_attest_v3' ? ok({}) : new Promise(resolve => { answer = () => resolve(ok({ tx_id: 'ee'.repeat(48) })); });
+  const stand = { wallet_build_fastpay_recovery_filing: (_, request) => request };
+  const first = settleOrder({ call, wasm: stand, record, storage: w.storage }); for (let i = 0; i < 40; i++) await turn(); t.mock.timers.tick(15_000); assert.equal((await first).reason, 'filed');
+  cancelled = true; assert.equal((await settleOrder({ call, wasm: stand, record: savedOrders(owner, w.storage)[0], storage: w.storage })).outcome, 'freed');
+  answer(); for (let i = 0; i < 40; i++) await turn(); assert.equal(savedOrders(owner, w.storage).length, 0);
 });

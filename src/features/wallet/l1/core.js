@@ -15,7 +15,7 @@ import {
   retryFastPayApply,
   waitForAccountSync,
 } from './lib/fastpay.js';
-import { returnedPayments, savedOrders, seenPayment, settleOrder, splitHeldCoins } from './lib/fastpay-orders.js';
+import { returnedPayments, savedOrders, seenPayment, settleOrder, settleOrders, splitHeldCoins } from './lib/fastpay-orders.js';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './lib/utils.js';
 import { appointedEverydayKey } from '../../../../shared/l1-everyday-key.js';
 
@@ -184,11 +184,12 @@ export class L1WalletCore {
     const due = savedOrders(owner).filter(record => Date.now() - record.savedAt >= minAgeMs);
     if (!due.length) return [];
     const call = (method, params, timeoutMs) => { this.assertCurrent(generation); return this.call(method, params, timeoutMs); };
-    const status = rpcResult(await call('status', {})), tip = Number(status?.block_height ?? status?.height);
+    const readTip = async () => { const status = rpcResult(await call('status', {})); return Number(status?.block_height ?? status?.height); };
+    const tip = await readTip();
     if (tip === this.#settledAt) return [];
     const wasm = await initWasm();
     const outcomes = [];
-    for (const record of due) {
+    const all = await settleOrders({ records: due, tip, readTip, settle: async record => {
       this.assertCurrent(generation);
       try {
         const outcome = await settleOrder({ call, wasm, record,
@@ -199,9 +200,9 @@ export class L1WalletCore {
         this.assertCurrent(generation);
         outcomes.push({ outcome: 'waiting', reason: 'error', detail: String(error?.message || error).slice(0, 300) });
       }
-    }
+    } });
     // An error is tried again at the same height, everything else after the next block.
-    if (outcomes.every(row => row.reason !== 'error')) this.#settledAt = tip;
+    if (all && outcomes.every(row => row.reason !== 'error')) this.#settledAt = tip;
     return outcomes;
   }
   #startSettling() {

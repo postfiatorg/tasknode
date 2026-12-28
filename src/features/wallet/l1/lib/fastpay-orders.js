@@ -11,7 +11,7 @@ const SCHEMA = 'tasknode-fastpay-order-v1';
 const LOCK_ID = /^[0-9a-f]{96}$/;
 const ATTEST_PARALLEL = 3; // the gateway takes eight open submissions per wallet and closes the connection above that
 const FILING_TRIES = 4;
-const RECEIPT_WAIT_MS = 60_000;
+const FILING_WAIT_MS = 15_000; // then the chain is read again after the next block; the answer may still come
 const ORDER_NOT_LISTED_BLOCKS = 20;
 const FINISHED_KEPT = 20;
 const prefix = owner => `fastpay:order:v1:${CHAIN_ID}:${GENESIS_HASH}:${String(owner).toLowerCase()}:`;
@@ -59,6 +59,16 @@ export async function saveOrder({ operation, kind, signedOrder, inputs, storage 
 export function noteOrder(record, change, storage) {
   Object.assign(record, change);
   try { write(record, storage ?? browserStorage()); } catch { /* the order written before stays */ }
+}
+
+// May come long after the wallet went on: only the stored record counts, and one that is settled stays settled.
+function noteFiling(record, txId, storage) {
+  try {
+    const now = JSON.parse(storage.getItem(prefix(ownerOf(record)) + lockOf(record)));
+    if (!now || now.done) return;
+    record.filed = now.filed = [...(now.filed ?? []), txId].slice(-FILING_TRIES);
+    write(now, storage);
+  } catch { /* the next pass files again */ }
 }
 
 // A browser that blocks storage has no saved orders: nothing could be sent from it either.
@@ -186,21 +196,27 @@ async function collectCancelAttestations(call, committee, wire) {
   return got;
 }
 
-// Files a reveal or a decision and returns the chain's receipt. The answer may be lost; the next pass then reads
-// what the chain did. A second filing of the same thing changes nothing.
+const later = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+const LATE = Symbol('no answer yet');
+
+// Files a reveal or a decision and returns the chain's receipt, or LATE. One hanging filing must not hold up the other
+// orders. Its answer is still noted when it comes: the receipt proves later how the order ended. A second filing of
+// the same thing changes nothing.
 async function file(call, filing, sent) {
-  const submitted = rpcResult(await call('mempool_submit_fastlane_primary_finality', { fastlane_primary_json: filing }, 180_000));
-  const txId = submitted?.tx_id;
-  if (!txId) throw new Error('Filing returned no transaction id');
-  sent(txId);
-  const deadline = Date.now() + RECEIPT_WAIT_MS;
-  let receipt = explicitReceipt(txId, submitted);
-  while (!receipt && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    const response = await call('receipts', { tx_id: txId });
-    if (response?.ok) receipt = explicitReceipt(txId, response.result);
-  }
-  return receipt;
+  let waited = false;
+  const answer = (async () => {
+    const submitted = rpcResult(await call('mempool_submit_fastlane_primary_finality', { fastlane_primary_json: filing }, 180_000));
+    const txId = submitted?.tx_id;
+    if (!txId) throw new Error('Filing returned no transaction id');
+    sent(txId);
+    for (let receipt = explicitReceipt(txId, submitted); ; await later(1000)) {
+      if (receipt || waited) return receipt;
+      const response = await call('receipts', { tx_id: txId });
+      if (response?.ok) receipt = explicitReceipt(txId, response.result);
+    }
+  })();
+  answer.catch(() => {});
+  return Promise.race([answer, later(FILING_WAIT_MS).then(() => { waited = true; return LATE; })]);
 }
 
 // The signing module verifies the witnesses and picks the quorum. The chain names the form it takes from a height on.
@@ -217,7 +233,7 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
   const { order } = record.signed_order, recovery = order.recovery, lockId = recovery.lock_id;
   const expires = Number(recovery.expires_at_height), closes = Number(recovery.recovery_closes_at_height);
   const done = outcome => { finish(record, outcome, storage); return { lockId, outcome, kind: record.kind, heldAtoms: record.heldAtoms }; };
-  const sent = txId => noteOrder(record, { filed: [...(record.filed ?? []), txId].slice(-FILING_TRIES) }, storage);
+  const sent = txId => noteFiling(record, txId, storage);
   const wait = (reason, detail) => ({ lockId, outcome: 'waiting', reason, detail, closesAtHeight: closes });
 
   let status = rpcResult(await call('status', {})), tip = height(status);
@@ -236,7 +252,9 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
   if (record.certificate && !record.applied && tip <= expires) {
     // The answer to the first delivery was lost. This is the same payment, it cannot be paid twice.
     const method = record.operation === 'unwrap' ? 'owned_unwrap_apply_v3' : 'owned_apply_v3';
-    const response = await call(method, { cert_json: JSON.stringify(record.certificate) });
+    const delivery = call(method, { cert_json: JSON.stringify(record.certificate) });
+    delivery.catch(() => {});
+    const response = await Promise.race([delivery, later(FILING_WAIT_MS)]);
     if (response?.ok) { noteOrder(record, { applied: true }, storage); return wait('applied'); }
     return wait('apply', response?.error?.code);
   }
@@ -247,7 +265,7 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
     const committee = await committeeFor(call, recovery.committee_epoch);
     const reveal = { kind: 'fast_pay_recovery_reveal', certificate: { operation: record.operation, certificate: record.certificate } };
     const receipt = await file(call, buildFiling(wasm, committee, reveal, status, tip + 1), sent);
-    return wait('revealed', receipt?.code);
+    return wait('revealed', receipt === LATE ? 'no answer yet' : receipt?.code);
   }
   if (tip + 1 < closes) return wait(decided.status === 'certificate_revealed' ? 'revealed' : 'closing');
 
@@ -272,6 +290,7 @@ export async function settleOrder({ call, wasm, record, storage = browserStorage
     } };
     try {
       const receipt = await file(call, buildFiling(wasm, committee, decision, status, tip + 1), sent);
+      if (receipt === LATE) return wait('filed');
       last = receipt?.code || 'no_receipt';
       if (receipt?.accepted && last === 'fastpay_recovery_cancelled') return done('freed');
       if (receipt?.accepted && last === 'fastpay_recovery_confirmed') return done('paid');
@@ -292,4 +311,22 @@ async function afterClose({ record, tip, closes, listCoins }) {
   if (now.every((coin, i) => coin && Number(coin.version) > Number(inputs[i].version))) return 'freed';
   if (now.every(coin => !coin)) return 'used';
   return null;
+}
+
+const HANDED_IN_TOGETHER = 3;
+const lastTried = new Map();
+// One pass over all saved orders. A certificate has a deadline, a cancellation has none: so all certificates go first,
+// several at a time, and the pass ends as soon as there is a new block while certificates are still waiting.
+export async function settleOrders({ records, tip, settle, readTip }) {
+  const timed = record => Boolean(record.certificate) && tip + 1 < Number(record.signed_order.order.recovery.recovery_closes_at_height);
+  const first = records.filter(timed), rest = records.filter(record => !timed(record));
+  await Promise.all(Array.from({ length: HANDED_IN_TOGETHER }, async () => { for (let record; (record = first.shift());) await settle(record); }));
+  const waiting = records.some(timed);
+  rest.sort((a, b) => (lastTried.get(lockOf(a)) ?? 0) - (lastTried.get(lockOf(b)) ?? 0));   // the one that hung last time comes last
+  for (const [i, record] of rest.entries()) {
+    if (i && waiting && await readTip() > tip) return false;
+    await settle(record);
+    lastTried.set(lockOf(record), Date.now());
+  }
+  return true;
 }
