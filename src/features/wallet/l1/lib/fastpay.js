@@ -2,7 +2,7 @@
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
 import { rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
-import { FIRST_BLOCK, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { FIRST_BLOCK, ON_HOLD, voteNotLocked, voteSoon } from './fastpay-answers.js';
 import { adoptOrder, dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
 import {
@@ -830,6 +830,7 @@ async function voteAndApply({ call, wasm, context, built, operation, kind, stora
       dropOrder(saved, storage);
       const reason = error.failures[0]?.message || 'no answer', held = error.failures.find(failure => failure.heldOrder)?.heldOrder;
       if (held && adoptOrder(held, built.signedOrder, storage)) error.message = 'This PFT is held by another payment of this wallet, from another device, browser or an earlier visit. Nothing was sent. This wallet now settles that payment too; the rest of your PFT can be used at once.';
+      else if (error.failures.some(failure => ON_HOLD.test(failure.message))) error.message = 'FastPay is paused for maintenance. Nothing was sent. Normal payments (L1 Consensus) work.';
       else error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))
         ? 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.'
         : `The validators did not accept the payment (${reason}). Nothing was sent.`;

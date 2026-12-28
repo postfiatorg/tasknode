@@ -4,7 +4,9 @@
 export const FIRST_BLOCK = /^FastPay input is waiting for its first certified block/;
 const NOT_ROUTED = /^could not route request$/;
 const GATEWAY = /^(This PFT is held by another payment of this wallet|Task Node could not check this payment)\. Nothing was sent\./;
-const NOT_LOCKED = [FIRST_BLOCK, GATEWAY, /^FastPay v3 (transfer|unwrap) admission failed: /, NOT_ROUTED, /^authenticated mutation rate limit exceeded$/];
+// The entrance answers a request for a vote with this while FastPay is on hold, for example when validators are updated.
+export const ON_HOLD = /^RPC method not allowed$/;
+const NOT_LOCKED = [FIRST_BLOCK, GATEWAY, ON_HOLD, /^FastPay v3 (transfer|unwrap) admission failed: /, NOT_ROUTED, /^authenticated mutation rate limit exceeded$/];
 export const voteNotLocked = message => NOT_LOCKED.some(pattern => pattern.test(message));
 // Answers that change with the next block or status read.
 export const voteSoon = message => FIRST_BLOCK.test(message) || NOT_ROUTED.test(message);
