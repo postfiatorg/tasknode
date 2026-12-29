@@ -158,6 +158,7 @@ export function cancelledOrderHistory(cancelled = null) {
         objectId: cancelled.objectId,
         objectVersion: cancelled.objectVersion,
         cancellation: typeof cancelled.cancellation === "string" ? cancelled.cancellation : cancelled.cancellation?.kind || "cancelled",
+        ...(cancelled.receiptWithoutBlock ? { receiptWithoutBlock: cancelled.receiptWithoutBlock } : {}),
       },
     ],
   };
@@ -287,7 +288,7 @@ export async function collectCancelAttestations({ rpc, signedOrder, committeeRep
         validator_id: validatorId, order_json: orderJson, attesting_epoch: Number(attestingEpoch || committee.committee_epoch),
       });
     } catch (error) {
-      refusals.push({ validatorId, error: safeText(error?.message || error, 300) });
+      refusals.push({ validatorId, error: safeText([error?.message || error, error?.detail].filter(Boolean).join(": "), 300) });
       continue;
     }
     const form = answer?.validator_id === validatorId

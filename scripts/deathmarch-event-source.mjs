@@ -54,6 +54,10 @@ function databaseEventsEnabled(env = process.env) {
   return env.DEATHMARCH_DATABASE_EVENTS_ENABLED !== "false" && Boolean(deathmarchDatabaseUrl(env));
 }
 
+function walletEventsEnabled(env = process.env) {
+  return env.DEATHMARCH_WALLET_EVENTS_ENABLED !== "false";
+}
+
 export function observeDeathmarchDatabasePool(pool, { logger = console } = {}) {
   if (!pool || typeof pool.on !== "function") {
     throw new Error("deathmarch_database_pool_invalid");
@@ -199,6 +203,7 @@ async function loadEventsFromWallet({
   env = process.env,
   chainHistoryImpl = fetchHistoricalAccountTransactions,
 } = {}) {
+  if (!walletEventsEnabled(env)) return [];
   const history = await chainHistoryImpl({ walletAddress: wallet, limit, maxPages, env });
   const pointers = extractPftPointerEvents(safeArray(history?.transactions), wallet)
     .filter((pointer) => TASK_KIND_LABELS.has(safeText(pointer.kindLabel, 80).toUpperCase()));

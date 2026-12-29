@@ -16,6 +16,8 @@ const runtimeFiles = [
   "lib/prompt-client.mjs",
   "lib/prompt-mcp.mjs",
   "lib/prompt-agent-config.mjs",
+  "lib/profiles.mjs",
+  "lib/help.mjs",
 ];
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 let releasePromise;

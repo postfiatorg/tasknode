@@ -6,7 +6,10 @@ import { ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { databaseEnabled } from "../db/pool.js";
 import { fetchOwnedObjectsPaged } from "./terminal-balance.js";
 import { noRecipientKeyError, readRecipientAccount, recipientKeyNotOnChain } from "./fastpay-pool-sync.js";
+import { withNormalPayment } from "./fastpay-normal-payment.js";
+import { readCoinViewFrom } from "./fastpay-payout-repair.js";
 import { readStoredOrderFate } from "./fastpay-stuck-orders.js";
+import { decidedByFiling, paymentInBlock, settleStoredOrder } from "./fastpay-order-settle.js";
 import { pinRawCidv1Block } from "../context-ipfs.js";
 import {
   findLinkedL1WalletOwner,
@@ -242,6 +245,8 @@ export async function resolveFastPayRecipient({
   rpc = null,
   fetchImpl = fetch,
   allowUnboundAccountLookup = false,
+  // The caller can also pay without a payment key: the chain's word that there is none is then an answer, no error.
+  allowNoKey = false,
   getLinkedL1WalletFn = getLinkedL1Wallet,
   findLinkedL1WalletOwnerFn = findLinkedL1WalletOwner,
 } = {}) {
@@ -390,6 +395,7 @@ export async function resolveFastPayRecipient({
 
   // Codex P0-7: Require positive same-address verification for EVERY Option D recipient key;
   // if mismatched or unlinked, query on-chain `account` RPC and fail closed if unavailable or conflicting.
+  const withoutKey = () => ({ recipientAccount, recipientPubkeyHex: "", recipientXWingPublicKey: null, serviceXWingPublicKey: null, keyEpoch: 0, linkedWallet, walletRelinkMismatch, resolutionSource: "onchain_no_key", recipientHasNoKey: true });
   const storedPubkeyHex = recipientPubkeyHex; // what the row or Task Node's own link said, before the chain is asked
   const needsOnchainLookup = isOptionDAddress(recipientAccount) && (
     !recipientPubkeyHex
@@ -403,7 +409,11 @@ export async function resolveFastPayRecipient({
       const acctResp = await readRecipientAccount(rpcClient, recipientAccount, walletRelinkMismatch
         ? "fastpay_recipient_wallet_relinked_onchain_key_unavailable" : undefined);
       const onchain = extractOnchainAccountEverydayKey(acctResp, recipientAccount);
-      if (!onchain?.everydayPubkeyHex) throw noRecipientKeyError(acctResp, recipientAccount);
+      if (!onchain?.everydayPubkeyHex) {
+        const missing = noRecipientKeyError(acctResp, recipientAccount);
+        if (allowNoKey && missing.statesNoKey) return withoutKey();
+        throw missing;
+      }
       if (onchain?.everydayPubkeyHex) {
         if (rowSuppliedPubkey && rowPubkeyHex !== onchain.everydayPubkeyHex) {
           throw Object.assign(new Error("fastpay_recipient_pubkey_onchain_mismatch"), {
@@ -462,7 +472,11 @@ export async function resolveFastPayRecipient({
     if (rpcClient && resolutionSource !== "onchain_account_rpc") {
       const answer = await readRecipientAccount(rpcClient, recipientAccount);
       const onChainKey = extractOnchainAccountEverydayKey(answer, recipientAccount)?.everydayPubkeyHex || "";
-      if (!onChainKey) throw noRecipientKeyError(answer, recipientAccount);
+      if (!onChainKey) {
+        const missing = noRecipientKeyError(answer, recipientAccount);
+        if (allowNoKey && missing.statesNoKey) return withoutKey();
+        throw missing;
+      }
       if (onChainKey !== recipientPubkeyHex) throw recipientKeyNotOnChain(recipientAccount);
     }
   }
@@ -810,6 +824,11 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
       }
     : null);
 
+  // A filing is answered with its block, on a chain with a block a minute long after the usual limit. Without the answer
+  // the receipt that proves a decided payment would be unknown.
+  let patient = null;
+  const patientRpc = () => (overrides.rpc ? rpc : (patient ||= createFastPayL1RpcClient(env, { ...(overrides.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}), timeoutMs: 120_000 }) || rpc));
+
   const driver = createFastPayPayoutDriver({
     chainId,
     store,
@@ -821,6 +840,7 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
     fastpayDomain,
     fastpayRecoveryWindow,
     listPayoutObjects,
+    readCoinView: overrides.readCoinView || (rpc && isOptionDSigner ? () => readCoinViewFrom(rpc, payoutSigner.publicKeyHex) : null),
     submitFastPayOrder,
     queryFastPayOrder,
     verifyFastPayCertificate,
@@ -832,10 +852,18 @@ export function createConfiguredFastPayDriver(env = process.env, db = null, over
     readOrderFate: overrides.readOrderFate || (rpc && listPayoutObjects
       ? (persisted) => readStoredOrderFate({ persisted, rpc, listPayoutObjects })
       : null),
+    readPaymentInBlock: overrides.readPaymentInBlock || (rpc ? (persisted) => paymentInBlock(rpc, persisted.orderHash) : null),
+    readFilingDecision: overrides.readFilingDecision || (rpc ? (persisted) => decidedByFiling(rpc, persisted.filings) : null),
+    settleOrderOnChain: overrides.settleOrderOnChain || (rpc && listPayoutObjects
+      ? (persisted, noteFiling) => settleStoredOrder({ rpc: patientRpc(), persisted, listPayoutObjects, noteFiling })
+      : null),
+    blockWaitMs: overrides.blockWaitMs ?? Math.min(Math.max(Number(env?.TASKNODE_FASTPAY_BLOCK_WAIT_MS ?? 90_000) || 0, 0), 300_000),
     env,
   });
   return {
-    ...driver,
+    ...withNormalPayment(driver, { rpc, send: (method, params) => patientRpc()(method, params), signer: payoutSigner, domain: fastpayDomain, keyEpoch: driver.keyEpoch, env,
+      readOrderFate: rpc && listPayoutObjects ? (persisted) => readStoredOrderFate({ persisted, rpc, listPayoutObjects }) : null,
+      ...(overrides.blockWaitMs === undefined ? {} : { blockWaitMs: overrides.blockWaitMs }), ...overrides.normalPayment }),
     rpc: rpc || null,
   };
 }

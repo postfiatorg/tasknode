@@ -62,6 +62,7 @@
     "ethereum-deposit-repository-smoke": "node scripts/ethereum-deposit-repository-smoke.mjs",
     "evm-wallet-pay-smoke": "node scripts/evm-wallet-pay-smoke.mjs",
     "terminal-auth-repository-smoke": "node scripts/terminal-auth-repository-smoke.mjs",
+    "tasknode-cli-profiles-smoke": "node scripts/tasknode-cli-profiles-smoke.mjs",
     "tasknode-cli-smoke": "node scripts/tasknode-cli-smoke.mjs",
     "trusted-proxy-rate-limit-smoke": "node scripts/trusted-proxy-rate-limit-smoke.mjs",
     "account-data-lifecycle-smoke": "node scripts/account-data-lifecycle-smoke.mjs",

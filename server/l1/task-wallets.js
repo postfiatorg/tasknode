@@ -3,9 +3,14 @@
 import { getLinkedL1Wallet, getLinkedWallet as readLinkedWallet } from "../repositories/account-wallets.js";
 import { getAccountNetworkModeSnapshot, NETWORK_MODES } from "./account-network-mode.js";
 
+export const L1_TASKS_UNAVAILABLE = Object.freeze({
+  code: "l1_tasks_unavailable",
+  message: "Your Post Fiat L1 tasks can't be loaded right now, so only your Legacy tasks are shown. Try again in a minute.",
+});
 const linkedAddress = (wallet) => (wallet?.status === "linked" ? String(wallet.address || "") : "");
 
 // { active, other, legacy }: the wallet of the current network, of the other one, and the old-network wallet.
+// If the L1 wallet can't be read, the old-network list still loads, and `notice` says that the rest is missing.
 export async function taskWalletsForAccount({
   accountId = "",
   getLinkedWallet = readLinkedWallet,
@@ -13,7 +18,13 @@ export async function taskWalletsForAccount({
 } = {}) {
   const legacy = linkedAddress(await getLinkedWallet({ accountId }));
   if (!accountId) return { active: legacy, other: "", legacy };
-  const snapshot = await getSnapshot(accountId, { throwOnWalletError: true });
+  let snapshot;
+  try {
+    snapshot = await getSnapshot(accountId, { throwOnWalletError: true });
+  } catch (error) {
+    console.warn("task_wallets_l1_read_failed", { code: error?.code || "error" });
+    return { active: legacy, other: "", legacy, notice: L1_TASKS_UNAVAILABLE };
+  }
   const l1 = snapshot.l1WalletLinked ? String(snapshot.l1Address || "") : "";
   return snapshot.mode === NETWORK_MODES.L1_TESTNET_1
     ? { active: l1, other: legacy, legacy }

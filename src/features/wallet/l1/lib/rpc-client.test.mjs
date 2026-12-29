@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { RpcClient, isL1TransportError, isL1UnsupportedMethodError, l1ReadRetryDelayMs } from './rpc-client.js';
+import { RpcClient, isL1TransportError, isL1UnsupportedMethodError, l1ReadError, l1ReadRetryDelayMs } from './rpc-client.js';
 import { L1_SUBMIT_METHODS } from './rpc-methods.js';
 
 function createFakeWebSocketClass(onCreate) {
@@ -241,6 +241,12 @@ test('l1ReadRetryDelayMs retries reads once on closed socket but never retries s
     assert.equal(l1ReadRetryDelayMs({ method, attempt: 0, error: sendErr, submitMethods: L1_SUBMIT_METHODS }), null);
     assert.equal(l1ReadRetryDelayMs({ method, attempt: 0, error: gatewayErr, submitMethods: L1_SUBMIT_METHODS }), null);
   }
+
+  // A question that got no answer speaks of no receipt; whatever may have moved money keeps its own words
+  assert.equal(l1ReadError(closedErr, 'account', L1_SUBMIT_METHODS).message, 'The chain cannot be reached just now (L1 connection closed).');
+  assert.equal(isL1TransportError(l1ReadError(closedErr, 'account', L1_SUBMIT_METHODS)), true);
+  for (const method of L1_SUBMIT_METHODS) assert.equal(l1ReadError(closedErr, method, L1_SUBMIT_METHODS), closedErr);
+  assert.equal(l1ReadError(unknownMethodErr, 'account', L1_SUBMIT_METHODS), unknownMethodErr);
 
   // Transport error classification keeps FastPay balance errors from silently returning 0
   assert.equal(isL1TransportError(closedErr), true);

@@ -95,6 +95,7 @@ export async function resolveTaskRewardPayoutLane({
         chainId: targetChainId,
         env,
         rpc: fastpayDriver?.rpc || null,
+        allowNoKey: fastpayDriver?.paysWithoutKey === true,
         ...(getLinkedL1WalletFn ? { getLinkedL1WalletFn } : {}),
         ...(findLinkedL1WalletOwnerFn ? { findLinkedL1WalletOwnerFn } : {}),
       })
@@ -309,6 +310,7 @@ export async function executeTaskRewardFastPayPayout({
     recipientPubkeyHex: fastpayRecipient.recipientPubkeyHex,
     recipientXWingPublicKey: fastpayRecipient.recipientXWingPublicKey,
     serviceXWingPublicKey: fastpayRecipient.serviceXWingPublicKey || null,
+    recipientHasNoKey: fastpayRecipient.recipientHasNoKey === true,
     amountAtoms: rewardAmountDrops,
     summary: summary || "Task Node reward payout",
     allowPerAccountOptIn: taskIsL1,
@@ -438,6 +440,7 @@ export async function reconcileDailyAirdropViaFastPayDriver({
     status,
     env,
     queryFastPayOrder: wrappedQueryFn,
+    assertInBlock: activeDriver?.assertInBlock || null,
     ...(effectiveVerifyFn ? { verifyFastPayCertificate: effectiveVerifyFn } : {}),
     markIssuanceSubmitted,
     updateReconciliationJson,

@@ -108,15 +108,11 @@ try {
     await page.command('Page.reload');
     await page.until(`performance.timeOrigin !== ${previous} && document.readyState === 'complete'`);
   };
-  const select = async () => {
-    const radio = `document.querySelector('[aria-label="Withdraw to Solana"]')`;
-    await page.until(`!!${radio}`); await page.evaluate(radio + '.click()');
-  };
-  await visible('Available from Ethereum deposits'); await select();
   await visible('withdrawal service is offline');
   await screenshots('closed');
   open = true;
-  await reload(); await select(); await visible('You can withdraw up to');
+  assert.doesNotMatch(await page.evaluate('document.body.innerText'), /Ethereum|MetaMask/);
+  await reload(); await visible('You can withdraw up to');
   assert.match(await page.evaluate('document.body.innerText'), /0\.02/);
   await click('Use my Phantom address');
   await page.evaluate(`const input = document.querySelector('[aria-label="Solana USDC withdrawal"] input[inputmode="decimal"]');

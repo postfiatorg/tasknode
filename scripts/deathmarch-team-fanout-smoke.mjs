@@ -116,6 +116,12 @@ assert.deepEqual(events.map((event) => `${event.member.handle}:${event.taskId}:$
 ].sort());
 assert.equal(new Set(events.map((event) => event.eventKey)).size, events.length, "eventKeys are unique across feeds");
 
+//    A dead history server stops the whole poll, unless the wallet feed is off.
+const deadHistory = { wallet: MANAGER.walletAddress, members: resolved.members, queryImpl: fakeQuery, chainHistoryImpl: async () => { throw new Error("history_unreachable"); } };
+await assert.rejects(loadDeathmarchEvents({ ...deadHistory, env }), /history_unreachable/);
+const databaseOnly = await loadDeathmarchEvents({ ...deadHistory, env: { ...env, DEATHMARCH_WALLET_EVENTS_ENABLED: "false" } });
+assert.deepEqual(databaseOnly.map((event) => event.eventKey), events.map((event) => event.eventKey), "database-only mode finds the same events");
+
 // 3. Posting: exactly one Discord post per event, attributed by handle, and a
 //    restart (second run against the same state file) posts nothing.
 const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "deathmarch-fanout-"));
@@ -175,6 +181,26 @@ assert.deepEqual(parseConfiguredMembers('[{"handle":"x","walletAddress":"rX","ac
 ]);
 const configuredOnly = await resolveDeathmarchMembers({ wallet: MANAGER.walletAddress, env: { ...env, DEATHMARCH_MEMBERS: "alphadev=rAlpha" }, queryImpl: async () => { throw new Error("must_not_query"); } });
 assert.deepEqual(configuredOnly.members.map((member) => member.walletAddress), [MANAGER.walletAddress, "rAlpha"]);
+
+// 6. A title-only member: the title and reward amount are posted, nothing the
+//    member wrote is, and no model is called. Other members are unaffected.
+const privateEvent = (schema, payload) => ({ ...sensitive, schema, eventKey: `private:${schema}`, actionKind: schema === "pf.reward.v1" ? "reward_outcome" : "initial_verification", payload: { schema, task_id: "task_alpha_1", title: "Feed inventory", ...payload } });
+const calls = [];
+const titleOnly = await processDeathmarchEvents({
+  events: [
+    privateEvent("pf.task.submission.v1", { description: "SECRET brief", response_text: "SECRET answer", evidence: { type: "text", text: "SECRET evidence" } }),
+    privateEvent("pf.reward.v1", { reward_pft: "12.5", reward_summary: "SECRET reason" }),
+  ],
+  dryRun: true, noState: true, stdout: () => {},
+  env: { ...env, VERCEL_AI_GATEWAY_API_KEY: "test", DEATHMARCH_TITLE_ONLY_HANDLES: "other, @AlphaDev" },
+  fetchImpl: async (url) => { calls.push(url); throw new Error("must_not_call"); },
+});
+assert.equal(titleOnly.failed, 0);
+assert.deepEqual(calls, [], "a private member's event never reaches a model");
+const texts = titleOnly.results.map((result) => result.summary);
+assert.equal(texts.some((text) => text.includes("SECRET")), false);
+assert.equal(texts.every((text) => text.includes("**Feed inventory**")), true);
+assert.equal(texts[1].includes("Reward: 12.5 PFT."), true);
 
 await fs.rm(tempDir, { recursive: true, force: true });
 console.log("deathmarch team fanout smoke ok");

@@ -5,14 +5,12 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
-    groups:
-      development-tooling:
-        dependency-type: development
-      production-patches:
-        dependency-type: production
-        update-types: ["patch", "minor"]
+    # Routine updates are done together by hand, about once a month. Security updates still open by themselves.
+    open-pull-requests-limit: 0
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

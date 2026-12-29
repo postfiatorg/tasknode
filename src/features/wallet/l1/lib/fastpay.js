@@ -1,9 +1,11 @@
 // Option D FastPay v3 client. Keep the signed order limit separate from RPC certificate JSON.
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION, isValidAddress } from './utils.js';
-import { rpcResult } from './rpc-client.js';
+import { isL1TransportError, rpcResult } from './rpc-client.js';
 import { explicitReceipt, requireAccepted } from './tx-builder.js';
 import { everydayKeyActiveFrom } from '../../../../../shared/l1-everyday-key.js';
-import { FIRST_BLOCK, ON_HOLD, OTHER_ORDER, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { FIRST_BLOCK, ON_HOLD, OTHER_ORDER, PFT_ONLY, PFT_ONLY_TEXT, voteNotLocked, voteSoon } from './fastpay-answers.js';
+import { depositBytes, transactionId } from './tx-id.js';
+import { WRAP } from './tx-outcome.js';
 import { adoptOrder, dropOrder, noteOrder, saveOrder } from './fastpay-orders.js';
 
 import {
@@ -769,7 +771,7 @@ async function collectValidatorVotes({ call, method, signedOrderJson, validators
             const reason = resp?.ok
               ? 'invalid validator vote response'
               : (resp?.error?.message || resp?.error?.code || `${method} refused`);
-            failures.push({ validator_id: validator.validatorId, message: reason, heldOrder: resp?.error?.held_order });
+            failures.push({ validator_id: validator.validatorId, message: reason, code: resp?.error?.code, heldOrder: resp?.error?.held_order });
           }
           maybeComplete();
         })
@@ -838,6 +840,7 @@ async function voteAndApply({ call, wasm, context, built, operation, kind, stora
       dropOrder(saved, storage);
       const reason = error.failures[0]?.message || 'no answer', held = error.failures.find(failure => failure.heldOrder)?.heldOrder;
       if (held && adoptOrder(held, built.signedOrder, storage)) error.message = 'This PFT is held by another payment of this wallet, from another device, browser or an earlier visit. Nothing was sent. This wallet now settles that payment too; the rest of your PFT can be used at once.';
+      else if (error.failures.some(failure => failure.code === PFT_ONLY)) error.message = PFT_ONLY_TEXT;
       else if (error.failures.some(failure => ON_HOLD.test(failure.message))) error.message = 'FastPay is paused for maintenance. Nothing was sent. Normal payments (L1 Consensus) work.';
       else error.message = error.failures.some(failure => FIRST_BLOCK.test(failure.message))
         ? 'This PFT has only just come in and can be spent after the next block. Nothing was sent. Please try again in a minute.'
@@ -875,16 +878,21 @@ export async function executeWrapToFastPay({
   everydayBackup,
   keyEpoch = 1,
   wasm,
+  outcomes = null, // TxOutcomes: finds out what became of it when the answer is lost
 }) {
+  outcomes?.assertNothingOpen(address);
   const amount = toBigIntAtoms(amountAtoms, 'wrap amount');
   const fee = toBigIntAtoms(feeAtoms, 'wrap fee', { allowZero: true });
-  const [acctResp, statusResp] = await Promise.all([call('account', { address }), call('status', {})]);
-  const acctResult = rpcResult(acctResp);
+  const read = async (method, params) => rpcResult(await call(method, params));
+  const [acctResult, status] = await Promise.all([read('account', { address }), read('status', {})]).catch(error => {
+    if (!isL1TransportError(error)) throw error;
+    throw Object.assign(new Error('The chain cannot be reached just now. Nothing was moved. Please try again in a moment.'), { code: 'l1_nothing_sent' });
+  });
   const account = acctResult?.account || acctResult;
-  const status = rpcResult(statusResp);
   const balance = toBigIntAtoms(account?.balance ?? 0, 'account balance', { allowZero: true });
   if (balance < amount + fee) throw new Error('Insufficient L1 consensus PFT balance to wrap');
   const sequence = Number(account?.sequence ?? 0) + 1;
+  await outcomes?.assertPlace(address, sequence);
   const built = buildWrapToFastPay({
     address,
     ownerPublicKeyHex,
@@ -896,9 +904,18 @@ export async function executeWrapToFastPay({
     keyEpoch,
     wasm,
   });
-  const submitRes = rpcResult(await call(built.method, built.params, 180_000));
+  const saved = outcomes?.save({ address, method: built.method, params: built.params, quoteHeight: built.deposit.valid_through_height - 100, validThrough: built.deposit.valid_through_height, txId: transactionId(depositBytes(built.deposit, keyEpoch), keyEpoch),
+    signed: { unsigned: { transaction_kind: WRAP, sequence, fee: Number(fee), amount: Number(amount) } }, intent: { kind: 'wrap', amount } });
+  const lost = async error => {
+    if (!saved) throw error;
+    const { txId, receipt } = await outcomes.follow(saved, error);
+    return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee, sequence };
+  };
+  let submitRes;
+  try { submitRes = rpcResult(await call(built.method, built.params, 180_000)); }
+  catch (error) { return lost(error); }
   const txId = submitRes?.tx_id;
-  if (typeof txId !== 'string' || !txId) throw new Error('Wrap submission returned no transaction id');
+  if (typeof txId !== 'string' || !txId) return lost(new Error('L1 RPC timed out: wrap submission returned no transaction id'));
   let receipt = explicitReceipt(txId, submitRes);
   const deadline = Date.now() + 30_000;
   const PERMANENT_POLL_CODES = new Set(['l1_method_not_allowed', 'l1_custody_material_rejected', 'l1_invalid_request']);
@@ -926,6 +943,8 @@ export async function executeWrapToFastPay({
       );
     }
   }
+  if (!receipt && saved) return lost(new Error('L1 RPC timed out: no receipt yet'));
+  if (saved) outcomes.done(saved);
   return { txId, receipt: requireAccepted(txId, receipt), amountAtoms: amount, feeAtoms: fee, sequence };
 }
 

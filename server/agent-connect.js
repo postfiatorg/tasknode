@@ -418,7 +418,7 @@ export async function handleAgentConnectRoute(params) {
   const { res, url, origin } = params;
   const pathname = url.pathname;
   if (await handleAgentRelease(params)) return true;
-  const promptInstallFiles = ['package.json','package-lock.json','lib/prompt-crypto.mjs','lib/prompt-device.mjs','lib/prompt-stats.mjs','lib/prompt-pad.mjs','lib/prompt-client.mjs','lib/prompt-mcp.mjs','lib/prompt-agent-config.mjs'];
+  const promptInstallFiles = ['package.json','package-lock.json','lib/prompt-crypto.mjs','lib/prompt-device.mjs','lib/prompt-stats.mjs','lib/prompt-pad.mjs','lib/prompt-client.mjs','lib/prompt-mcp.mjs','lib/prompt-agent-config.mjs','lib/profiles.mjs','lib/help.mjs'];
   if (pathname.startsWith('/install/') && promptInstallFiles.includes(pathname.slice('/install/'.length))) {
     await sendCliFile(res,pathname.slice('/install/'.length),'text/plain; charset=utf-8');
     return true;

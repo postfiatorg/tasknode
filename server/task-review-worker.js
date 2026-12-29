@@ -46,6 +46,7 @@ export {
 } from "./task-review-evidence.js";
 export { taskReviewWorkerInternals } from "./task-review-reward.js";
 
+import { heldRewardAccounts, isRewardHoldError, noteHeldRewards, REWARD_HOLD_RETRY } from "./reward-hold.js";
 import { reconcileRewardPayments } from "./task-reward-reconciliation.js";
 import { sweepUnsettledFastPayPayouts } from "./l1/fastpay-payout-sweep.js";
 import { recoverAbandonedReviewPublications } from "./task-review-recovery.js";
@@ -80,7 +81,9 @@ export async function processTaskReviewQueueOnce({
     }
   }
 
-  const responses = await claimVerificationResponses({ limit });
+  const held = await noteHeldRewards({ env }).catch((error) => { logger.warn?.("reward_hold_note_failed", { error: safeText(error?.message, 200) }); return 0; });
+  if (held) logger.info?.("reward_hold_noted", { accounts: heldRewardAccounts(env).length, tasks: held });
+  const responses = await claimVerificationResponses({ limit, env });
   for (const row of responses) {
     try {
       results.push(await processVerificationResponse(row, { logger, fastpayDriver: resolvedFastPayDriver, env }));
@@ -94,7 +97,7 @@ export async function processTaskReviewQueueOnce({
         taskId: row.task_id,
         workerName: "reward_scoring",
         error: message,
-        ...(blacklisted ? BLACKLIST_PARK_RETRY : noKey ? NO_RECIPIENT_KEY_PARK_RETRY : { retryMode: "exponential" }),
+        ...(blacklisted ? BLACKLIST_PARK_RETRY : noKey ? NO_RECIPIENT_KEY_PARK_RETRY : isRewardHoldError(error) ? REWARD_HOLD_RETRY : { retryMode: "exponential" }),
       }).catch(() => null);
       logger.warn?.(
         blacklisted ? "task_reward_scoring_parked_blacklisted" : noKey ? "task_reward_scoring_parked_no_recipient_key" : "task_reward_scoring_failed",

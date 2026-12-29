@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { executeFastPayMerge, executeFastPayTransfer, executeUnwrapFromFastPay } from './fastpay.js';
-import { returnedPayments, saveOrder, savedOrders, seenPayment, settleOrder, settleOrders, splitHeldCoins } from './fastpay-orders.js';
+import { paymentsOnTheWay, returnedPayments, saveOrder, savedOrders, seenPayment, settleOrder, settleOrders, splitHeldCoins } from './fastpay-orders.js';
 import { memoryStorage } from './test-storage.mjs';
 import { CHAIN_ID, GENESIS_HASH, PROTOCOL_VERSION } from './utils.js';
 import * as wasm from '../wasm/postfiat_wallet_wasm.js';
@@ -232,4 +232,19 @@ test('a late answer does not bring a settled order back', async t => {
   const first = settleOrder({ call, wasm: stand, record, storage: w.storage }); for (let i = 0; i < 40; i++) await turn(); t.mock.timers.tick(15_000); assert.equal((await first).reason, 'filed');
   cancelled = true; assert.equal((await settleOrder({ call, wasm: stand, record: savedOrders(owner, w.storage)[0], storage: w.storage })).outcome, 'freed');
   answer(); for (let i = 0; i < 40; i++) await turn(); assert.equal(savedOrders(owner, w.storage).length, 0);
+});
+
+test('the entrance takes only PFT for FastPay: known by its code, nothing is set aside, the normal payment is named', async () => {
+  const w = wire({ votes: 0 }), call = w.args.call;
+  w.args.call = async (method, params) => (method.endsWith('_sign_v3') ? { ok: false, error: { code: 'proxy_fastpay_pft_only', message: 'RPC method not allowed' } } : call(method, params));
+  const error = await send(w.args).then(() => null, failure => failure); assert.equal(error.message, 'FastPay takes only PFT for now. Nothing was sent. A normal payment (L1 Consensus) works.'); assert.equal(savedOrders(owner, w.storage).length, 0);
+  const one = wire({ votes: 1 }), ask = one.args.call; one.args.call = async (method, params) => (method.endsWith('_sign_v3') && params.validator_id !== 'v0' ? { ok: false, error: { code: 'proxy_fastpay_pft_only', message: 'RPC method not allowed' } } : ask(method, params));
+  await assert.rejects(send(one.args), /stays set aside/); assert.equal(savedOrders(owner, one.storage).length, 1, 'one vote was given: the order is kept');
+});
+
+test('on the way until the chain has paid: the history shows it, and only then it is gone from there', async () => {
+  const w = wire(); await send(w.args); const [record] = savedOrders(owner, w.storage), [row] = paymentsOnTheWay(owner, w.storage); assert.equal(row.atoms, '1000000'); assert.equal(record.applied, true); let block = false;
+  const call = async method => (method === 'status' ? ok({ block_height: 151 }) : method === 'tx' ? (block ? ok({ confirmed: true }) : { ok: false, error: { code: 'rpc_tx_not_found' } }) : ok({ status: 'confirmed', fence: { origin: 'certificate' } }));
+  assert.equal((await settleOrder({ call, wasm, record, storage: w.storage })).outcome, 'waiting', 'what the validators hold is not a block'); assert.equal(paymentsOnTheWay(owner, w.storage).length, 1);
+  block = true; assert.equal((await settleOrder({ call, wasm, record, storage: w.storage })).outcome, 'paid'); assert.equal(paymentsOnTheWay(owner, w.storage).length, 0);
 });

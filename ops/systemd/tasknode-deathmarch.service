@@ -6,11 +6,10 @@ Requires=tasknode-mpg-proxy.service
 
 [Service]
 Type=simple
-WorkingDirectory=/home/pfrpc/repos/tasknode
-Environment=HOME=/home/pfrpc
-Environment=PATH=/home/pfrpc/.fly/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/repos/tasknode-deathmarch
+Environment=PATH=%h/.local/bin:%h/.fly/bin:/usr/local/bin:/usr/bin:/bin
 Environment=DEATHMARCH_MPG_LOCAL_PORT=16433
-ExecStart=/home/pfrpc/repos/tasknode/scripts/run-deathmarch-supervised.sh --poll
+ExecStart=%h/repos/tasknode-deathmarch/scripts/run-deathmarch-supervised.sh --poll
 Restart=always
 RestartSec=15
 TimeoutStopSec=30

@@ -6,6 +6,7 @@ import { isValidAddress } from './lib/utils.js';
 import { selectSendablePfusdcLines } from './lib/asset-identity.js';
 import { rpcResult } from './lib/rpc-client.js';
 import HeldPft from './HeldPft.jsx';
+import { fastPayStage, fastPayWords } from './fastpay-words.js';
 import { Amount, Badge, Card, CardHead, Details, Empty, IdChip, Mono, Notice, Spinner } from './ui.jsx';
 
 const ESTIMATED_FASTPAY_FEE = estimateFastPayFeeAtoms({ inputs: 1, outputs: 2 });
@@ -69,7 +70,11 @@ export default function Send({ client, gallery = null }) {
       if (active && attempt < 5) timer = setTimeout(() => load(attempt + 1), 1500);
     });
     void load();
-    const stop = client.onFastPaySettled?.(() => { if (active) void load(); });
+    const stop = client.onFastPaySettled?.(({ lockId, outcome } = {}) => {
+      if (!active) return;
+      setPayments(current => (current.some(payment => payment.lockId && payment.lockId === lockId) ? current.map(payment => payment.lockId === lockId ? { ...payment, settled: outcome } : payment) : current));
+      void load();
+    });
     return () => { active = false; clearTimeout(timer); stop?.(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, gallery?.coins, result, payments]);
@@ -133,7 +138,7 @@ export default function Send({ client, gallery = null }) {
           maxFeeAtoms: approved.quote.minimum_fee,
           memo: approved.intent.memo ? { ptrV5DataHex: approved.intent.memo } : null,
         });
-        const payment = { txId: res.txId, status: res.status, certified: res.status === 'certified',
+        const payment = { txId: res.txId, lockId: res.lockId, status: res.status, certified: res.status === 'certified',
           amount: approved.intent.amount, to: approved.intent.to };
         setPayments(current => [payment, ...current.filter(item => item.txId !== res.txId)]);
         if (res.applyCompletion) void res.applyCompletion.then(updatePayment);
@@ -218,12 +223,9 @@ export default function Send({ client, gallery = null }) {
       </Card>}
       {payments.map(payment => <Card key={payment.txId} className="l1-review" aria-label="FastPay payment">
         <div role="status">
-          <h4>{payment.status === 'stalled' ? 'Delivery not confirmed' : 'Sent'}</h4>
+          <h4>{fastPayWords(payment).title}</h4>
           {payment.amount && <p><Amount atoms={payment.amount} unit="PFT" /> to <Mono value={payment.to} head={8} tail={6} /></p>}
-          {payment.status === 'certified' && <p>Your payment is saved and on its way to the validators. The recipient can spend it once they accept it.</p>}
-          {payment.status === 'applied' && <p>Validators accepted the payment, so the recipient can spend it. It is recorded in a block in about a minute.</p>}
-          {payment.status === 'finalized' && <p>The payment was handed to the validators. It is recorded in a block in about a minute. Check Activity.</p>}
-          {payment.status === 'stalled' && <>
+          {fastPayStage(payment) !== 'stalled' ? <p>{fastPayWords(payment).text}</p> : <>
             <p>{payment.certified ? 'Your payment is saved, but the validators have not confirmed it yet.' : 'Your browser saved the payment. We do not know yet whether it arrived.'} Do not send again.</p>
             <button type="button" className="l1-btn is-sm is-accent" disabled={busy} onClick={() => retryApply(payment.txId)}>Deliver again</button>
             <p className="l1-muted">This delivers the same payment. It cannot be paid twice.</p>

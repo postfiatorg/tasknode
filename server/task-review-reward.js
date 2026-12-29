@@ -61,6 +61,7 @@ import {
   timelineEvents,
   walletFromSeed,
 } from "./task-review-core.js";
+import { assertRewardNotHeld } from "./reward-hold.js";
 import {
   buildRewardEvidenceEvaluationContext,
   normalizeBooleanFlag,
@@ -426,6 +427,7 @@ export async function processVerificationResponse(row, {
   } = deps;
   const workerName = "reward_scoring";
   if (String(row.task_id).startsWith("task_reinstate_")) return { ok: true, skipped: true, reason: "unpaid_reinstatement" };
+  assertRewardNotHeld(row.account_id, env);
   // Blacklisted accounts are never paid. Check before any wallet sync, evidence
   // fetch or scoring call, and park the task instead of failing it.
   const blacklisted = await blacklistLookup({ accountId: row.account_id, walletAddress: row.subject_wallet });
@@ -785,6 +787,7 @@ export async function processVerificationResponse(row, {
     });
     const rewardForensicDigest = `sha256:${sha256(rewardPayload.reward_forensics || {})}`;
 
+    assertRewardNotHeld(row.account_id, env);
     // Blacklisted accounts are never paid (value accountability policy).
     await assertNotBlacklistedFn({ accountId: row.account_id, walletAddress: row.subject_wallet, action: "reward" });
     // Network tasks pay only for a PR merged into the default branch. A reject

@@ -500,8 +500,10 @@ test("reconcileRewardPayments resolves pending FastPay payouts by order_hash via
   // 1. Reconcile via owned_certificate / owned_fence_status / tx RPC by persisted order_hash
   const appliedUpdates = [];
   const rpcCalls = [];
+  let inBlock = false;
   const mockRpc = async (method, params) => {
     rpcCalls.push({ method, params });
+    if (method === "tx") { if (inBlock) return { confirmed: true, tx_id: params.tx_id, block_height: 5099 }; throw new Error("rpc_tx_not_found"); }
     if (method === "owned_certificate" && params.lock_id === persisted.lockId) {
       return {
         operation: "transfer",
@@ -526,7 +528,7 @@ test("reconcileRewardPayments resolves pending FastPay payouts by order_hash via
     return null;
   };
 
-  const recon = await reconcileRewardPayments(
+  const reconcileNow = () => reconcileRewardPayments(
     { apply: true, env: { TASKNODE_L1_ONLY: "true" } },
     {
       rpc: mockRpc,
@@ -554,6 +556,12 @@ test("reconcileRewardPayments resolves pending FastPay payouts by order_hash via
     }
   );
 
+  // A verified certificate that no block has: held, nothing written (PO-1).
+  assert.equal((await reconcileNow()).outcomes[0].state, "held");
+  assert.equal(appliedUpdates.length, 0);
+  assert.equal(store.getPayout("task_recon_001").status, "submit_unknown");
+  inBlock = true;
+  const recon = await reconcileNow();
   assert.equal(recon.outcomes.length, 1);
   assert.equal(recon.outcomes[0].state, "paid_reconciled");
   assert.equal(recon.outcomes[0].orderHash, broadcastOrderHash);
@@ -584,11 +592,12 @@ test("reconcileRewardPayments resolves pending FastPay payouts by order_hash via
       if (method === "owned_fence_status") {
         return { status: "anchored", order_digest: broadcastOrderHash, certificate_digest: certDigest, block_height: 5100 };
       }
+      if (method === "tx") return { confirmed: true, tx_id: broadcastOrderHash, block_height: 5100 };
       return null;
     },
   });
   assert.equal(fenceAnchored.confirmed, true);
-  assert.equal(fenceAnchored.source, "owned_fence_status");
+  assert.equal(fenceAnchored.source, "tx", "the block is what counts, not the validator's own state");
 
   const txConfirmed = await queryL1FastPayOrderStatus({
     orderHash: broadcastOrderHash,
@@ -837,6 +846,7 @@ test("createConfiguredFastPayDriver parses live nested committee + policy capabi
             block_height: 2239,
           };
         }
+        if (method === "tx") return { confirmed: true, tx_id: params?.tx_id, block_height: 2240 };
         throw new Error(`unexpected rpc ${method}`);
       },
     }

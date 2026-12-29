@@ -1,3 +1,5 @@
+import { bringBackCoins } from "./fastpay-payout-repair.js";
+
 // Filling the reward pool from the chain. The pool holds only the objects it was told about; these helpers tell it
 // about the payout account's FastPay objects the chain lists.
 
@@ -30,10 +32,12 @@ export function sameCommitteeHeights(later, { committeeEpoch, committeeSize, com
   return heights;
 }
 
-// Adds the objects the pool has never seen. A known object keeps the state the pool gave it.
+// Adds the objects the pool has never seen. A known object keeps the state the pool gave it, except one that was
+// taken out only because the chain did not list it.
 export async function addChainObjectsToPool({ store, listPayoutObjects, payoutAccount }) {
   const onChain = await listPayoutObjects();
   const { inserted } = await store.seedObjects(onChain);
+  await bringBackCoins(store, onChain);
   console.info("fastpay_payout_pool_sync", {
     payoutAccount,
     chainObjects: onChain.length,
@@ -75,6 +79,6 @@ export function noRecipientKeyError(answer, recipientAccount) {
   const account = answer?.account && typeof answer.account === "object" ? answer.account : answer;
   const statesNoKey = account?.public_key_hex === null && !account.everyday_public_key_hex && !account.root_authority;
   return statesNoKey
-    ? recipientKeyNotOnChain(recipientAccount)
+    ? Object.assign(recipientKeyNotOnChain(recipientAccount), { statesNoKey })
     : recipientError("fastpay_recipient_onchain_key_unavailable", recipientAccount, true);
 }
