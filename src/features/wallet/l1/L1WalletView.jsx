@@ -20,7 +20,7 @@ import { Badge, Card, IdChip, Notice, Spinner, ViewHeader } from "./ui.jsx";
 const tabs = { Home: WalletHome, Send, Activity, Bridge, Gallery, Market, Redeem };
 const VIEWS = [
   { id: "Home", label: "Home", icon: House },
-  { id: "Bridge", label: "Deposit & withdraw", icon: ArrowDownToLine, title: "Deposit and withdraw", subtitle: "Bring USDC in from Ethereum or Solana, or send it back out. One PFUSDC is one USDC." },
+  { id: "Bridge", label: "Deposit & withdraw", icon: ArrowDownToLine, title: "Deposit and withdraw", subtitle: "Bring USDC in from Solana, or send it back out. One PFUSDC is one USDC." },
   { id: "Gallery", label: "NAVCoins", icon: LayoutGrid },
   { id: "Market", label: "Market", icon: ChartCandlestick, title: "Market", subtitle: "Choose a NAVCoin to see its market and available actions." },
   { id: "Redeem", label: "Cash in", icon: HandCoins, title: "Cash in at NAV", subtitle: symbol => `Review ${symbol} cash-in availability and NAV terms.` },

@@ -194,7 +194,7 @@ export default function MarketTab({ client, onNavigate, marketConfig = null, com
           </form>
           {creationError && <Notice tone="warning">{creationError}</Notice>}
           {!data.config.market_only && ["unsupported", "subscription"].includes(data.config.redemption_mode) && <div className="l1-section-gap"><Notice title={data.config.creation_enabled ? "Exit options" : "Exit through the market"}>{data.config.cash_in_note || `Native cash-in is not available in this wallet. Sell ${symbol} on the book when a buyer is available.`}</Notice></div>}
-          {onNavigate && <p className="l1-small l1-muted" style={{ marginTop: 14 }}>Need PFUSDC? <button type="button" className="l1-link" onClick={() => onNavigate("Bridge")}><ArrowDownToLine size={13} aria-hidden />Add PFUSDC from Ethereum</button></p>}
+          {onNavigate && <p className="l1-small l1-muted" style={{ marginTop: 14 }}>Need PFUSDC? <button type="button" className="l1-link" onClick={() => onNavigate("Bridge")}><ArrowDownToLine size={13} aria-hidden />Add PFUSDC from Solana</button></p>}
         </Card>}
         {creating && data && <CreateReview key={`${client.address}:${data.config.route_id}`} client={client} config={data.config} quantity={quantity} onComplete={refresh} />}
         {actionError && <Notice tone="danger" role="alert">{plainError(actionError)}</Notice>}
