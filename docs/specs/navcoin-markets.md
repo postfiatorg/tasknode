@@ -118,3 +118,4 @@ The wallet reads the chain registry and reserve packets directly. This flow has 
 - [`src/features/wallet/l1/primary/model.test.mjs`](../../src/features/wallet/l1/primary/model.test.mjs)
 - [`src/features/wallet/l1/primary/signing.test.mjs`](../../src/features/wallet/l1/primary/signing.test.mjs)
 - [`server/l1/profile/profile.test.mjs`](../../server/l1/profile/profile.test.mjs)
+- [`server/l1/profile/signed-block.test.mjs`](../../server/l1/profile/signed-block.test.mjs)

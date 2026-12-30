@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { createProfileRpc, memoRead } from './profile/rpc.js';
 import { proofProfileId } from './profile/proof-profile.js';
+import { checkSignedPayload, fastPayReceiptIds, navTransactionId } from './profile/signed-block.js';
 import { boundPublicValues } from './profile/public-values.js';
 import { getNavcoinRegistry } from './navcoin-registry.js';
 import { readEthereumPool } from './profile/ethereum.js';
 import { ethereumSnapshotTransactions } from './profile/ethereum-history.js';
-const GROUPS = ['transactions', 'payments_v2', 'asset_transactions', 'atomic_swap_transactions', 'escrow_transactions', 'nft_transactions', 'offer_transactions'];
+const GROUPS = ['transactions', 'payments_v2', 'asset_transactions', 'atomic_swap_transactions', 'fastlane_primary_transactions', 'escrow_transactions', 'nft_transactions', 'offer_transactions'];
 const digest = bytes => bytes?.length ? createHash('sha256').update(Buffer.from(bytes)).digest('hex') : null;
 const fields = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export function depth(book, coin, height, side = 'asks') {
@@ -24,13 +25,20 @@ export function transactionsInBlock(block, archive) {
   if (block.header.batch_kind !== 'transparent') return [];
   const entry = archive.find(row => row.batch_id === block.header.batch_id && row.batch_kind === block.header.batch_kind);
   if (!entry) throw Error('Committed transaction archive unavailable');
-  const payloadHash = block.header.consensus_v2_commit?.precommit_qc?.block?.payload_hash;
-  if (payloadHash && payloadHash !== entry.payload_hash) throw Error('Archive payload hash does not match the committed block');
+  const chainHash = checkSignedPayload(block, entry);
   const batch = JSON.parse(entry.payload_json);
   if (batch.batch_id !== block.header.batch_id) throw Error('Archive batch identity mismatch');
   const txs = GROUPS.flatMap(key => batch[key] || []);
-  if (txs.length !== block.receipt_ids.length) throw Error('Archive receipt count mismatch');
-  return txs.map((tx, i) => ({ tx_id: block.receipt_ids[i], operation: typeof tx.unsigned?.operation === 'object' ? { ...tx.unsigned, ...tx.unsigned.operation } : tx.unsigned,
+  const fastPay = chainHash ? fastPayReceiptIds(block) : new Set(), receiptIds = block.receipt_ids.filter(id => !fastPay.has(id));
+  if (txs.length !== receiptIds.length) throw Error('Archive receipt count mismatch');
+  // Only a chain without root accounts lists receipts in transaction order.
+  const txId = (tx, i) => {
+    if (!chainHash) return receiptIds[i];
+    const id = navTransactionId(tx, chainHash);
+    if (id && !receiptIds.includes(id)) throw Error('NAV transaction is not in the committed receipts');
+    return id;
+  };
+  return txs.map((tx, i) => ({ tx_id: txId(tx, i), operation: typeof tx.unsigned?.operation === 'object' ? { ...tx.unsigned, ...tx.unsigned.operation } : tx.unsigned,
     block: fields(block.header, ['height', 'block_hash', 'parent_hash', 'batch_id', 'state_root', 'timestamp', 'timestamp_ms']), archive_payload_hash: entry.payload_hash }));
 }
 export function createProfileReader({ rpc = createProfileRpc(), coins = getNavcoinRegistry, ethereum = readEthereumPool, ethereumHistory = ethereumSnapshotTransactions } = {}) {

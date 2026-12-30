@@ -69,3 +69,7 @@ kind = "test"
 [[verification]]
 path = "server/l1/profile/profile.test.mjs"
 kind = "test"
+
+[[verification]]
+path = "server/l1/profile/signed-block.test.mjs"
+kind = "test"
