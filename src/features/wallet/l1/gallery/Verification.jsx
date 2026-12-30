@@ -24,7 +24,7 @@ export function Verification({ split, detail = false }) {
 export function Freshness({ value }) {
   if (!value || value.age === null) return <span className="l1-muted">Age unavailable</span>;
   return <div className="l1-reading-age">
-    <Badge tone={value.stale ? "warning" : "neutral"}>{value.stale ? "STALE" : value.stale === null ? "Limit unknown" : value.limit === null ? "No age limit" : "Within limit"}</Badge>
-    <small>{value.age.toLocaleString()} blocks old{value.limit !== null ? ` · limit ${value.limit.toLocaleString()}` : ""}</small>
+    <Badge tone={value.stale ? "warning" : "neutral"}>{value.stale ? "STALE" : value.stale === null ? "Limit unknown" : value.limit === null ? "No age limit" : value.usableThrough != null ? "Usable" : "Within limit"}</Badge>
+    <small>{value.age.toLocaleString()} blocks old{value.usableThrough != null ? ` · ${value.stale ? "expired after" : "usable through"} block ${value.usableThrough.toLocaleString()}` : value.limit !== null ? ` · limit ${value.limit.toLocaleString()}` : ""}</small>
   </div>;
 }

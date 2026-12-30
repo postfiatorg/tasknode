@@ -23,8 +23,34 @@ export function verificationSplit(packet, profile) {
     reason: invalid ? "The packet’s trust values are inconsistent; no independent coverage is credited." : null };
 }
 
+// MAX_PRICE_USE_WINDOW in postfiatl1v2 crates/nav_reserve_protocol. For this verifier the chain takes a price through
+// 100 blocks after its observation ended, however much longer the proof profile's own limits are.
+const SP1_RESERVE_VERIFIER = "sp1-nav-reserve-v1", SP1_PRICE_WINDOW = 100n;
+
+// The last block at which the chain takes this price, or null when the coin has no such window or the packet does not
+// say when it was observed. The profile's epoch gap runs from finalization, a block the packet does not give.
+export function usableThrough(packet, profile) {
+  const observed = exact(packet?.observation_not_after), age = exact(profile?.max_snapshot_age_blocks);
+  if (profile?.verifier_kind !== SP1_RESERVE_VERIFIER || observed === null) return null;
+  return observed + (age !== null && age > 0n && age < SP1_PRICE_WINDOW ? age : SP1_PRICE_WINDOW);
+}
+
+// An order lands a few blocks after it is signed, so stop three blocks early, as the route policy check does.
+export function assertPriceUsable(packet, profile, currentHeight) {
+  if (profile?.verifier_kind !== SP1_RESERVE_VERIFIER) return null;
+  const last = usableThrough(packet, profile);
+  if (last === null) throw new Error("The age of this NAV reading is unavailable; wait for a new reading");
+  if (integer(currentHeight) + 3n > last) throw new Error(`The network takes this price through block ${last}; wait for a new reading`);
+  return last;
+}
+
 export function freshness(packet, profile, currentHeight) {
   const height = exact(currentHeight), submitted = exact(packet?.submitted_at_height);
+  if (profile?.verifier_kind === SP1_RESERVE_VERIFIER) {
+    const last = usableThrough(packet, profile), observed = exact(packet?.observation_not_after);
+    if (height === null || last === null || height < observed) return { age: null, limit: null, stale: null, known: false, usableThrough: null };
+    return { age: height - observed, limit: last - observed, stale: height > last, known: true, usableThrough: last };
+  }
   const limits = [profile?.max_snapshot_age_blocks, profile?.max_epoch_gap_blocks].map(exact);
   const known = Boolean(profile) && limits.every(value => value !== null);
   const positive = limits.filter(value => value !== null && value > 0n);
