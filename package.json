@@ -239,8 +239,8 @@
     "cross-spawn": "7.1.2",
     "esbuild": "0.28.2",
     "flatted": "3.4.4",
-    "js-yaml": "4.3.2",
-    "picomatch": "npm:@ryotsu/picomatch@4.0.7-a",
+    "js-yaml": "4.3.3",
+    "picomatch": "4.0.7",
     "ws": "$ws",
     "zod": "4.6.7"
   }
