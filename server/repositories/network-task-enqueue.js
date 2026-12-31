@@ -334,7 +334,8 @@ export async function enqueueNetworkTaskGenerationFromBoardDecision({
       LIMIT 1`, [intentSemanticKey]);
     if (replay.rows[0]) {
       const existing = replay.rows[0];
-      if (networkTask.retry_failed !== true || existing.status !== "failed") return existing;
+      if (networkTask.retry_failed !== true || (existing.status !== "failed" && existing.status !== "stale")) return existing;
+      const staleRetry = existing.status === "stale";
       const job = (await client.query("SELECT * FROM network_task_generation_jobs WHERE id=$1 FOR UPDATE", [existing.generation_job_id])).rows[0];
       const failure = job?.generated_task_payload?.generationFailure;
       const legacyCause = job?.generated_task_payload?.intentAssessment?.error;
@@ -344,7 +345,14 @@ export async function enqueueNetworkTaskGenerationFromBoardDecision({
       const retryableProviderFailure = (failure?.code === "network_task_intent_assessment_failed" && failure.retryable === true) ||
         failure?.code === "network_task_intent_contract_failed" ||
         ["inference_timeout", "inference_response_truncated", "task_intent_assessment_schema_invalid", "task_intent_assessment_json_invalid"].includes(legacyCause);
-      if (job?.status !== "failed" || !retryableProviderFailure || job.request_id || job.task_id || job.request_bundle_cid ||
+      // A stale intent is the residue of failNetworkTaskGenerationChain: the
+      // repair tooling already failed the job and allocation and parked the
+      // intent, so the repair record on the job is the retryability judgment
+      // for this shape. There is no provider generationFailure to gate on;
+      // without this branch the stale row fell through as a false success
+      // and the work item could never be re-issued.
+      const chainFailed = job?.generated_task_payload?.operator_repair?.action === "fail_network_task_generation_chain";
+      if (job?.status !== "failed" || (staleRetry ? !chainFailed : !retryableProviderFailure) || job.request_id || job.task_id || job.request_bundle_cid ||
           existing.request_id || existing.task_id) throw Object.assign(new Error("network_task_retry_requires_pre_request_provider_failure"), { status: 409 });
       const allocation = (await client.query("SELECT * FROM network_task_allocations WHERE id=$1 FOR UPDATE", [existing.allocation_id])).rows[0];
       if (allocation?.allocation_status !== "failed" || allocation.generated_task_id || allocation.task_request_id) throw Object.assign(new Error("network_task_retry_allocation_advanced"), { status: 409 });
@@ -363,11 +371,11 @@ export async function enqueueNetworkTaskGenerationFromBoardDecision({
       await client.query(`UPDATE network_task_generation_jobs SET status='queued',next_attempt_at=now(),
         locked_at=NULL,worker_attempt_id='',worker_heartbeat_at=NULL,lease_expires_at=NULL,
         generated_task_payload=generated_task_payload || jsonb_build_object(
-          'manualRetryAttemptBase',attempt_count,'manualRetryAt',now(),'manualRetryRunId',$2::text),
-        updated_at=now() WHERE id=$1`, [job.id, safeText(runId, 180)]);
+          'manualRetryAttemptBase',attempt_count,'manualRetryAt',now(),'manualRetryRunId',$2::text,'manualRetryPreviousIntentStatus',$3::text),
+        updated_at=now() WHERE id=$1`, [job.id, safeText(runId, 180), existing.status]);
       await client.query("UPDATE network_task_allocations SET allocation_status='queued',updated_at=now() WHERE id=$1", [allocation.id]);
       await client.query("UPDATE network_task_intents SET status='queued',expires_at=now()+interval '14 days',updated_at=now() WHERE id=$1", [existing.id]);
-      return { ...existing, status: "queued", retry_requeued: true };
+      return { ...existing, status: "queued", retry_requeued: true, ...(staleRetry ? { stale_retry: true } : {}) };
     }
     const lockedCapacity = await getNetworkTaskCapacityState({ accountId: candidate.accountId, walletAddress: candidate.walletAddress, queryImpl: client.query.bind(client) });
     if (!lockedCapacity.available && !networkTask.allow_over_capacity) throw new Error("network_task_candidate_at_capacity");
@@ -566,8 +574,8 @@ export async function enqueueNetworkTaskGenerationFromBoardDecision({
     );
   });
   if (reservation) return {
-    executed: reservation.status !== "failed", idempotent: !reservation.retry_requeued, suppressed: !reservation.retry_requeued,
-    reason: reservation.retry_requeued ? "network_task_provider_failure_requeued" : reservation.status === "failed" ? "network_task_failed_intent_requires_explicit_retry" : "network_task_semantic_intent_exists", intentId: reservation.id,
+    executed: reservation.retry_requeued ? true : reservation.status !== "failed" && reservation.status !== "stale", idempotent: !reservation.retry_requeued, suppressed: !reservation.retry_requeued,
+    reason: reservation.retry_requeued ? (reservation.stale_retry ? "network_task_stale_intent_requeued" : "network_task_provider_failure_requeued") : (reservation.status === "failed" || reservation.status === "stale") ? "network_task_failed_intent_requires_explicit_retry" : "network_task_semantic_intent_exists", intentId: reservation.id,
     allocationId: reservation.allocation_id, jobId: reservation.generation_job_id,
     requestId: reservation.request_id, taskId: reservation.task_id, status: reservation.status,
     projectId, taskClass: normalizedTaskClass, candidateAccountId: candidate.accountId,
