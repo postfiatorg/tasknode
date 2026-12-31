@@ -895,6 +895,9 @@ export async function failHiveSecretaryJob(job, error) {
   return { ok: true, retry: !finalFailure };
 }
 
+// Select the newest entries first, then let groupedDocument() order groups by
+// display name. Sorting by display name before LIMIT drops recent entries from
+// contributors whose names sort late (#376).
 export async function getHiveContextDocument({ limit = 120 } = {}) {
   const normalizedLimit = Math.min(Math.max(Number(limit) || 120, 1), maxLimit);
   if (!useDatabase()) {
@@ -906,7 +909,7 @@ export async function getHiveContextDocument({ limit = 120 } = {}) {
       SELECT *
       FROM hive_context_entries
       WHERE deleted_at IS NULL
-      ORDER BY lower(display_name) ASC, account_id ASC, created_at DESC, id DESC
+      ORDER BY created_at DESC, id DESC
       LIMIT $1
     `,
     [normalizedLimit]
