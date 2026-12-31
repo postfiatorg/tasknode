@@ -1,6 +1,8 @@
 import { getLinkedWallet } from "./repositories/account-wallets.js";
 import { getContextHistory, saveContextDocument } from "./repositories/context.js";
-import { fetchContextIpfsJson, normalizeContextCid } from "./context-ipfs.js";
+import { fetchContextIpfsJson, fetchRawCidv1Block, normalizeContextCid } from "./context-ipfs.js";
+import { activeContextWalletAddress, getAccountNetworkModeSnapshot, NETWORK_MODES } from "./l1/account-network-mode.js";
+import { cidMultibaseToBin } from "./l1/wire-codec.js";
 
 function hasAll(keys) {
   return keys.every((key) => Boolean(process.env[key]));
@@ -162,8 +164,11 @@ export async function contextEditSave(payload, method, session = null) {
       status: result.status || 400,
       error: result.error || "context_save_failed",
       action: action.id,
-      message: "Context could not be saved.",
-      actionRequired: "Check the context payload and try again.",
+      message: result.message || "Context could not be saved.",
+      actionRequired:
+        result.error === "context_empty_overwrite_blocked"
+          ? "Add context text before saving; the existing draft was kept."
+          : "Check the context payload and try again.",
     });
   }
 
@@ -219,27 +224,82 @@ export async function contextHistoryIpfsFetch({ cid } = {}, method, session = nu
   }
 
   const normalizedCid = normalizeContextCid(cid);
-  const wallet = await getLinkedWallet({ accountId: session.accountId });
-  if (wallet.status !== "linked" || !wallet.address) {
+  const networkMode = await getAccountNetworkModeSnapshot(session.accountId);
+  const legacyWallet = networkMode.mode === NETWORK_MODES.L1_TESTNET_1
+    ? null
+    : await getLinkedWallet({ accountId: session.accountId });
+  const walletAddress = activeContextWalletAddress({
+    mode: networkMode.mode,
+    linkedWallet: legacyWallet,
+    networkMode,
+  });
+  if (!walletAddress) {
+    const onL1 = networkMode.mode === NETWORK_MODES.L1_TESTNET_1;
     return actionResponse({
       status: 409,
       error: "context_wallet_required",
       action: action.id,
-      message: "Link the wallet that owns this historical context before fetching the CID.",
-      actionRequired:
-        "Relink and unlock the wallet that owns the cached context pointer, then load the preview again.",
+      message: onL1
+        ? "Link the Option D L1 wallet that owns this historical context before fetching the CID."
+        : "Link the wallet that owns this historical context before fetching the CID.",
+      actionRequired: onL1
+        ? "Link and unlock the L1 wallet that owns the cached context pointer, then load the preview again."
+        : "Relink and unlock the wallet that owns the cached context pointer, then load the preview again.",
     });
   }
 
-  const history = await getContextHistory({ accountId: session.accountId, walletAddress: wallet.address });
+  const history = await getContextHistory({ accountId: session.accountId, walletAddress });
   if (!contextHistoryCids(history).has(normalizedCid)) {
     return actionResponse({
       status: 404,
       error: "context_cid_not_cached",
       action: action.id,
       message: "CID is not part of this account's cached context history.",
-      actionRequired: "Wait for the PFTL cache reducer to project the wallet pointer, then refresh history.",
+      actionRequired:
+        networkMode.mode === NETWORK_MODES.L1_TESTNET_1
+          ? "Wait for the L1 context pointer to be recorded, then refresh history."
+          : "Wait for the PFTL cache reducer to project the wallet pointer, then refresh history.",
     });
+  }
+
+  let rawCid = false;
+  try {
+    cidMultibaseToBin(normalizedCid);
+    rawCid = true;
+  } catch {
+    rawCid = false;
+  }
+
+  const contextPointer = (Array.isArray(history.contextUpdates) ? history.contextUpdates : []).find(
+    (pointer) => normalizeContextCid(pointer?.cid) === normalizedCid
+  ) || null;
+  if (rawCid && contextPointer) {
+    const rawResult = await fetchRawCidv1Block({ cid: normalizedCid });
+    if (!rawResult?.ok || !rawResult.bytes) {
+      return actionResponse({
+        status: rawResult?.status || 502,
+        error: rawResult?.error || "context_raw_ipfs_fetch_failed",
+        action: action.id,
+        message: rawResult?.message || "Context CID could not be fetched.",
+        actionRequired: "Check the CID gateway configuration and try again.",
+      });
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        action: action.id,
+        cid: rawResult.cid || normalizedCid,
+        gateway: rawResult.gateway || "",
+        fetchMode: "pq_context_v5",
+        payload: {
+          format: "pf.context.v1",
+          envelopeBase64: Buffer.from(rawResult.bytes).toString("base64"),
+          senderAccount: contextPointer.account || walletAddress,
+          contextId: contextPointer.contextId || "",
+        },
+      },
+    };
   }
 
   const result = await fetchContextIpfsJson({ cid: normalizedCid });

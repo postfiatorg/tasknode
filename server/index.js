@@ -13,6 +13,7 @@ import { handleHiveGovernanceRoute } from "./hive-governance-routes.js";
 import { installGracefulShutdown, installProcessHardening } from "./process-hardening.js";
 import { startChatStreamHeartbeat } from "./chat-stream-heartbeat.js";
 import { readValidatedJson as readJson } from "./request-validation.js";
+import { CONTEXT_SAVE_REQUEST_MAX_BYTES } from "./request-body-contracts.js";
 import * as trustedProxy from "./trusted-proxy.js";
 import {
   assertStartupSecurity,
@@ -821,7 +822,7 @@ async function routeApi(req, url, res) {
   }
 
   if (url.pathname === "/api/context/edit/save") {
-    const payload = req.method === "POST" ? await readJson(req, 65536) : {};
+    const payload = req.method === "POST" ? await readJson(req, CONTEXT_SAVE_REQUEST_MAX_BYTES) : {};
     const result = await contextEditSave(payload, req.method, session);
     json(res, result.status, result.body);
     return true;

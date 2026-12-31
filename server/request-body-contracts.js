@@ -1,7 +1,10 @@
 import { bodyPolicy } from "./request-validation.js";
+import { CONTEXT_DOCUMENT_MAX_CHARS } from "../shared/context-budget.js";
 
 const KiB = 1024;
 const MiB = 1024 * KiB;
+
+export const CONTEXT_SAVE_REQUEST_MAX_BYTES = 512 * KiB;
 
 const text = (maxLength, minLength = 0, extra = {}) => ({
   type: "string",
@@ -552,8 +555,8 @@ export const deepResearchBody = strictBody(128 * KiB, {
   required: ["conversationId", "requestId"],
   requiredAny: [["question", "message"]],
 });
-export const contextSaveBody = strictBody(64 * KiB, {
-  title: text(120), body: text(60_000), revision: integer(0),
+export const contextSaveBody = strictBody(CONTEXT_SAVE_REQUEST_MAX_BYTES, {
+  title: text(120), body: text(CONTEXT_DOCUMENT_MAX_CHARS), revision: integer(0),
 }, { required: ["body"] });
 export const contextManifestBody = strictBody(1_200_000, {
   phase: text(40), encryptedPayload: encryptedEnvelope, encrypted_payload: encryptedEnvelope,

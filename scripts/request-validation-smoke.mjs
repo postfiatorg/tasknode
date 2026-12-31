@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { bodyPolicy, readValidatedJson, validateJsonDocument } from "../server/request-validation.js";
+import { CONTEXT_DOCUMENT_MAX_CHARS } from "../shared/context-budget.js";
 import {
   apiRoutePolicies,
   routeBodyPolicyForRequest,
@@ -200,6 +201,18 @@ for (const fixture of corbanuMutationFixtures) {
     `${fixture.routeId} must accept the Corbanu 0.1.35 mutation contract`
   );
 }
+
+const contextSavePolicy = apiRoutePolicies.find((candidate) => candidate.id === "context_edit_save");
+assert.equal(contextSavePolicy.body.schema.properties.body.maxLength, CONTEXT_DOCUMENT_MAX_CHARS);
+const largeContextHtml = Array.from({ length: 1000 }, () => `<p>${"a".repeat(59)}</p>`).join("");
+assert.ok(largeContextHtml.length > 60_000 && largeContextHtml.length < CONTEXT_DOCUMENT_MAX_CHARS);
+const largeContextPayload = { title: "Large context", body: largeContextHtml };
+const parsedLargeContext = await readValidatedJson(
+  request(JSON.stringify(largeContextPayload)),
+  contextSavePolicy.body.maxBytes,
+  contextSavePolicy.body.schema
+);
+assert.equal(parsedLargeContext.body, largeContextHtml);
 
 for (const routeId of [
   "auth_email_start",

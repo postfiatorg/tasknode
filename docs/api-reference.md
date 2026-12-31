@@ -252,7 +252,7 @@ resource membership, or other context beyond a generic identity class.
 | `context_actions` | `/api/context/actions` | `GET` | `none` | — | — |
 | `context_import_start` | `/api/context/import/start` | `POST` | `handler` | strict JSON ≤ 1024 bytes | — |
 | `context_manifest_ink` | `/api/context/manifest/ink` | `POST` | `handler` | strict JSON ≤ 1200000 bytes | 20 / 600s |
-| `context_edit_save` | `/api/context/edit/save` | `POST` | `handler` | strict JSON ≤ 65536 bytes | — |
+| `context_edit_save` | `/api/context/edit/save` | `POST` | `handler` | strict JSON ≤ 524288 bytes | — |
 | `context_edit_proposal` | `/api/context/edit/proposals//…` | `POST` | `handler` | strict JSON ≤ 1024 bytes | — |
 | `decision_create` | `/api/decisions/jobs` | `POST` | `session` | strict JSON ≤ 262144 bytes | 6 / 600s |
 | `decision_jobs` | `/api/decisions/jobs//…` | `GET` | `session` | — | 240 / 600s |

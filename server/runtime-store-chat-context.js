@@ -2,6 +2,7 @@ import { isWhitespace, replaceCharacterRuns } from "../shared/text-protocol.js";
 import { randomUUID } from "node:crypto";
 import { normalizeContextHistoryProjection } from "./context-history.js";
 import { CONTEXT_DOCUMENT_MAX_CHARS } from "../shared/context-budget.js";
+import { contextBodyText } from "../shared/context-line-map.js";
 
 export function createRuntimeChatContextStore({ state, saveState, safeId, contextHistorySnapshotKey, storePath } = {}) {
   function conversationMessages(conversationId) {
@@ -250,11 +251,20 @@ export function createRuntimeChatContextStore({ state, saveState, safeId, contex
     if (!accountId) return { ok: false, status: 401, error: "context_login_required" };
     const normalizedAccountId = safeId(accountId, "account");
     const existing = state.contextDocuments[normalizedAccountId];
+    const normalizedBody = String(body || "").slice(0, CONTEXT_DOCUMENT_MAX_CHARS);
+    if (existing && contextBodyText(existing.body || "").trim() && !contextBodyText(normalizedBody).trim()) {
+      return {
+        ok: false,
+        status: 409,
+        error: "context_empty_overwrite_blocked",
+        message: "Refusing to replace a non-empty context document with empty text.",
+      };
+    }
     const now = new Date().toISOString();
     const document = {
       id: existing?.id || `ctx_${normalizedAccountId}`, accountId: normalizedAccountId,
       title: replaceCharacterRuns(String(title || "Task Node Context").trim(),isWhitespace," ").slice(0, 120) || "Task Node Context",
-      body: String(body || "").slice(0, CONTEXT_DOCUMENT_MAX_CHARS), revision: Number(existing?.revision || 0) + 1,
+      body: normalizedBody, revision: Number(existing?.revision || 0) + 1,
       createdAt: existing?.createdAt || now, updatedAt: now,
     };
     state.contextDocuments[normalizedAccountId] = document;

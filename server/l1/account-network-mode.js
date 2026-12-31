@@ -201,6 +201,17 @@ export async function classifyAccountForLegacyWriteGate(
   return { blocked: true, status: 410, isLegacy410: true };
 }
 
+export function activeContextWalletAddress({ mode = NETWORK_MODES.LEGACY, linkedWallet = null, networkMode = null } = {}) {
+  const effectiveMode = mode || networkMode?.mode || NETWORK_MODES.LEGACY;
+  if (effectiveMode === NETWORK_MODES.L1_TESTNET_1) {
+    const l1Address = String(networkMode?.l1Address || "").trim();
+    const l1Linked = networkMode?.l1WalletLinked === true || Boolean(l1Address);
+    return l1Linked ? l1Address : "";
+  }
+  if (!linkedWallet || linkedWallet.status !== "linked" || !linkedWallet.address) return "";
+  return String(linkedWallet.address).trim();
+}
+
 export async function getAccountNetworkModeSnapshot(
   accountId,
   {

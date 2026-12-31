@@ -401,13 +401,7 @@ export function App() {
     };
   }, [walletVaultStatus?.unlocked, lockWalletVault]);
   const hydrateContextPointer = useCallback(
-    async (pointer) => {
-      const secret = walletSecretRef.current;
-      if (!walletAccountId || !secret?.mnemonic || secret.accountId !== walletAccountId) {
-        const error = new Error("Unlock the local seed vault first.");
-        error.code = "wallet_vault_locked";
-        throw error;
-      }
+    async (pointer, options = {}) => {
       const cid = String(pointer?.cid || "").trim();
       if (!cid) {
         const error = new Error("No context CID is selected.");
@@ -420,6 +414,17 @@ export function App() {
         error.code = fetched.body?.error || "context_cid_fetch_failed";
         throw error;
       }
+      if (networkMode.isL1) return (await import("../features/context/context-pq-restore.js")).hydrateContextPointerPq({
+        pointer, fetchedBody: fetched.body, cid, accountId: walletAccountId,
+        isCurrent: () => !accountBoundaryRef.current.transitioning && accountBoundaryRef.current.accountId === walletAccountId,
+        expectedAddress: String(networkMode.l1Address || pointer?.account || "").trim(), passphrase: String(options?.passphrase || ""),
+      });
+      const secret = walletSecretRef.current;
+      if (!walletAccountId || !secret?.mnemonic || secret.accountId !== walletAccountId) {
+        const error = new Error("Unlock the local seed vault first.");
+        error.code = "wallet_vault_locked";
+        throw error;
+      }
       const walletCore = await import("../wallet-core");
       const hydrated = await walletCore.hydrateTaskNodeFetchedPayload({
         payload: fetched.body.payload,
@@ -427,15 +432,10 @@ export function App() {
       });
       const extracted = extractHydratedContext(hydrated.payload, hydrated.plaintext);
       return {
-        ...extracted,
-        cid,
-        pointer,
-        decrypted: hydrated.decrypted,
-        gateway: fetched.body.gateway || "",
-        fetchedAt: new Date().toISOString(),
+        ...extracted, cid, pointer, decrypted: hydrated.decrypted, gateway: fetched.body.gateway || "", fetchedAt: new Date().toISOString(),
       };
     },
-    [walletAccountId]
+    [accountBoundaryRef, networkMode.isL1, networkMode.l1Address, walletAccountId]
   );
   async function publishContextPointer(request = {}) {
     return publishContextForMode({

@@ -12,11 +12,16 @@ reads the projection.
 - Reducer events turn `pf.ptr` / `v4` `CONTENT_KIND.CONTEXT` memos into
   `context_history_pointers`.
 - `GET /api/context/history` returns cached pointer metadata for the signed-in
-  account and currently linked wallet.
-- `GET /api/context/history/ipfs/:cid` fetches encrypted IPFS JSON only if the
-  CID is already present in that cached projection.
-- Browser wallet unlock decrypts the fetched payload locally. Mnemonic, private
-  key, wallet password, and plaintext context never cross the API boundary.
+  account and active network wallet: the linked Option D L1 address in
+  `l1_testnet_1` mode, otherwise the linked legacy wallet.
+- `GET /api/context/history/ipfs/:cid` fetches the payload only if the CID is
+  already present in that cached projection. Legacy pointers use encrypted JSON;
+  v5 L1 context pointers use raw CIDv1 `pf.context.v1` blocks returned as a
+  verified envelope for local browser decryption.
+- Browser wallet unlock decrypts the fetched payload locally. Legacy wallets use
+  the local seed vault; L1 wallets use the L1 passphrase and browser X-Wing key.
+  Mnemonic, private key, wallet password, L1 X-Wing secret, and plaintext context
+  never cross the API boundary.
 
 ## RPC Configuration
 
@@ -61,8 +66,10 @@ versions.
 ## Failure Rules
 
 - Signed out: return `context_login_required`.
-- No linked wallet: context history returns an empty account context boundary.
-- CID missing from cache: return `context_cid_not_cached`.
+- No linked active network wallet: context history returns an empty account
+  context boundary; direct CID fetch returns `context_wallet_required`.
+- CID missing from cache for the active network wallet: return
+  `context_cid_not_cached`.
 - Sync error: expose `history.sync.status = "error"` and `lastError`; do not
   invent document versions.
 

@@ -42,7 +42,7 @@ import { listTaskState } from "./repositories/tasks.js";
 import { scheduleLinkedWalletTaskProjectionRefresh } from "./task-projection-refresh.js";
 import { expertAccessFromTaskState } from "./expert-badge.js";
 import { chatResearchAccess } from "./chat-research-provider.js";
-import { getAccountNetworkModeSnapshot, NETWORK_MODES } from "./l1/account-network-mode.js";
+import { activeContextWalletAddress, getAccountNetworkModeSnapshot, NETWORK_MODES } from "./l1/account-network-mode.js";
 
 const signedOutUsageSummary = Object.freeze({
   currentSpendUsd: 0,
@@ -545,7 +545,11 @@ export async function appState(session = null, { refreshTaskProjection = false }
   const walletLinked = linkedWallet.status === "linked" && Boolean(linkedWallet.address);
   const walletAddress = walletLinked ? linkedWallet.address : "";
   const isL1NetworkMode = networkMode?.mode === NETWORK_MODES.L1_TESTNET_1;
-  const activeTaskWalletAddress = isL1NetworkMode ? (networkMode?.l1Address || "") : walletAddress;
+  const activeTaskWalletAddress = activeContextWalletAddress({
+    mode: networkMode?.mode,
+    linkedWallet,
+    networkMode,
+  });
 
   // Phase 2: everything that depends on the linked wallet.
   const [initiationGift, usdcTopUpGrantStatus, tasks, contextHistory] = await Promise.all([

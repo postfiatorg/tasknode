@@ -413,6 +413,25 @@ export class L1WalletCore {
     this.assertCurrent(generation);
     return sealed;
   }
+  // Opens a historical pf.context.v1 envelope with this wallet's X-Wing key after local unlock.
+  async openContextDocument({ envelopeBase64, expectedCid = '', expectedSenderAccount = '', expectedContextId = '' } = {}) {
+    this.requireUnlocked();
+    const generation = this.#generation;
+    const { openContextDocumentBrowser } = await import('./lib/context-open.js');
+    this.assertCurrent(generation);
+    const opened = await openContextDocumentBrowser({
+      everydayBackupJson: this.#everydayBackup,
+      expectedEverydayPublicKeyHex: this.#everydayPublicKeyHex,
+      l1Address: this.address,
+      chainId: CHAIN_ID,
+      envelopeBase64,
+      expectedCid,
+      expectedSenderAccount: expectedSenderAccount || this.address,
+      expectedContextId,
+    });
+    this.assertCurrent(generation);
+    return opened;
+  }
   get xwingPublicKeyHex() { return this.#xwingKeypair?.publicKeyHex || ''; }
   get xwingKeyId() { return this.#xwingKeypair?.keyIdHex || ''; }
   quote(intent) { return this.builder().quote(intent, this.address); }

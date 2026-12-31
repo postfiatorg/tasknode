@@ -56,6 +56,18 @@ assert.equal(loaded.title, "Context smoke updated");
 assert.equal(loaded.revision, 2);
 assert.match(loaded.body, /survive server restarts/);
 
+const blockedEmptySave = await saveContextDocument({
+  accountId,
+  title: "Should not overwrite",
+  body: "<p><br></p>",
+});
+assert.equal(blockedEmptySave.ok, false);
+assert.equal(blockedEmptySave.status, 409);
+assert.equal(blockedEmptySave.error, "context_empty_overwrite_blocked");
+const afterBlockedEmpty = await getContextDocument({ accountId });
+assert.equal(afterBlockedEmpty.revision, 2);
+assert.match(afterBlockedEmpty.body, /survive server restarts/);
+
 const unlinkedHistory = await getContextHistory({ accountId });
 assert.equal(unlinkedHistory.pointerCount, 0);
 assert.equal(unlinkedHistory.canHydrate, false);
@@ -219,6 +231,63 @@ assert.equal(publishReducerRow.rows[0].version, "pf.context.v1");
 assert.equal(Number(publishReducerRow.rows[0].word_count), 24);
 assert.equal(String(publishReducerRow.rows[0].ledger_index), "424242");
 assert.equal(new Date(publishReducerRow.rows[0].pointer_created_at).toISOString(), ledgerTimestamp);
+
+const keepWordCountTx = `CTX_PUBLISH_KEEP_WORD_COUNT_${suffix}`;
+const keepWordCountCid = `bafyContextKeepWordCount${suffix}`;
+await saveContextHistoryProjection({
+  accountId,
+  projection: {
+    source: "tasknodeofficial_context_publish",
+    walletAddress,
+    contextRevisions: [
+      {
+        id: `pftl:${keepWordCountTx}:0`,
+        cid: keepWordCountCid,
+        tx_hash: keepWordCountTx,
+        tx_timestamp: publishTimestamp,
+        memo_index: 0,
+        context_version: "draft-revision-42",
+        source: "pftl_cache.context_publish",
+        word_count: 11,
+      },
+    ],
+  },
+});
+
+await saveContextHistoryProjection({
+  accountId,
+  projection: {
+    source: "pftl_cache.context_pointer",
+    walletAddress,
+    contextRevisions: [
+      {
+        id: `pftl:${keepWordCountTx}:0`,
+        cid: keepWordCountCid,
+        tx_hash: keepWordCountTx,
+        tx_timestamp: ledgerTimestamp,
+        ledger_index: 454545,
+        memo_index: 0,
+        context_version: "pf.context.v1",
+        source: "pftl_cache.context_pointer",
+      },
+    ],
+  },
+});
+
+const keepWordCountRow = await query(
+  `
+    SELECT version, word_count, source
+    FROM context_history_pointers
+    WHERE account_id = $1
+      AND wallet_address = $2
+      AND tx_hash = $3
+  `,
+  [accountId, walletAddress, keepWordCountTx]
+);
+assert.equal(keepWordCountRow.rows.length, 1);
+assert.equal(Number(keepWordCountRow.rows[0].word_count), 11);
+assert.equal(keepWordCountRow.rows[0].version, "pf.context.v1");
+assert.equal(keepWordCountRow.rows[0].source, "pftl_cache.context_pointer");
 
 console.log(`context postgres smoke ok: ${accountId}`);
 await closePool();

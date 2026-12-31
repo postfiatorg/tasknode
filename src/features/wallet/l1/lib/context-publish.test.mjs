@@ -415,6 +415,22 @@ test("Publish on the new chain: config, seal, prepare, FastPay pointer, submit; 
     const noStorage = await setup("no-storage", { blocksUntilAnchored: 0 });
     assert.equal((await noStorage.publish({ storage: { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("quota"); }, removeItem: () => { throw new Error("denied"); } } })).ok, true);
 
+    // A client that sends a zero/missing word count gets the server's count of non-empty body text.
+    const fallbackCount = await setup("fallback-count", { blocksUntilAnchored: 0 });
+    const counted = await fallbackCount.publish({
+      context: { title: "Fallback count", body: "<p>One two three four</p>", revision: 2, wordCount: 0 },
+    });
+    assert.equal(counted.ok, true);
+    assert.equal(counted.history?.latestContextPointer?.wordCount, 4);
+
+    // Empty context text is refused before any pointer payment is signed.
+    const emptyContext = await setup("empty-context", { blocksUntilAnchored: 0 });
+    await assert.rejects(
+      emptyContext.publish({ context: { title: "Empty", body: "<p><br></p>", revision: 1, wordCount: 0 } }),
+      (error) => error.code === "context_publish_empty"
+    );
+    assert.equal(emptyContext.state.payments.length, 0);
+
     const refused = await setup("refused", { blocksUntilAnchored: 0 });
     refused.state.tamper = (phase, answer) => (phase === "submit"
       ? { ok: false, status: 409, body: { ok: false, error: "context_publish_l1_sender_mismatch", message: "On-chain L1 transaction sender does not match the caller's linked Option D wallet." } }

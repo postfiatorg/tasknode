@@ -31,6 +31,9 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
   // New chain only: the L1 wallet is unlocked for the one publish, so the passphrase is asked for here.
   const [l1UnlockOpen, setL1UnlockOpen] = useState(false);
   const [l1Passphrase, setL1Passphrase] = useState("");
+  const [l1RestoreOpen, setL1RestoreOpen] = useState(false);
+  const [l1RestorePassphrase, setL1RestorePassphrase] = useState("");
+  const [saveRevision, setSaveRevision] = useState(0);
   const [publishStep, setPublishStep] = useState("");
   // The result of a new-chain publish. The refresh that follows a publish clears the save message, so it is kept apart.
   const [publishNote, setPublishNote] = useState("");
@@ -40,7 +43,14 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
   const isL1Ref = useRef(isL1);
   isL1Ref.current = isL1;
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  useEffect(() => { setL1UnlockOpen(false); setL1Passphrase(""); setPublishNote(""); }, [isL1]);
+  useEffect(() => {
+    setL1UnlockOpen(false);
+    setL1Passphrase("");
+    setL1RestoreOpen(false);
+    setL1RestorePassphrase("");
+    pendingRestoreVersionRef.current = null;
+    setPublishNote("");
+  }, [isL1]);
   const [now, setNow] = useState(() => Date.now());
   const [activeFormats, setActiveFormats] = useState({
     bold: false,
@@ -82,6 +92,7 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
   const editorRef = useRef(null);
   const savedRangeRef = useRef(null);
   const tableWrapRef = useRef(null);
+  const pendingRestoreVersionRef = useRef(null);
   const previewHydrationRunRef = useRef(0);
   const dirtyRef = useRef(false);
   const savingRef = useRef(false);
@@ -212,6 +223,7 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
   const recomputeDirty = useCallback(() => {
     const currentHtml = editorRef.current?.innerHTML || "";
     setDirty(currentHtml !== lastSavedHtmlRef.current || title !== savedTitle);
+    setSaveRevision((revision) => revision + 1);
   }, [title, savedTitle]);
 
   useEffect(() => {
@@ -418,6 +430,10 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
 
     if (!result.ok || !result.body?.document) {
       setSaveMessage(result.body?.message || "Context could not be saved.");
+      if (result.body?.error === "context_empty_overwrite_blocked") {
+        dirtyRef.current = false;
+        setDirty(false);
+      }
       savingRef.current = false;
       setSaving(false);
       return false;
@@ -475,7 +491,7 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     return () => {
       window.clearTimeout(timeout);
     };
-  }, [canEdit, dirty, saveContext, saving]);
+  }, [canEdit, dirty, saveContext, saveRevision, saving]);
 
   const handleEditorInput = () => {
     setSaveMessage("");
@@ -567,10 +583,15 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     }));
   }, []);
 
-  const hydrateContextPointer = async (pointer, versionKey) => {
+  const hydrateContextPointer = async (pointer, versionKey, options = {}) => {
     const cid = String(pointer?.cid || "").trim();
     if (!cid || restoringAnyVersion) return false;
-    if (!walletVault?.unlocked) {
+    if (isL1 && !options?.passphrase) {
+      setHydrateMessage("Enter your L1 wallet passphrase before restoring a historical version.");
+      setVersionsOpen(true);
+      return false;
+    }
+    if (!isL1 && !walletVault?.unlocked) {
       setHydrateMessage("Unlock the local seed vault before restoring a historical version.");
       setVersionsOpen(true);
       return false;
@@ -581,7 +602,7 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     setHydrateMessage("");
     setPreviewState(cid, { status: "loading", message: "" });
     try {
-      const result = await onHydrateContext?.(pointer);
+      const result = await onHydrateContext?.(pointer, { passphrase: options?.passphrase || "" });
       if (!result?.text) {
         setHydrateMessage("Context CID was fetched, but no readable context text was found.");
         setHydratedContext(null);
@@ -612,7 +633,7 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
   };
 
   useEffect(() => {
-    if (!versionsOpen || !walletVault?.unlocked || !historyPreviewTargetKey) {
+    if (isL1 || !versionsOpen || !walletVault?.unlocked || !historyPreviewTargetKey) {
       previewHydrationRunRef.current += 1;
       setPreviewHydration((current) =>
         current.active
@@ -699,7 +720,7 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     return () => {
       cancelled = true;
     };
-  }, [cacheHydratedPreview, historyPreviewTargetKey, historyPreviewTargets, hydratedPreviewByCid, onHydrateContext, setPreviewState, versionsOpen, walletVault?.unlocked]);
+  }, [cacheHydratedPreview, historyPreviewTargetKey, historyPreviewTargets, hydratedPreviewByCid, isL1, onHydrateContext, setPreviewState, versionsOpen, walletVault?.unlocked]);
 
   const applyHydratedContext = useCallback(() => {
     if (!hydratedContext?.text) return;
@@ -777,8 +798,27 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     }
 
     if (version.pointer) {
+      if (isL1) {
+        pendingRestoreVersionRef.current = version;
+        setL1RestorePassphrase("");
+        setL1RestoreOpen(true);
+        setHydrateMessage("");
+        setVersionsOpen(true);
+        return;
+      }
       await hydrateContextPointer(version.pointer, version.key);
     }
+  };
+
+  const submitL1Restore = (event) => {
+    event.preventDefault();
+    const version = pendingRestoreVersionRef.current;
+    const passphrase = l1RestorePassphrase;
+    if (!version || !passphrase || restoringAnyVersion) return;
+    pendingRestoreVersionRef.current = null;
+    setL1RestoreOpen(false);
+    setL1RestorePassphrase("");
+    void hydrateContextPointer(version.pointer, version.key, { passphrase });
   };
 
   const publishContext = async (passphrase = "") => {
@@ -786,6 +826,11 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     if (dirty) {
       const saved = await saveContext();
       if (!saved) return;
+    }
+    const body = sanitizeContextHtml(editorRef.current?.innerHTML || documentState.body || "");
+    if (!stripContextHtml(body).trim()) {
+      setSaveMessage("Add context text before publishing.");
+      return;
     }
     if (isL1) {
       if (typeof onPublishContext !== "function") {
@@ -816,7 +861,6 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     setPublishStep("");
     setPublishNote("");
     try {
-      const body = sanitizeContextHtml(editorRef.current?.innerHTML || documentState.body || "");
       // On the new chain the passphrase prompt sits between the save and the publish, so the saved title and
       // revision are read from the refs the save keeps, not from this render.
       const result = await onPublishContext({
@@ -853,9 +897,9 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
     if (!canEdit) return "Sign in to save context";
     if (publishing) return publishStep || "Publishing";
     if (saving) return "Saving";
-    if (dirty) return "Editing";
     if (publishNote) return publishNote;
     if (saveMessage) return saveMessage;
+    if (dirty) return "Editing";
     return `Saved ${formatRelativeShort(documentState.updatedAt, now)}`;
   })();
 
@@ -1125,17 +1169,23 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
               <div className="ctx-versions-actions">
                 {activeWalletAddress && historyPreviewTotal > 0 && (
                   <>
-                    <span className={`ctx-vault-state is-${vaultDisplay.tone}`} title={vaultDisplay.detail}>
-                      {vaultDisplay.tone === "unlocked" ? <Unlock size={12} strokeWidth={2} /> : <Lock size={12} strokeWidth={2} />}
-                      {vaultDisplay.label}
-                    </span>
-                    <span className={`ctx-preview-state${previewHydration.active ? " is-active" : ""}`}>
-                      {previewHydration.active
-                        ? `Loading previews ${previewHydration.loaded}/${previewHydration.total}`
-                        : walletVault?.unlocked
-                          ? `${previewedHistoryCount}/${historyPreviewTotal} previews`
-                          : "Unlock for previews"}
-                    </span>
+                    {isL1 ? (
+                      <span className="ctx-preview-state">L1 passphrase for previews</span>
+                    ) : (
+                      <>
+                        <span className={`ctx-vault-state is-${vaultDisplay.tone}`} title={vaultDisplay.detail}>
+                          {vaultDisplay.tone === "unlocked" ? <Unlock size={12} strokeWidth={2} /> : <Lock size={12} strokeWidth={2} />}
+                          {vaultDisplay.label}
+                        </span>
+                        <span className={`ctx-preview-state${previewHydration.active ? " is-active" : ""}`}>
+                          {previewHydration.active
+                            ? `Loading previews ${previewHydration.loaded}/${previewHydration.total}`
+                            : walletVault?.unlocked
+                              ? `${previewedHistoryCount}/${historyPreviewTotal} previews`
+                              : "Unlock for previews"}
+                        </span>
+                      </>
+                    )}
                   </>
                 )}
                 {activeWalletAddress && (
@@ -1158,6 +1208,36 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
               <div className="ctx-discover-message">{previewHydration.error}</div>
             )}
             {hydrateMessage && !hydratedContext?.text && <div className="ctx-discover-message">{hydrateMessage}</div>}
+            {isL1 && l1RestoreOpen && (
+              <form className="ctx-l1-unlock" onSubmit={submitL1Restore}>
+                <label className="ctx-l1-unlock-field">
+                  <span>L1 wallet passphrase</span>
+                  <input
+                    autoComplete="current-password"
+                    autoFocus
+                    disabled={restoringAnyVersion}
+                    onChange={(event) => setL1RestorePassphrase(event.target.value)}
+                    type="password"
+                    value={l1RestorePassphrase}
+                  />
+                </label>
+                <button className="ctx-ghost ctx-ghost-accent" disabled={restoringAnyVersion || !l1RestorePassphrase} type="submit">
+                  {restoringAnyVersion ? "Loading version" : "Unlock and load version"}
+                </button>
+                <button
+                  className="ctx-ghost"
+                  disabled={restoringAnyVersion}
+                  onClick={() => {
+                    pendingRestoreVersionRef.current = null;
+                    setL1RestoreOpen(false);
+                    setL1RestorePassphrase("");
+                  }}
+                  type="button"
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
             <ol className="ctx-versions-list">
               {versions.map((version, index) => {
                 const isCidCopied = copiedCid === version.cid;
@@ -1168,15 +1248,23 @@ export function ContextView({ context, isL1 = false, linkedWalletAddress = "", o
                 const previewText =
                   cachedPreview?.preview ||
                   (version.type === "pointer"
-                    ? walletVault?.unlocked
+                    ? isL1
                       ? previewState?.status === "loading"
                         ? "Encrypted historical context preview is loading."
                         : previewState?.status === "queued"
                           ? "Encrypted historical context preview is queued."
                           : previewState?.status === "error"
                             ? previewState.message || "Preview could not be loaded. Click Restore to retry."
-                            : "Click Restore to load this encrypted context preview."
-                      : "Unlock the local seed vault to load this encrypted context preview."
+                            : "Click Restore to enter your L1 wallet passphrase and load this context preview."
+                      : walletVault?.unlocked
+                        ? previewState?.status === "loading"
+                          ? "Encrypted historical context preview is loading."
+                          : previewState?.status === "queued"
+                            ? "Encrypted historical context preview is queued."
+                            : previewState?.status === "error"
+                              ? previewState.message || "Preview could not be loaded. Click Restore to retry."
+                              : "Click Restore to load this encrypted context preview."
+                        : "Unlock the local seed vault to load this encrypted context preview."
                     : version.preview);
                 const wordCount = cachedPreview?.wordCount || version.words || 0;
                 return (

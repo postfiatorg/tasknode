@@ -11,6 +11,7 @@ import {
 } from "../runtime-store.js";
 import { CONTEXT_DOCUMENT_MAX_CHARS } from "../../shared/context-budget.js";
 import { normalizeContextBodyForStorage } from "../../shared/context-html.js";
+import { contextBodyText } from "../../shared/context-line-map.js";
 import { listLegacyContextRows } from "./legacy-pftasks-history.js";
 
 const maxContextBodyLength = CONTEXT_DOCUMENT_MAX_CHARS;
@@ -48,6 +49,10 @@ function cleanBody(body = "") {
 
 function sha256(text = "") {
   return createHash("sha256").update(String(text || ""), "utf8").digest("hex");
+}
+
+function contextHasReadableText(body = "") {
+  return Boolean(contextBodyText(String(body || "")).trim());
 }
 
 function stablePointerId({ accountId, walletAddress, pointerType, pointer }) {
@@ -324,21 +329,37 @@ export async function saveContextDocument({
   body = "",
   source = "native_editor",
   provenance = {},
+  allowEmptyOverwrite = false,
 } = {}) {
   const normalizedAccountId = safeAccountId(accountId);
   if (!normalizedAccountId) {
     return { ok: false, status: 401, error: "context_login_required" };
   }
+  const normalizedBody = cleanBody(body);
+  const emptyOverwriteBlocked = () => ({
+    ok: false,
+    status: 409,
+    error: "context_empty_overwrite_blocked",
+    message: "Refusing to replace a non-empty context document with empty text.",
+  });
   if (!useDatabase()) {
+    const runtimeDocument = getRuntimeContextDocument({ accountId: normalizedAccountId });
+    if (
+      !allowEmptyOverwrite &&
+      runtimeHasSavedContext(runtimeDocument) &&
+      contextHasReadableText(runtimeDocument?.body) &&
+      !contextHasReadableText(normalizedBody)
+    ) {
+      return emptyOverwriteBlocked();
+    }
     return saveRuntimeContextDocument({
       accountId: normalizedAccountId,
       title,
-      body: cleanBody(body),
+      body: normalizedBody,
     });
   }
 
   const normalizedTitle = cleanTitle(title);
-  const normalizedBody = cleanBody(body);
 
   const document = await transaction(async (client) => {
     const existing = await client.query(
@@ -370,6 +391,14 @@ export async function saveContextDocument({
         [current.current_revision_id]
       );
       currentRevisionRow = currentRevisionResult.rows[0] || null;
+    }
+
+    if (
+      !allowEmptyOverwrite &&
+      contextHasReadableText(currentRevisionRow?.body) &&
+      !contextHasReadableText(normalizedBody)
+    ) {
+      return { emptyOverwriteBlocked: true };
     }
 
     const nextBodySha256 = sha256(normalizedBody);
@@ -489,6 +518,15 @@ export async function saveContextDocument({
       body: savedRevision.rows[0].body,
     };
   });
+
+  if (document?.emptyOverwriteBlocked) {
+    return {
+      ok: false,
+      status: 409,
+      error: "context_empty_overwrite_blocked",
+      message: "Refusing to replace a non-empty context document with empty text.",
+    };
+  }
 
   return {
     ok: true,
@@ -721,14 +759,14 @@ async function insertPointer({
         version = CASE
           WHEN EXCLUDED.source LIKE 'pftl_cache.%'
             AND context_history_pointers.source = 'pftl_cache.context_publish'
-            THEN EXCLUDED.version
+            THEN COALESCE(EXCLUDED.version, context_history_pointers.version)
           WHEN context_history_pointers.version IS NULL THEN EXCLUDED.version
           ELSE context_history_pointers.version
         END,
         word_count = CASE
           WHEN EXCLUDED.source LIKE 'pftl_cache.%'
             AND context_history_pointers.source = 'pftl_cache.context_publish'
-            THEN EXCLUDED.word_count
+            THEN COALESCE(EXCLUDED.word_count, context_history_pointers.word_count)
           WHEN context_history_pointers.word_count IS NULL THEN EXCLUDED.word_count
           ELSE context_history_pointers.word_count
         END,

@@ -10,6 +10,7 @@ import { buildPftPointerMemo, CONTENT_KIND, POINTER_FLAGS } from "./pftl-pointer
 import { preparePftPointerTransaction, pftlSubmitStatus, submitSignedPftTransaction } from "./pftl-submit.js";
 import { CONTEXT_DOCUMENT_MAX_CHARS } from "../shared/context-budget.js";
 import { normalizeContextBodyForStorage } from "../shared/context-html.js";
+import { contextBodyText } from "../shared/context-line-map.js";
 import {
   CONTEXT_PQ_SCHEMA_ID,
   CONTEXT_PQ_SCHEMA_NAME,
@@ -94,6 +95,21 @@ function stripHtml(value = "") {
 function wordCount(value = "") {
   const text = stripHtml(value);
   return text ? splitWhitespace(text).filter(Boolean).length : 0;
+}
+
+function normalizedWordCount(body = "", value = null) {
+  const parsed = value === null || value === undefined || value === "" ? NaN : Number(value);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.max(0, Math.trunc(parsed));
+  return wordCount(body);
+}
+
+function emptyContextPublishResponse() {
+  return actionResponse({
+    status: 400,
+    error: "context_publish_empty",
+    message: "Context document is empty and cannot be published.",
+    actionRequired: "Save non-empty context text before publishing.",
+  });
 }
 
 function parsePhase(payload = {}) {
@@ -563,9 +579,8 @@ async function preparePqContextPublish({ payload, resolved, env = process.env, p
   const document = await getContextDocument({ accountId: resolved.accountId });
   const title = cleanText(payload?.title || document.title || "Task Node Context", 120);
   const body = normalizeContextBodyForStorage(payload?.body || document.body || "");
-  const normalizedWordCount = Number.isFinite(Number(payload?.wordCount))
-    ? Math.max(0, Math.trunc(Number(payload.wordCount)))
-    : wordCount(body);
+  if (!contextBodyText(body).trim()) return emptyContextPublishResponse();
+  const publishWordCount = normalizedWordCount(body, payload?.wordCount);
   const contextId = document.id || `ctx_${sha256(resolved.accountId).slice(0, 16)}`;
   const revision = Number(document.revision || 0);
 
@@ -684,7 +699,7 @@ async function preparePqContextPublish({ payload, resolved, env = process.env, p
       id: contextId,
       title,
       revision,
-      wordCount: normalizedWordCount,
+      wordCount: publishWordCount,
     },
   });
 }
@@ -728,9 +743,8 @@ async function prepareContextPublish({ payload, session, env = process.env, pinB
   const document = await getContextDocument({ accountId: resolved.accountId });
   const title = cleanText(payload?.title || document.title || "Task Node Context", 120);
   const body = normalizeContextBodyForStorage(payload?.body || document.body || "");
-  const normalizedWordCount = Number.isFinite(Number(payload?.wordCount))
-    ? Math.max(0, Math.trunc(Number(payload.wordCount)))
-    : wordCount(body);
+  if (!contextBodyText(body).trim()) return emptyContextPublishResponse();
+  const publishWordCount = normalizedWordCount(body, payload?.wordCount);
   const contextId = document.id || `ctx_${sha256(resolved.accountId).slice(0, 16)}`;
   const revision = Number(document.revision || 0);
 
@@ -779,7 +793,7 @@ async function prepareContextPublish({ payload, session, env = process.env, pinB
       id: contextId,
       title,
       revision,
-      wordCount: normalizedWordCount,
+      wordCount: publishWordCount,
     },
     transaction: {
       fromAddress: prepared.fromAddress,

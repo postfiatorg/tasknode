@@ -60,11 +60,14 @@ the input to later work.
 
 ### Revision history and restore
 
-`/api/context/history` exposes historical material.
-`server/context-history.js` and `server/context-history-rpc.js` work with
-legacy pointer history. The content path starts at
-`/api/context/history/ipfs/`. Resolving an old CID and choosing to save the
-recovered text are distinct steps.
+`/api/context/history` exposes historical material for the account's active
+network wallet: the linked Option D L1 address in `l1_testnet_1` mode, or the
+linked legacy wallet in legacy mode. `server/context-history.js` and
+`server/context-history-rpc.js` work with legacy pointer history. The content
+path starts at `/api/context/history/ipfs/`. Legacy payloads use encrypted JSON,
+while v5 L1 context pointers return a raw CIDv1 `pf.context.v1` envelope that
+the browser opens locally with the unlocked L1 X-Wing key. Resolving an old CID
+and choosing to save the recovered text are distinct steps.
 
 ### Publishing a sealed copy
 

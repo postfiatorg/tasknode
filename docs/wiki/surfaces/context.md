@@ -30,8 +30,9 @@ Line numbers are generated from the same normalized HTML-to-text idea used by `s
 
 ## Current Limits
 
-- Native editor saves post to `/api/context/edit/save`, and `server/index.js` reads that request body with a 64KB cap. Requests over 64KB fail with `request_too_large` (HTTP 413), so the 120,000-character storage cap is not actually reachable through a single editor save; very large documents fail at the request boundary instead of saving partially.
-- Bodies that do exceed the storage cap on any save path are silently sliced to `CONTEXT_DOCUMENT_MAX_CHARS` by `server/repositories/context.js` before saving. There is no oversize error or visible truncation warning, so content past the cap is dropped without telling the user.
+- Native editor saves post to `/api/context/edit/save`, and `server/index.js` reads that request body with a 512 KiB cap. The body schema accepts up to `CONTEXT_DOCUMENT_MAX_CHARS` (120,000) raw rich-text characters, so a document near the 60,000 readable-character task-context budget no longer fails the request boundary because HTML markup pushes the raw body past 60,000 characters.
+- Bodies that exceed `CONTEXT_DOCUMENT_MAX_CHARS` through non-editor internal save paths are still sliced to that cap by `server/repositories/context.js` before saving.
+- The repository refuses to replace a stored non-empty context document with an empty/non-readable body (`context_empty_overwrite_blocked`). Publishing an empty context is also rejected (`context_publish_empty`) instead of writing a zero-word pointer.
 
 ## Data Model
 

@@ -408,6 +408,18 @@ try {
   if (!savedContext.ok) {
     throw new Error(`Native context did not save: ${JSON.stringify(savedContext)}`);
   }
+  const blockedEmptyContext = saveContextDocument({
+    accountId: "acct_runtime_smoke",
+    title: "Runtime smoke context",
+    body: "<p><br></p>",
+  });
+  if (blockedEmptyContext.ok || blockedEmptyContext.error !== "context_empty_overwrite_blocked") {
+    throw new Error(`Empty context overwrite was not blocked: ${JSON.stringify(blockedEmptyContext)}`);
+  }
+  const retainedContext = getContextDocument({ accountId: "acct_runtime_smoke" });
+  if (!String(retainedContext.body || "").includes("remains available without a linked wallet")) {
+    throw new Error(`Blocked empty save changed the stored context: ${JSON.stringify(retainedContext)}`);
+  }
 
   const projected = saveContextHistoryProjection({
     accountId: "acct_runtime_smoke",
